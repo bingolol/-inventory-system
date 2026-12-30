@@ -1,11 +1,13 @@
 """历史订单、收付款原单与实际凭证及核销逐笔一致，等额互换仍阻断月结。"""
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
 from factories import api_create_customer, api_create_product, api_create_supplier
+from helpers import get_entity_id, make_headers
 from models import Payment, PurchaseOrder, Receipt, SaleOrder
-from models_finance import AccountMove, AccountPartialReconcile
+from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, Ledger, LedgerAccount
 from services.observation_period import CONDITION_OBJECT_MISMATCH, classify_item_condition
 from test_support.reconciliation_fixtures import _h, _no_invoice_sale, _receipt
 from tests.integration.test_independent_reconciliation_475 import _no_invoice_purchase, _payment
@@ -224,3 +226,373 @@ def test_earlier_mismatch_requires_positive_evidence_for_the_same_receipt(client
     assert evidence["basis"] == "object_evidence"
     assert evidence["expected"] == evidence["actual"] == "50.00"
     assert evidence["as_of"] == "2026-08-31"
+
+# ── 采购应付独立范围：资产/费用来源与实际出资渠道分离 ──
+
+_AP_D = Decimal
+_AP_SCOPE_KINDS = [
+    ("company", {}),
+    ("individual_business", {"vat_filing_cycle": "monthly", "income_tax_method": "audit"}),
+    ("individual_business", {"vat_filing_cycle": "quarterly", "income_tax_method": "audit"}),
+]
+
+
+def _ap_scope_request(client, method, path, headers, expected=200, **kwargs):
+    response = client.request(method, "/api" + path, headers=headers, **kwargs)
+    assert response.status_code == expected, response.text
+    return response.json()
+
+
+def _ap_scope_setup(client, kind="company", config=None, *, code="AP-SOURCE-SCOPE"):
+    account = _ap_scope_request(client, "POST", "/accounts", make_headers(account_id=1), json={
+        "name": "虚构应付来源验收", "code": code, "type": kind, "taxpayer_type": "small_scale",
+        "urban_tax_rate_tier": "city", "initial_effective_date": "2025-01-01", **(config or {}),
+    })
+    h = make_headers(account_id=account["id"])
+    bank = _ap_scope_request(client, "POST", "/bank-accounts", h, json={
+        "bank_name": "虚构应付验收银行", "account_number": code, "balance": 0,
+    })["id"]
+    opening = dict.fromkeys((
+        "cash_balance", "accounts_receivable", "inventory_value", "fixed_assets_original",
+        "accumulated_depreciation", "intangible_assets_original", "accumulated_amortization",
+        "accounts_payable", "tax_payable", "long_term_borrowings", "retained_earnings",
+    ), 0)
+    opening.update(date="2025-01-01", bank_balance="10000.00", paid_in_capital="10000.00", force=False)
+    _ap_scope_request(client, "POST", "/opening-balances", h, json=opening)
+    if kind == "company":
+        for quarter in (1, 2):
+            _ap_scope_request(client, "POST", f"/accounts/{account['id']}/qualification-facts", h, json={
+                "caliber": "prepayment", "year": 2025, "quarter": quarter, "employee_count": 1,
+                "asset_input_value": "10000", "asset_input_unit": "元",
+                "industry_restricted": False, "industry_source": "虚构行业依据",
+                "small_micro_declared": True, "source_file": "仅合成季度表",
+                "source_location": "第3页", "verify_status": "qualified",
+            })
+    return account["id"], h, bank
+
+
+def _ap_scope_purchase(client, h, *, code="PO-AP", method="company", day="2025-05-01"):
+    supplier, _ = api_create_supplier(client, h, name="虚构购货供应商-" + code)
+    product, _ = api_create_product(client, h, name="虚构耗材-" + code)
+    result = _ap_scope_request(client, "POST", "/purchases/no-invoice", h, json={
+        "supplier_id": supplier, "business_date": day, "payment_method": method,
+        "payment_status": "unpaid",
+        "purpose": "resale", "idempotency_key": code, "evidence": "虚构签收单",
+        "items": [{"product_id": product, "quantity": 4, "unit_price": "100.00"}],
+    })
+    return result["data"]["purchase_id"], supplier
+
+
+def _ap_scope_expense(client, h, amount="500.00", day="2025-05-02"):
+    return get_entity_id(_ap_scope_request(client, "POST", "/expenses", h, json={
+        "payment_status": "unpaid", "category": "房租", "functional_category": "管理费用",
+        "amount": amount, "expense_date": day, "payment_method": "company",
+        "description": "仅合成房租应付",
+    }))
+
+
+def _ap_scope_asset(client, h, *, code="SCOPE-FA", day="2025-05-05"):
+    return get_entity_id(_ap_scope_request(client, "POST", "/fixed-assets", h, json={
+        "depreciation_method": "年限平均法", "accumulated_depreciation": 0,
+        "status": "在用", "asset_code": code, "name": "虚构设备", "category": "电子设备",
+        "original_value": "1200.00", "salvage_rate": "0", "useful_life": 12,
+        "start_date": day, "tax_rate": "0", "payment_method": "company",
+    }))
+
+
+def _ap_scope_pay(client, h, kind, entity_id, amount, bank, *, method="company", day="2025-05-05"):
+    payload = {
+        "payment_type": "expense" if kind == "expense" else "purchase",
+        "related_entity_type": kind, "related_entity_id": entity_id, "amount": amount,
+        "payment_method": method, "withholding_tax_amount": 0, "payment_date": day,
+        "description": "虚构付款",
+    }
+    if method == "private_advance":
+        payload["advancer_name"] = "虚构垫付人"
+    else:
+        payload["bank_account_id"] = bank
+    return get_entity_id(_ap_scope_request(client, "POST", "/payments", h, json=payload))
+
+
+def _ap_scope_holdings(client, h, day="2025-05-31"):
+    return _ap_scope_request(client, "GET", "/financial-reports/balance-sheet", h, params={"date": day})
+
+
+def _ap_scope_reconcile(client, h, day="2025-05-31"):
+    return _ap_scope_request(client, "GET", "/accounting/independent-reconciliation", h, params={"as_of": day})
+
+
+def _ap_scope_payable_differences(result):
+    return [row for row in result["items"]
+            if row["category"] in {"gl_payable_balance", "payable_by_supplier"}]
+
+
+def _ap_scope_supplier_check(result, supplier):
+    return next(row for row in result["object_results"]
+                if row["category"] == "payable_by_supplier" and row["source_id"] == supplier)
+
+
+def _ap_scope_journal(db, ledger_code, source_kind, source_id, *, reversal=False):
+    db.expire_all()
+    ledger = db.query(Ledger).filter_by(code=ledger_code).one()
+    move = db.query(AccountMove).filter_by(ledger_id=ledger.id, source_type=source_kind,
+                                          source_id=source_id, is_reversal=reversal, state="posted").one()
+    rows = db.query(AccountMoveLine, LedgerAccount).join(
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+    ).filter(AccountMoveLine.move_id == move.id).all()
+    return move, {a.code: (_AP_D(str(line.debit_l2)), _AP_D(str(line.credit_l2)), line.partner_type, line.partner_id)
+                  for line, a in rows}
+
+
+@pytest.mark.parametrize("kind,config", _AP_SCOPE_KINDS)
+def test_asset_paid_by_person_after_four_closed_months(client, db, kind, config):
+    code = "AP-SOURCE-MAY"
+    aid, h, bank = _ap_scope_setup(client, kind, config, code=code)
+    for month in range(1, 5):
+        prior = _ap_scope_request(client, "POST", "/finance/month-close", h, json={
+            "period": f"2025-{month:02}", "require_confirm": True,
+        })
+        assert prior["closed_state"]["closed"]
+    order, supplier = _ap_scope_purchase(client, h)
+    _ap_scope_expense(client, h)
+    asset = _ap_scope_asset(client, h)
+    payment = _ap_scope_pay(client, h, "fixed_asset", asset, "1200.00", bank, method="private_advance")
+    original, original_lines = _ap_scope_journal(db, code, "fixed_asset", asset)
+    paid, payment_lines = _ap_scope_journal(db, code, "payment", payment)
+    assert str(original.date_l1) == str(paid.date_l1) == "2025-05-05"
+    assert original_lines["2202"][:2] == (_AP_D(0), _AP_D(1200))
+    assert payment_lines["2202"][:2] == (_AP_D(1200), _AP_D(0))
+    assert payment_lines["2241"][:2] == (_AP_D(0), _AP_D(1200))
+    assert payment_lines["2202"][2:] == original_lines["2202"][2:]
+    row = db.query(Payment).filter_by(account_id=aid, id=payment).one()
+    assert (row.settled_entity_type, row.settled_entity_id, row.payment_method,
+            row.bank_account_id, row.bank_transaction_id) == ("fixed_asset", asset, "private_advance", None, None)
+    assert db.query(PurchaseOrder).filter_by(account_id=aid, id=order).one().supplier_id == supplier
+    bs = _ap_scope_holdings(client, h)
+    assert tuple(_AP_D(str(bs[k])) for k in ("accounts_payable", "other_payable", "monetary_funds", "fixed_assets_net")) == (
+        _AP_D(900), _AP_D(1200), _AP_D(10000), _AP_D(1200))
+    assert bs["balanced"] is True
+    report = _ap_scope_reconcile(client, h)
+    preview = _ap_scope_request(client, "GET", "/finance/month-close/preview", h, params={"period": "2025-05"})
+    close = client.post("/api/finance/month-close", headers=h, json={"period": "2025-05", "require_confirm": True})
+    diffs = _ap_scope_payable_differences(report)
+    print("AP-SCOPE", kind, config, "journals", original_lines["2202"][:2], payment_lines["2202"][:2],
+          payment_lines["2241"][:2], "balance", bs["accounts_payable"],
+          "diff", [(r["expected_value"], r["actual_value"], r["difference_amount"]) for r in diffs],
+          "preview", preview["can_close"], "close", close.status_code, flush=True)
+    assert (diffs, preview["can_close"], close.status_code) == ([], True, 200), close.text
+    assert close.json()["closed_state"]["closed"] is True
+    supplier_result = _ap_scope_supplier_check(report, supplier)
+    assert (supplier_result["outcome"], supplier_result["expected"], supplier_result["actual"]) == (
+        "matched", "400.00", "400.00")
+
+
+
+def _ap_scope_assert_clean_supplier(client, h, supplier, expected):
+    result = _ap_scope_reconcile(client, h)
+    assert _ap_scope_payable_differences(result) == []
+    evidence = _ap_scope_supplier_check(result, supplier)
+    assert (evidence["outcome"], evidence["expected"], evidence["actual"]) == (
+        "matched", expected, expected)
+    return result
+
+
+def _ap_scope_ap_skips(result):
+    return result["sections"]["funds_counterparties"]["coverage"]["skipped"]
+
+
+def test_company_bank_asset_and_expense_payments_keep_purchase_scope(client, db):
+    code = "AP-MIXED-BANK"
+    _, h, bank = _ap_scope_setup(client, code=code)
+    order, supplier = _ap_scope_purchase(client, h)
+    expense = _ap_scope_expense(client, h)
+    asset = _ap_scope_asset(client, h)
+    asset_payment = _ap_scope_pay(client, h, "fixed_asset", asset, "1200.00", bank)
+    _ap_scope_pay(client, h, "purchase_order", order, "100.00", bank)
+    _ap_scope_pay(client, h, "expense", expense, "50.00", bank)
+    _, lines = _ap_scope_journal(db, code, "payment", asset_payment)
+    assert lines["2202"][:2] == (_AP_D(1200), _AP_D(0))
+    assert lines["1002"][:2] == (_AP_D(0), _AP_D(1200))
+    report = _ap_scope_assert_clean_supplier(client, h, supplier, "300.00")
+    other = next(r for r in _ap_scope_ap_skips(report) if r["object"] == "应付账款其他来源核对")
+    assert "固定资产付款 -1200.00" in other["reason"]
+    assert "费用付款 -50.00" in other["reason"]
+    assert not other.get("categories")
+    bs = _ap_scope_holdings(client, h)
+    assert tuple(_AP_D(str(bs[k])) for k in ("accounts_payable", "other_payable", "monetary_funds")) == (
+        _AP_D(750), _AP_D(0), _AP_D(8650))
+    preview = _ap_scope_request(client, "GET", "/finance/month-close/preview", h, params={"period": "2025-05"})
+    assert preview["can_close"] is True
+    assert _ap_scope_request(client, "POST", "/finance/month-close", h, json={
+        "period": "2025-05", "require_confirm": True,
+    })["closed_state"]["closed"] is True
+
+
+@pytest.mark.parametrize("origin,method,ap,other,bank_left", [
+    ("company", "private_advance", "300.00", "100.00", "10000.00"),
+    ("company", "company", "300.00", "0.00", "9900.00"),
+])
+def test_purchase_payable_scope_follows_original_order_not_payment_channel(
+    client, db, origin, method, ap, other, bank_left,
+):
+    code = "AP-PURCHASE-CHANNEL"
+    _, h, bank = _ap_scope_setup(client, code=code)
+    order, supplier = _ap_scope_purchase(client, h, method=origin)
+    payment = _ap_scope_pay(client, h, "purchase_order", order, "100.00", bank, method=method)
+    _, original_lines = _ap_scope_journal(db, code, "purchase_order", order)
+    _, payment_lines = _ap_scope_journal(db, code, "payment", payment)
+    debit_code = "2241" if origin == "private_advance" else "2202"
+    credit_code = "2241" if method == "private_advance" else "1002"
+    assert original_lines[debit_code][:2] == (_AP_D(0), _AP_D(400))
+    assert payment_lines[debit_code][:2] == (_AP_D(100), _AP_D(0))
+    assert payment_lines[credit_code][:2] == (_AP_D(0), _AP_D(100))
+    _ap_scope_assert_clean_supplier(client, h, supplier, ap)
+    bs = _ap_scope_holdings(client, h)
+    assert tuple(_AP_D(str(bs[k])) for k in ("accounts_payable", "other_payable", "monetary_funds")) == (
+        _AP_D(ap), _AP_D(other), _AP_D(bank_left))
+
+
+@pytest.mark.parametrize("method", ["company", "private_advance"])
+def test_asset_payment_reversal_preserves_other_source_and_purchase_supplier(client, db, method):
+    code = "AP-ASSET-REVERSE"
+    aid, h, bank = _ap_scope_setup(client, code=code)
+    _, supplier = _ap_scope_purchase(client, h)
+    _ap_scope_expense(client, h)
+    asset = _ap_scope_asset(client, h)
+    payment = _ap_scope_pay(client, h, "fixed_asset", asset, "1200.00", bank, method=method)
+    _ap_scope_assert_clean_supplier(client, h, supplier, "400.00")
+    _ap_scope_request(client, "POST", f"/payments/{payment}/reverse", h)
+    original, plus = _ap_scope_journal(db, code, "payment", payment)
+    reversal, minus = _ap_scope_journal(db, code, "payment", payment, reversal=True)
+    counter = "2241" if method == "private_advance" else "1002"
+    assert reversal.reversed_entry_id == original.id
+    assert plus["2202"][:2] == minus["2202"][:2][::-1] == (_AP_D(1200), _AP_D(0))
+    assert plus[counter][:2] == minus[counter][:2][::-1] == (_AP_D(0), _AP_D(1200))
+    db.expire_all()
+    rows = db.query(Payment).filter_by(account_id=aid, settled_entity_type="fixed_asset",
+                                       settled_entity_id=asset).all()
+    assert sorted(_AP_D(str(p.amount_l1)) for p in rows) == [-_AP_D(1200), _AP_D(1200)]
+    report = _ap_scope_assert_clean_supplier(client, h, supplier, "400.00")
+    assert any("固定资产付款 0.00" in r["reason"] for r in _ap_scope_ap_skips(report))
+    bs = _ap_scope_holdings(client, h)
+    assert tuple(_AP_D(str(bs[k])) for k in ("accounts_payable", "other_payable", "monetary_funds")) == (
+        _AP_D(2100), _AP_D(0), _AP_D(10000))
+
+
+def test_known_asset_payment_does_not_suppress_purchase_supplier_difference(client, db):
+    aid, h, bank = _ap_scope_setup(client, code="AP-ASSET-WRONG-PARTY")
+    order, supplier = _ap_scope_purchase(client, h)
+    other, _ = api_create_supplier(client, h, name="虚构其他供应商")
+    asset = _ap_scope_asset(client, h)
+    _ap_scope_pay(client, h, "fixed_asset", asset, "1200.00", bank)
+    row = db.query(PurchaseOrder).filter_by(account_id=aid, id=order).one()
+    db.load_history((row, {"supplier_id": other}))
+    report = _ap_scope_reconcile(client, h)
+    differences = [r for r in _ap_scope_payable_differences(report) if r["category"] == "payable_by_supplier"]
+    assert {r["source_document"]["id"] for r in differences} == {supplier, other}
+    assert not [r for r in _ap_scope_payable_differences(report) if r["category"] == "gl_payable_balance"]
+    assert _ap_scope_request(client, "GET", "/finance/month-close/preview", h,
+                    params={"period": "2025-05"})["can_close"] is False
+    _ap_scope_request(client, "POST", "/finance/month-close", h, expected=422,
+             json={"period": "2025-05", "require_confirm": True})
+
+
+def test_historical_generic_payment_reversal_uses_original_payment_source_id(client, db):
+    code = "AP-HISTORY-REVERSE"
+    _, h, bank = _ap_scope_setup(client, code=code)
+    order, supplier = _ap_scope_purchase(client, h)
+    payment = _ap_scope_pay(client, h, "purchase_order", order, "100.00", bank)
+    _ap_scope_request(client, "POST", f"/payments/{payment}/reverse", h)
+    original, _ = _ap_scope_journal(db, code, "payment", payment)
+    reversal, _ = _ap_scope_journal(db, code, "payment", payment, reversal=True)
+    assert reversal.reversed_entry_id == original.id
+    # Synthetic old reversal includes a generic source reference; original move is still linked.
+    db.load_history((reversal, {"source_type": "reverse_entry", "source_id": 987654}))
+    _ap_scope_assert_clean_supplier(client, h, supplier, "400.00")
+    assert _AP_D(str(_ap_scope_holdings(client, h)["accounts_payable"])) == _AP_D(400)
+
+
+@pytest.mark.parametrize("missing", ["no_object", "foreign_asset"])
+def test_unverified_payment_source_is_not_claimed_as_supplier_match(client, db, missing):
+    aid, h, bank = _ap_scope_setup(client, code="AP-UNKNOWN-SOURCE")
+    order, supplier = _ap_scope_purchase(client, h)
+    asset = _ap_scope_asset(client, h)
+    payment = _ap_scope_pay(client, h, "fixed_asset", asset, "1200.00", bank)
+    if missing == "foreign_asset":
+        other_aid, other_h, _ = _ap_scope_setup(client, code="AP-FOREIGN-SOURCE")
+        other_asset = _ap_scope_asset(client, other_h, code="FOREIGN-FA")
+        independent_identity = other_aid != aid and other_asset != asset
+        change = {"settled_entity_id": other_asset}
+    else:
+        independent_identity = True
+        change = {"settled_entity_type": None, "settled_entity_id": None}
+    assert independent_identity
+    row = db.query(Payment).filter_by(account_id=aid, id=payment).one()
+    db.load_history((row, change))
+    report = _ap_scope_reconcile(client, h)
+    skipped = _ap_scope_ap_skips(report)
+    assert any(r["object"] == "应付账款未核来源" and r.get("categories") == ["gl_payable_balance"]
+               for r in skipped)
+    assert any(r["object"] == "应付账款分供应商核对" and r.get("categories") == ["payable_by_supplier"]
+               for r in skipped)
+    assert not [r for r in report["object_results"]
+                if r["category"] == "payable_by_supplier" and r["source_id"] == supplier]
+    assert db.query(PurchaseOrder).filter_by(account_id=aid, id=order).one().supplier_id == supplier
+
+
+
+def test_original_personal_purchase_repaid_via_advances_not_purchase_ap(client, db):
+    code = "AP-PRIVATE-ORIGIN"
+    _, h, bank = _ap_scope_setup(client, code=code)
+    order, supplier = _ap_scope_purchase(client, h, method="private_advance")
+    _, original_lines = _ap_scope_journal(db, code, "purchase_order", order)
+    assert original_lines["2241"][:2] == (_AP_D(0), _AP_D(400))
+    # Direct ordinary payment is not the legal route for an already personal-funded order.
+    rejected = client.post("/api/payments", headers=h, json={
+        "payment_type": "purchase", "related_entity_type": "purchase_order",
+        "related_entity_id": order, "amount": "100.00", "payment_method": "company",
+        "withholding_tax_amount": 0, "payment_date": "2025-05-05", "bank_account_id": bank,
+    })
+    assert rejected.status_code == 422
+    assert "垫付明细" in rejected.json()["error"]["message"]
+    advance = get_entity_id(_ap_scope_request(client, "POST", "/personal-advances", h, json={
+        "debit_account_code": "6601", "advancer_name": "虚构采购垫付人",
+        "amount": "400.00", "advance_date": "2025-05-01", "purchase_order_id": order,
+    }))
+    _ap_scope_request(client, "POST", f"/personal-advances/{advance}/repay", h, json={
+        "amount": "100.00", "repayment_date": "2025-05-05", "bank_account_id": bank,
+    })
+    _ap_scope_assert_clean_supplier(client, h, supplier, "0.00")
+    bs = _ap_scope_holdings(client, h)
+    assert tuple(_AP_D(str(bs[k])) for k in ("accounts_payable", "other_payable", "monetary_funds")) == (
+        _AP_D(0), _AP_D(300), _AP_D(9900))
+
+
+
+def test_unknown_later_payment_source_cannot_clear_earlier_supplier_mismatch(client, db):
+    aid, h, bank = _ap_scope_setup(client, code="AP-PREVIOUS-MISMATCH")
+    order, original_supplier = _ap_scope_purchase(client, h)
+    wrong_supplier, _ = api_create_supplier(client, h, name="虚构历史串户供应商")
+    original = db.query(PurchaseOrder).filter_by(account_id=aid, id=order).one()
+    db.load_history((original, {"supplier_id": wrong_supplier}))
+    earlier = _ap_scope_reconcile(client, h)
+    assert {r["source_document"]["id"] for r in _ap_scope_payable_differences(earlier)
+            if r["category"] == "payable_by_supplier"} == {original_supplier, wrong_supplier}
+    asset = _ap_scope_asset(client, h, day="2025-06-05")
+    payment = _ap_scope_pay(client, h, "fixed_asset", asset, "1200.00", bank, day="2025-06-05")
+    row = db.query(Payment).filter_by(account_id=aid, id=payment).one()
+    db.load_history((row, {"settled_entity_type": None, "settled_entity_id": None}))
+    history = _ap_scope_request(client, "GET", "/accounting/history-replay", h, params={
+        "start_month": "2025-05", "end_month": "2025-06",
+    })
+    may, june = history["months"]
+    may_keys = {r["key"] for r in may["items"] if r["category"] == "payable_by_supplier"}
+    assert len(may_keys) == 2
+    june_rows = [r for r in june["items"] if r["key"] in may_keys]
+    assert {r["key"] for r in june_rows} == may_keys
+    assert all(r["lifecycle"] == "unreviewed" for r in june_rows)
+    assert not [r for r in june["corrected_items"] if r["key"] in may_keys]
+    preview = _ap_scope_request(client, "GET", "/finance/month-close/preview", h, params={"period": "2025-06"})
+    assert preview["can_close"] is False
+    _ap_scope_request(client, "POST", "/finance/month-close", h, expected=422,
+                      json={"period": "2025-06", "require_confirm": True})

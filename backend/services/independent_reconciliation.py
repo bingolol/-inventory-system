@@ -3309,10 +3309,14 @@ def _check_receivables(ctx: _Context, items: list, skipped: list, mirrors: dict)
 _AP_OTHER_SOURCE_LABELS = {
     EntityType.EXPENSE.value: "费用单",
     EntityType.FIXED_ASSET.value: "固定资产",
+    EntityType.FIXED_ASSET_PURCHASE.value: "固定资产采购",
+    "payment:fixed_asset": "固定资产付款",
     "payment:expense": "费用付款",
     "payment:salary": "工资付款",
     "payment:tax": "缴税付款",
     "payment:unknown": "付款（付款记录缺失或不在截止日范围内）",
+    "payment:purchase_unknown": "采购类付款（核销对象未核实）",
+    "reverse_entry:unknown": "冲红凭证（原凭证未核实）",
 }
 
 
@@ -3320,7 +3324,27 @@ def _ap_source_label(source: str) -> str:
     return _AP_OTHER_SOURCE_LABELS.get(source, source)
 
 
+def _ap_payment_source(payment, order_map: dict, fixed_asset_ids: set) -> str:
+    """2202 的采购核对范围由实际核销对象确定，不由资金出资方式确定。
+
+    purchase 同时支持采购单和固定资产；明确归属本账本的固定资产不并入商品采购。
+    旧数据缺少同账本原单/资产或付款记录时，保留未核来源，不猜作某张采购单。
+    """
+    if payment is None:
+        return "payment:unknown"
+    if payment.payment_type != PAYMENT_TYPE_PURCHASE:
+        return f"payment:{payment.payment_type}"
+    if (payment.settled_entity_type == EntityType.PURCHASE_ORDER.value
+            and payment.settled_entity_id in order_map):
+        return EntityType.PAYMENT.value
+    if (payment.settled_entity_type == EntityType.FIXED_ASSET.value
+            and payment.settled_entity_id in fixed_asset_ids):
+        return "payment:fixed_asset"
+    return "payment:purchase_unknown"
+
+
 def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) -> None:
+    order_map = {o.id: o for o in ctx.purchase_orders}
     payments_by_order = defaultdict(list)
     for payment in ctx.payments:
         if payment.settled_entity_type == EntityType.PURCHASE_ORDER.value and payment.settled_entity_id:
@@ -3396,29 +3420,48 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
         })
         return
     ap_lines = ctx.ap_gl_lines()
+    asset_refs = {
+        p.settled_entity_id for p in ctx.payments
+        if p.payment_type == PAYMENT_TYPE_PURCHASE
+        and p.settled_entity_type == EntityType.FIXED_ASSET.value
+        and p.settled_entity_id
+    }
+    # 资产开始折旧日期不是付款业务日期；这里仅核实资产属于本账本，
+    # 款项/凭证是否在截止日内由 ctx 的独立日期过滤决定。
+    fixed_asset_ids = {row[0] for row in ctx.db.query(models.FixedAsset.id).filter(
+        models.FixedAsset.account_id == ctx.account_id,
+        models.FixedAsset.id.in_(asset_refs),
+    )} if asset_refs else set()
+    payment_sources = {
+        p.id: _ap_payment_source(p, order_map, fixed_asset_ids) for p in ctx.payments
+    }
+    # 正向和冲销镜像均按原采购单认定应付科目。公司挂账采购后由个人代付，
+    # 实际仍借 2202、贷 2241；已按个人垫付入账的采购清的是 2241。
+    purchase_ap_payments = [
+        p for p in ctx.payments
+        if payment_sources[p.id] == EntityType.PAYMENT.value
+        and order_map[p.settled_entity_id].payment_method != PaymentMethod.PRIVATE_ADVANCE
+    ]
     purchase_sources = {
         EntityType.PURCHASE_ORDER.value,
         EntityType.PURCHASE_RETURN.value,
         EntityType.PURCHASE_INVOICE_SUPPLEMENT.value,
         EntityType.PAYMENT.value,
         EntityType.OPENING_BALANCE.value,
-        EntityType.REVERSE_ENTRY.value,
     }
     # 按来源分项：采购、退货与采购付款来源独立核对；费用/资产等其他来源单列跳过清单（#488）。
     purchase_ap_lines = []
     other_sources = defaultdict(lambda: _ZERO)
     for move, line in ap_lines:
-        source_type = move.source_type
-        if source_type == EntityType.REVERSE_ENTRY.value and move.reversed_entry_id:
+        source_type, source_id = move.source_type, move.source_id
+        if source_type == EntityType.REVERSE_ENTRY.value:
             original = ctx.moves_by_id.get(move.reversed_entry_id)
-            source_type = original.source_type if original is not None else source_type
+            if original is not None:
+                source_type, source_id = original.source_type, original.source_id
+            else:
+                source_type = "reverse_entry:unknown"
         if source_type == EntityType.PAYMENT.value:
-            payment = ctx.payments_by_id.get(move.source_id)
-            if payment is None:
-                # 付款记录缺失或不在截止日范围内：来源无法确认，不并入采购来源
-                source_type = "payment:unknown"
-            elif payment.payment_type != PAYMENT_TYPE_PURCHASE:
-                source_type = f"payment:{payment.payment_type}"
+            source_type = payment_sources.get(source_id, "payment:unknown")
         if source_type in purchase_sources:
             purchase_ap_lines.append((move, line))
         else:
@@ -3444,10 +3487,7 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
          and o.payment_method != PaymentMethod.PRIVATE_ADVANCE), _ZERO)
     returns_total = sum(
         (to_decimal(r.total_with_tax_l1) for r in ctx.purchase_returns if r.status == "posted"), _ZERO)
-    payments_total = sum(
-        (to_decimal(p.amount_l1) for p in ctx.payments
-         if p.payment_type == PAYMENT_TYPE_PURCHASE
-         and p.payment_method != PaymentMethod.PRIVATE_ADVANCE), _ZERO)
+    payments_total = sum((to_decimal(p.amount_l1) for p in purchase_ap_payments), _ZERO)
     # 总账应付余额为贷方余额：credit - debit；只取采购来源，与应有数同口径
     gl_ap = sum(
         (signed_by_side(to_decimal(line.debit_l2), to_decimal(line.credit_l2), "credit_net")
@@ -3483,10 +3523,18 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
         items.append(ap_item)
 
     unlinked_payments = [
-        p for p in ctx.payments
-        if p.payment_type == PAYMENT_TYPE_PURCHASE
-        and p.settled_entity_type not in (None, EntityType.PURCHASE_ORDER.value)
+        p for p in ctx.payments if payment_sources[p.id] == "payment:purchase_unknown"
     ]
+    unknown_sources = {"payment:unknown", "payment:purchase_unknown", "reverse_entry:unknown"}
+    if unlinked_payments or unknown_sources.intersection(other_sources):
+        # 已确定采购来源仍按独立证据比对；无法追溯的旧来源不作为整账相符
+        # 证明，也不把此前异常因核对范围缩小而标为已更正。
+        skipped.append({
+            "object": "应付账款未核来源",
+            "reason": "存在未能核实原采购单、资产或付款/冲红凭证的来源，采购范围不完整；已知采购仍独立核对",
+            "categories": ["gl_payable_balance"],
+        })
+
     if opening_ap != 0:
         skipped.append({
             "object": "应付账款分供应商核对",
@@ -3494,15 +3542,14 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
             "categories": ["payable_by_supplier"],
         })
         return
-    if unlinked_payments:
+    if unlinked_payments or unknown_sources.intersection(other_sources):
         skipped.append({
             "object": "应付账款分供应商核对",
-            "reason": "存在未直接挂采购单的付款，分供应商口径无法独立归属，只确认总账汇总层级",
+            "reason": "存在原单或付款来源未核实的记录，分供应商口径无法独立归属，只核对已知采购汇总层级",
             "categories": ["payable_by_supplier"],
         })
         return
     expected_by_supplier = defaultdict(lambda: _ZERO)
-    order_map = {o.id: o for o in ctx.purchase_orders}
     for order in ctx.purchase_orders:
         if (order.status == OrderStatus.COMPLETED and order.supplier_id
                 and order.payment_method != PaymentMethod.PRIVATE_ADVANCE):
@@ -3510,13 +3557,10 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
     for ret in ctx.purchase_returns:
         if ret.status == "posted" and ret.supplier_id:
             expected_by_supplier[ret.supplier_id] -= to_decimal(ret.total_with_tax_l1)
-    for payment in ctx.payments:
-        if (payment.settled_entity_type == EntityType.PURCHASE_ORDER.value
-                and payment.settled_entity_id
-                and payment.payment_method != PaymentMethod.PRIVATE_ADVANCE):
-            order = order_map.get(payment.settled_entity_id)
-            if order is not None and order.supplier_id:
-                expected_by_supplier[order.supplier_id] -= to_decimal(payment.amount_l1)
+    for payment in purchase_ap_payments:
+        order = order_map[payment.settled_entity_id]
+        if order.supplier_id:
+            expected_by_supplier[order.supplier_id] -= to_decimal(payment.amount_l1)
     actual_by_supplier = defaultdict(lambda: _ZERO)
     unassigned_ap_count = 0
     unassigned_ap_net = _ZERO
@@ -3557,12 +3601,10 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
     for ret in ctx.purchase_returns:
         if ret.supplier_id:
             supplier_refs[ret.supplier_id].append((EntityType.PURCHASE_RETURN.value, ret.id))
-    for payment in ctx.payments:
-        if (payment.settled_entity_type == EntityType.PURCHASE_ORDER.value
-                and payment.settled_entity_id):
-            order = order_map.get(payment.settled_entity_id)
-            if order is not None and order.supplier_id:
-                supplier_refs[order.supplier_id].append((EntityType.PAYMENT.value, payment.id))
+    for payment in purchase_ap_payments:
+        order = order_map[payment.settled_entity_id]
+        if order.supplier_id:
+            supplier_refs[order.supplier_id].append((EntityType.PAYMENT.value, payment.id))
     supplier_scope = "按供应商汇总有效采购单、采购退货与订单挂账付款净额，与总账应付分户余额比较"
     for supplier_id in sorted(set(supplier_ids) | account_supplier_ids):
         expected = expected_by_supplier[supplier_id] if supplier_id in expected_by_supplier else _ZERO
