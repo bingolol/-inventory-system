@@ -55,6 +55,10 @@ uvicorn.run(main.app,host='127.0.0.1',port=int(sys.argv[1]),timeout_keep_alive=7
                     "urban_tax_rate_tier":"city"}))
                 api.headers.update({"Authorization":"Bearer "+auth["access_token"]})
                 yield api
+        except BaseException:
+            if log.exists():
+                print(log.read_text(encoding="utf-8",errors="replace"))
+            raise
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -268,3 +272,27 @@ def test_web_attempt_recovers_after_fault_without_new_original():
         assert ok(api.post(loss_execute))["replay"] is True
         assert len(get_moves(api))==4
         assert Decimal(str(get_inventory(api,p)["quantity"]))==1
+
+
+def test_real_stock_cost_sequence_preserves_last_cent():
+    with live_api() as api:
+        new_ledger(api)
+        p=product(api)
+        checks=(
+            (2,"gain","10.01","20.02","20.02"),
+            (3,"gain","10.00","10.00","30.02"),
+            (2,"loss",None,"10.01","20.01"),
+            (1,"loss",None,"10.01","10.00"),
+            (0,"loss",None,"10.00","0.00"),
+        )
+        for n,(quantity,direction,cost,actual,value) in enumerate(checks,1):
+            data=adjust_data(quantity,direction,True,f"2026-08-{n:02d}")
+            if cost is not None:
+                data["unit_cost"]=cost
+            result=ok(api.put(f"inventory/{p}",json=data))
+            state=ok(api.get(f"inventory/{p}/adjustments/{result['adjustment_id']}"))
+            assert Decimal(state["original_receipt"]["amount"])==Decimal(actual)
+            assert Decimal(state["current"]["total_value"])==Decimal(value)
+            assert Decimal(state["current"]["quantity"])==Decimal(quantity)
+            assert state["current"]["posting_status"]=="posted"
+        assert len(get_moves(api))==10
