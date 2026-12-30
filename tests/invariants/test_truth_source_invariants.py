@@ -12,6 +12,9 @@
 """
 import uuid
 import pytest
+from sqlalchemy.orm import sessionmaker
+
+import database
 from decimal import Decimal
 from datetime import datetime
 
@@ -21,24 +24,68 @@ from commands.base import dispatch
 from commands.orders import CreateInvoice, ReturnOrder
 from models import Account, StockMove, Inventory, PurchaseOrder
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from tests.factories import make_product
+from tests.factories import make_product, make_supplier
+from test_support.auth import ensure_test_admin, issue_test_token
+from test_support.db_builder import make_temp_file_db
+from instance_identity import get_runtime_identity
+from ledger_authority import bind_ledger_authority, ledger_authority_scope, require_authorized_ledger
+from ledger_identity import ledger_write_scope
 from utils import Q2
 
 PURCHASE_DATE = datetime(2026, 6, 10)
 
 
+@pytest.fixture
+def db():
+    """Fixture seed and independent readback share one isolated physical DB with real commands."""
+    fixture_engine, FixtureSession, cleanup = make_temp_file_db("inv_truth_source_")
+    guarded = database._make_engine(str(fixture_engine.url))
+    try:
+        database.run_schema_migrations(guarded)
+        database._enable_wal(guarded)
+        with FixtureSession() as fixture:
+            fixture.info["truth_source_command_engine"] = guarded
+            yield fixture
+    finally:
+        guarded.dispose()
+        cleanup()
+
+
+def _dispatch_order(cmd, fixture):
+    """Use the same secure session and physical observation as the application transport."""
+    assert not (fixture.new or fixture.dirty or fixture.deleted)
+    fixture.rollback()
+    factory = sessionmaker(bind=fixture.info["truth_source_command_engine"],
+                           class_=database.SecureSession, autoflush=False,
+                           expire_on_commit=False)
+    # The test has an actual scoped browser token established by general_account.
+    # This reproduces the application transport's scoped write grant; dispatch
+    # independently checks the real principal and all transaction constraints.
+    permission = database._request_write_perm.set(True)
+    try:
+        with factory() as actual:
+            result = dispatch(cmd, actual)
+        fixture.expire_all()
+        return result
+    finally:
+        database._request_write_perm.reset(permission)
+
+
 @pytest.fixture(scope="function")
 def general_account(db, bootstrap_db):
-    """建一般纳税人账本（用于测试进项税额分离）"""
-    acc = db.query(Account).filter(Account.id == 1).first()
-    if acc:
-        acc.taxpayer_type_l3 = "general"
-    else:
-        acc = Account(name="一般纳税人测试", type="company", code="inv_test", taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
-        db.add(acc)
-        db.flush()
-    db.commit()
-    return acc
+    """使用已初始化的一般纳税人合成账与真实会话，直调正式命令。"""
+    account = db.query(Account).filter(Account.id == 1).one()
+    assert account.taxpayer_type_l3 == "general"
+    user = ensure_test_admin(db, account_id=account.id)
+    token = issue_test_token(db, user)
+    authority = bind_ledger_authority(
+        account.id, account.ledger_uid, get_runtime_identity()["instance_id"], token,
+        lifecycle_revision=account.lifecycle_revision,
+    )
+    with ledger_authority_scope(authority), ledger_write_scope((account.id, account.ledger_uid)):
+        verified = require_authorized_ledger(db, account_id=account.id)
+        assert verified.ledger_uid == account.ledger_uid and verified.session_kind == "browser"
+        yield account
 
 
 def _get_ledger_account(db, code):
@@ -71,7 +118,7 @@ def _line_amount(lines, account_code, ledger_db):
     return debit, credit
 
 
-def _create_purchase_invoice(db, pid, qty, unit_price, tax_rate):
+def _create_purchase_invoice(db, pid, supplier_id, qty, unit_price, tax_rate):
     """创建进项发票并自动生成采购单，返回 Invoice。
 
     发票是进项税真相源：unit_price 为不含税单价，金额三段由 qty×unit_price 推导。
@@ -81,7 +128,7 @@ def _create_purchase_invoice(db, pid, qty, unit_price, tax_rate):
     amount_without_tax = (Decimal(str(qty)) * unit_price).quantize(Q2)
     tax_amount = (amount_without_tax * tax_rate).quantize(Q2)
     amount_with_tax = (amount_without_tax + tax_amount).quantize(Q2)
-    return dispatch(CreateInvoice(
+    return _dispatch_order(CreateInvoice(
         account_id=1, operator="user",
         invoice_no=f"INV-TS-{uuid.uuid4().hex[:8]}",
         direction="in", invoice_type="special",
@@ -89,10 +136,11 @@ def _create_purchase_invoice(db, pid, qty, unit_price, tax_rate):
         amount_without_tax=amount_without_tax,
         tax_amount=tax_amount,
         amount_with_tax=amount_with_tax,
-        counterparty_name="测试供应商",
+        counterparty_name="测试供应商", partner_id=supplier_id,
         seller_name="测试供应商", buyer_name="本公司",
         issue_date=PURCHASE_DATE.strftime("%Y-%m-%d"),
-        purchase_order_action="auto_create",
+        business_date=PURCHASE_DATE.strftime("%Y-%m-%d"),
+        purchase_order_action="auto_create", purpose="resale",
         items=[{"product_id": pid, "quantity": qty,
                 "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
         # GT-D06：进项专票按已认证录入，采购成本保持不含税口径
@@ -111,12 +159,14 @@ def _setup_diluted_stock(db):
     返回 (product, order_a) — order_a 是被退货的采购单。
     """
     p = make_product(db, account_id=1, purchase_price=Decimal("1000"), sale_price=Decimal("1500"))
+    supplier = make_supplier(db, account_id=1, name="测试供应商")
+    db.commit()
 
     # 1. 先入低价货（稀释均价）
-    _create_purchase_invoice(db, p.id, 5, Decimal("500"), Decimal("0.13"))
+    _create_purchase_invoice(db, p.id, supplier.id, 5, Decimal("500"), Decimal("0.13"))
 
     # 2. 再入高价货 A（A 的 unit_cost 被稀释到 833.33）
-    invoice_a = _create_purchase_invoice(db, p.id, 10, Decimal("1000"), Decimal("0.13"))
+    invoice_a = _create_purchase_invoice(db, p.id, supplier.id, 10, Decimal("1000"), Decimal("0.13"))
     order_a = db.query(PurchaseOrder).filter(PurchaseOrder.id == invoice_a.related_order_id).first()
 
     return p, order_a
@@ -161,10 +211,11 @@ class Test采购退货借贷同源:
         """
         p, order_a = _setup_diluted_stock(db)
 
-        dispatch(ReturnOrder(order_type="purchase",
+        _dispatch_order(ReturnOrder(order_type="purchase",
             account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
+            idempotency_key=f"truth-source-return-{order_a.id}-{p.id}",
             reason="测试退货",
             items=[{"product_id": p.id, "quantity": 1}],
         ), db)
@@ -180,10 +231,11 @@ class Test采购退货借贷同源:
         """综合不变量：Dr 2202 == Cr 1405 + Cr 222102，且都基于原发票单价"""
         p, order_a = _setup_diluted_stock(db)
 
-        dispatch(ReturnOrder(order_type="purchase",
+        _dispatch_order(ReturnOrder(order_type="purchase",
             account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
+            idempotency_key=f"truth-source-return-{order_a.id}-{p.id}",
             reason="测试退货",
             items=[{"product_id": p.id, "quantity": 1}],
         ), db)
@@ -215,10 +267,11 @@ class Test反向StockMove同源:
     def test_反向StockMove总成本等于原入库按比例分摊(self, db, general_account):
         p, order_a = _setup_diluted_stock(db)
 
-        dispatch(ReturnOrder(order_type="purchase",
+        _dispatch_order(ReturnOrder(order_type="purchase",
             account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
+            idempotency_key=f"truth-source-return-{order_a.id}-{p.id}",
             reason="测试退货",
             items=[{"product_id": p.id, "quantity": 1}],
         ), db)
@@ -243,10 +296,11 @@ class Test反向StockMove同源:
         """
         p, order_a = _setup_diluted_stock(db)
 
-        dispatch(ReturnOrder(order_type="purchase",
+        _dispatch_order(ReturnOrder(order_type="purchase",
             account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
+            idempotency_key=f"truth-source-return-{order_a.id}-{p.id}",
             reason="测试退货",
             items=[{"product_id": p.id, "quantity": 1}],
         ), db)
