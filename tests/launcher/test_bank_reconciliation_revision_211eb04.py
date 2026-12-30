@@ -1,7 +1,10 @@
 """Report 05/06: actual authenticated HTTP and real isolated SQLite, no ORM seam mocks."""
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import os
 import secrets
+import sqlite3
+import threading
 import sys
 import uuid
 from pathlib import Path
@@ -10,7 +13,8 @@ import httpx
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
-from scripts.run_isolated_browser_tests import (
+sys.path.insert(0,str(ROOT / "scripts"))
+from run_isolated_browser_tests import (
     OwnedTestWorkspace, reserve_port, build_identity, start_child, wait_for_identity,
 )
 
@@ -31,6 +35,7 @@ def isolated():
                 assert r.status_code==200,r.text
                 c.headers.update({"Authorization":"Bearer "+r.json()["access_token"]})
                 c.synthetic_login=(user,password)
+                c.synthetic_workspace=work.root
                 yield c
         except Exception:
             if log.exists(): print(log.read_text("utf-8",errors="replace")[-14000:])
@@ -171,6 +176,64 @@ def test_report_05_and_06():
         assert r.status_code==409 and snapshot(c,b)==closed_before,r.text
 
 
+def test_report_06_revise_concurrent_requests():
+    """Two simultaneous official HTTP requests cannot fork the same original revision."""
+    same_reason_failures=[]
+    with isolated() as c:
+        for identical in (True, False):
+            b=new(c,"合成并发同理由" if identical else "合成并发不同理由")
+            sid=statement(c,b,0,20,20,"合成银行原件：实际结息")
+            old=ok(c,"POST","bank/reconcile",params=params(b,sid));rid=old["id"]
+            entry(c,b,20,"2026-08-05")
+            stale=ok(c,"GET","bank/reconciliation",params=params(b,sid))
+            assert stale["id"]==rid and stale["can_revise"]
+            before=snapshot(c,b)
+            reasons=("核对原件后补录同一笔实际结息",)*2 if identical else (
+                "核对原件后补录同一笔实际结息", "另一人核对后说明实际结息")
+            barrier=threading.Barrier(2)
+            scope=dict(c.headers)
+            endpoint=str(c.base_url)
+            def request(reason):
+                with httpx.Client(base_url=endpoint,headers=scope,trust_env=False,timeout=40) as worker:
+                    barrier.wait(timeout=10)
+                    return worker.post(f"bank/reconciliation/{rid}/revise",json={"reason":reason})
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses=list(pool.map(request,reasons))
+            successes=[r.json() for r in responses if r.status_code==200]
+            if identical:
+                # Preserve the full idempotency assertion but establish both physical
+                # chains before reporting any safe rejection as a usability failure.
+                if (len(successes)!=2 or len({r["id"] for r in successes})!=1
+                        or sorted(bool(r["idempotent_replay"]) for r in successes)!=[False,True]):
+                    same_reason_failures.append([(r.status_code,r.json()) for r in responses])
+            else:
+                assert len(successes)==1, [(r.status_code,r.text) for r in responses]
+                rejected,=[r for r in responses if r.status_code!=200]
+                assert rejected.status_code in (409,422), rejected.text
+            assert successes, [(r.status_code,r.text) for r in responses]
+            successor=successes[0]["id"]
+            assert successor!=rid and all(r["supersedes_id"]==rid for r in successes)
+            latest=ok(c,"GET","bank/reconciliation",params=params(b,sid))
+            assert latest["id"]==successor and [r["id"] for r in latest["history"]]==[rid]
+            assert snapshot(c,b)==before
+            # Read the real version chain from the same test-owned physical database.
+            # No repair/seed is performed during verification, and the file is read-only.
+            uri=(c.synthetic_workspace / "inventory.db").as_uri()+"?mode=ro"
+            with closing(sqlite3.connect(uri,uri=True)) as db:
+                versions=db.execute("SELECT id,supersedes_id,superseded_by_id,statement_id "
+                    "FROM bank_reconciliations WHERE account_id=? AND bank_account_id=? AND period=? ORDER BY id",
+                    (int(scope["X-Account-ID"]),b,"2026-08")).fetchall()
+            assert versions==[(rid,None,successor,sid),(successor,rid,None,sid)],versions
+            # A completed original must be read back rather than create another version.
+            winner=next(r for r in responses if r.status_code==200)
+            win_reason=reasons[responses.index(winner)]
+            replay=ok(c,"POST",f"bank/reconciliation/{rid}/revise",json={"reason":win_reason})
+            assert replay["id"]==successor and replay["idempotent_replay"] and snapshot(c,b)==before
+            print("CONCURRENT_REVISION", "same" if identical else "different", [r.status_code for r in responses],
+                  "exactly_two_versions",flush=True)
+    assert not same_reason_failures, same_reason_failures
+
+
 def browser_probe_report_05_06():
     """Actual built frontend with real authenticated bank HTTP; optional Chromium path."""
     from playwright.sync_api import sync_playwright,expect
@@ -246,4 +309,5 @@ def browser_probe_report_05_06():
 
 if __name__=="__main__":
     if "--browser" in sys.argv:browser_probe_report_05_06()
+    elif "--concurrency" in sys.argv:test_report_06_revise_concurrent_requests()
     else:test_report_05_and_06()
