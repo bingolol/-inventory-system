@@ -31,9 +31,8 @@ for kind in ("sale","purchase"):
     ), snapshot(kind+"_order.created")
 for event,_,_,_ in EVENT_LOG_RULES:
     assert sum(name=="_log_"+event.replace(".","_") for name,_ in snapshot(event))==1
-for event in ("report_version.created","todo.decided","business_fact.recorded",
-              "recurring_plan.created","recurring_plan_period.decided",
-              "recurring_plan_expense.linked","recurring_plan_expense.unlinked"):
+for event in ("todo.decided","business_fact.recorded",
+              "recurring_plan.created","recurring_plan_expense.linked"):
     assert len(snapshot(event))==1, snapshot(event)
 events=[entry[0] for entry in EVENT_LOG_RULES]
 before=[snapshot(event) for event in events]

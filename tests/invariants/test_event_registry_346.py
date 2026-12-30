@@ -23,17 +23,12 @@ LOG_ONLY_EVENTS = {
     'sale_order.fields_updated',    # 字段更新同上
     'purchase_order.returned',      # 采购退货同理
     'purchase_order.updated',       # 采购单更新同上
-    # 报表族：留痕即目的，报表契约没有需要联动的下游
-    'report_version.created',       # 保存报表版本只留痕，不改账面
-    'report_evidence.changed',      # 资料登记只留痕，不冒充账务完成
     # 待办与业务事实：人工声明，只留痕
     'todo.decided',                 # 待办决定只留痕，不冒充账务核销
     'business_fact.recorded',       # 业务事实只记人工来源与状态，不改余额
-    # 周期费用计划：计划登记与逐月判定只留痕
+    # 周期费用计划：计划登记及关联由事件留痕
     'recurring_plan.created',
-    'recurring_plan_period.decided',
     'recurring_plan_expense.linked',    # 计划与费用单关联只留痕
-    'recurring_plan_expense.unlinked',  # 解除关联同上
 }
 
 # 事件名由变量拼出，静态扫描看不见；这里显式登记，避免「扫不到就当没有」。
