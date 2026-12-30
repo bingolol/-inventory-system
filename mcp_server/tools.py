@@ -5185,12 +5185,18 @@ def _repay_personal_advance_prepare(arguments: dict) -> dict:
     data = _advance_payload(PersonalAdvanceRepaymentCreate, arguments, ("advance_id",))
     details = {}
     if tool_spec.wants_dry_run(arguments):
-        from commands.personal_advance_commands import require_repayment_bank, replay_personal_advance_repayment
+        from commands.base import _assert_period_open
+        from commands.personal_advance_commands import (
+            RepayPersonalAdvance, require_repayment_bank, replay_personal_advance_repayment,
+        )
 
         def read(db, account_id):
             replay = replay_personal_advance_repayment(db, account_id, advance_id, data)
             if replay is not None:
                 return {"existing_repayment": replay["data"]["repayment"]}
+            _assert_period_open(RepayPersonalAdvance(
+                account_id=account_id, operator="ai", advance_id=advance_id, data=data,
+            ), db)
             return {"bank_name": require_repayment_bank(db, account_id, data.bank_account_id).bank_name}
 
         details = tool_dispatcher.run_readonly(read)
@@ -6312,7 +6318,8 @@ def _create_bank_transaction_prepare(arguments: dict) -> dict:
 
 
 def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
-    from commands.bank_commands import resolve_bank_slip
+    from commands.bank_commands import CreateBankTransaction, resolve_bank_slip
+    from commands.base import _assert_period_open
     from engine_bank import BankEngine
 
     data = payload["data"]
@@ -6320,6 +6327,7 @@ def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
     def _read(db, aid):
         existing = resolve_bank_slip(db, aid, data)
         if existing is None:
+            _assert_period_open(CreateBankTransaction(account_id=aid, operator="ai", data=data), db)
             BankEngine(db, aid).require_account(data.bank_account_id)
         day = existing.transaction_date_l1.date() if existing is not None else data.transaction_date
         fields = {
@@ -6388,6 +6396,7 @@ def _bank_reference_suffix(tx):
 
 def _recognize_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
     from commands.bank_commands import RecognizeBankTransaction, RecognizeBankTransactionHandler
+    from commands.base import _assert_period_open
 
     def _read(db, account_id):
         command = RecognizeBankTransaction(
@@ -6395,6 +6404,8 @@ def _recognize_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
             bank_transaction_id=payload["bank_transaction_id"], data=payload["data"],
         )
         tx, bank, move = RecognizeBankTransactionHandler.resolve(command, db, lock=False)
+        if move is None:
+            _assert_period_open(command, db)
         fields = {
             "bank_transaction_id": tx.id,
             "entry_type": command.data.entry_type,

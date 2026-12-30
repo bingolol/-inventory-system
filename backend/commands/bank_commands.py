@@ -20,7 +20,6 @@ from enums import BANK_ENTRY_KIND_VALUES, BankEntryKind, FlowBusinessKind, Trans
 from finance_integration import post_bank_fee_journal
 from lineage import writes
 from models import BankAccount, BankTransaction, BankTransactionClassification
-from models_finance import AccountMove
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.bank import (
     BankAccountCreate,
@@ -32,6 +31,8 @@ from schemas.bank import (
     BankTransactionOut,
 )
 from services.bank_balance import transaction_payload
+from services.bank_source import (assert_unreversed, bank_move_reversed,
+                                  get_bank_transaction, has_business_source, original_bank_move, reject_linked)
 from utils import _d
 from utils.price import ROUND_HALF_UP
 
@@ -198,7 +199,7 @@ class DeleteBankAccountHandler(CommandHandler):
 
 @dataclass
 class CreateBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不动拦截面
+    business_date_field = "data.transaction_date"  # 手录流水改变账内银行余额；对账原件导入另走 ImportBankStatement
     data: Optional[BankTransactionCreate] = None
 
     contract = CommandContract(
@@ -345,9 +346,16 @@ class CreateBankTransactionHandler(CommandHandler):
             transaction_payload(db, cmd.account_id, transaction))
 
 
+def _recognition_date(cmd, db):
+    tx, _, existing_move = RecognizeBankTransactionHandler.resolve(cmd, db, lock=False)
+    # 已确认的原凭证重读并不重新过账，即使之后月结也可读取。
+    return tx.transaction_date_l1 if existing_move is None else None
+
+
 @dataclass
 class RecognizeBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _recognition_date
+    period_closed_action = "确认银行流水凭证"
     """确认已有银行流水的业务性质并生成利息/手续费凭证。
 
     流水是已发生的银行事实：只补总账侧凭证（post_bank_fee_journal），不新建流水、
@@ -378,34 +386,13 @@ class RecognizeBankTransactionHandler(CommandHandler):
                       "valid_values_text": legal_values_text(BANK_ENTRY_KIND_VALUES)},
             )
 
-        query = db.query(BankTransaction).filter(
-            BankTransaction.id == cmd.bank_transaction_id,
-            BankTransaction.account_id == cmd.account_id,
-        )
-        if lock:
-            query = query.with_for_update()
-        tx = query.first()
+        tx = get_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id, lock=lock)
         if not tx:
             raise BusinessError(
                 code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
                 data={"bank_transaction_id": cmd.bank_transaction_id},
             )
-
-        if tx.is_reversed:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_REVERSED,
-                data={"bank_transaction_id": tx.id},
-            )
-        # 冲红以「存在指向本流水的镜像行」复核（reversal_ops 同口径，宁可多拒）
-        if db.query(BankTransaction.id).filter(
-            BankTransaction.account_id == cmd.account_id,
-            BankTransaction.source_type == EntityType.REVERSAL.value,
-            BankTransaction.source_id == tx.id,
-        ).first():
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_REVERSED,
-                data={"bank_transaction_id": tx.id},
-            )
+        assert_unreversed(db, tx)
 
         # 方向一致性：利息收入只配流入、手续费只配流出（金额/方向从流水读取，不可倒选）
         is_interest = kind == BankEntryKind.INTEREST_INCOME
@@ -421,21 +408,8 @@ class RecognizeBankTransactionHandler(CommandHandler):
                 },
             )
 
-        if tx.source_type is not None:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
-                data={"bank_transaction_id": tx.id},
-            )
-        # 待分配偿还不写流水来源两列（流水行不可 UPDATE），按「存在未冲销偿还关联」单查
-        if db.query(_models.PersonalAdvanceRepayment.id).filter(
-            _models.PersonalAdvanceRepayment.account_id == cmd.account_id,
-            _models.PersonalAdvanceRepayment.bank_transaction_id == tx.id,
-            _models.PersonalAdvanceRepayment.is_reversed == False,
-        ).first():
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
-                data={"bank_transaction_id": tx.id},
-            )
+        if has_business_source(db, tx):
+            reject_linked(tx)
 
         bank_account = db.query(_models.BankAccount).filter(
             _models.BankAccount.id == tx.bank_account_id,
@@ -448,11 +422,10 @@ class RecognizeBankTransactionHandler(CommandHandler):
             )
 
         # 同键已有正向凭证（recognize 重复请求 / CreateBankEntry 已落凭证）→ 幂等返回
-        existing_move = db.query(AccountMove).filter(
-            AccountMove.source_type == EntityType.BANK_ENTRY.value,
-            AccountMove.source_id == tx.id,
-            AccountMove.is_reversal == False,
-        ).first()
+        existing_move = original_bank_move(db, tx)
+        if existing_move is not None and (
+                existing_move.state != "posted" or bank_move_reversed(db, existing_move)):
+            reject_linked(tx)
 
         return tx, bank_account, existing_move
 
@@ -466,10 +439,12 @@ class RecognizeBankTransactionHandler(CommandHandler):
 
         # 只生成凭证：不得再调 BankEngine.record_transaction（会重复增加银行收支）。
         # post_journal 内置同键幂等（已有正向凭证直接返回），唯一索引兜并发窗口。
-        move = post_bank_fee_journal(
-            db, cmd.account_id, amount, direction, move_date,
-            EntityType.BANK_ENTRY.value, tx.id,
-        )
+        move = existing_move
+        if move is None:
+            move = post_bank_fee_journal(
+                db, cmd.account_id, amount, direction, move_date,
+                EntityType.BANK_ENTRY.value, tx.id,
+            )
 
         kind_label = "利息收入" if is_interest else "手续费"
         summary = f"银行流水 #{tx.id} 已确认{kind_label}并生成凭证 {move.name}"
@@ -615,11 +590,25 @@ def _require_classifiable_transaction(cmd, db) -> None:
             code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
             data={"bank_transaction_id": cmd.bank_transaction_id},
         )
-    if tx.is_reversed:
+    from services.bank_source import is_reversal_or_reversed
+    if is_reversal_or_reversed(db, tx):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "已冲红的流水不再接受分类认领"},
+            data={"details": "已冲红或冲红镜像流水不再接受分类认领"},
         )
+
+
+def _classification_date(cmd, db):
+    tx = get_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id)
+    if tx is None:
+        return None
+    if isinstance(cmd, ClassifyBankTransaction):
+        active = db.query(BankTransactionClassification).filter_by(
+            account_id=cmd.account_id, bank_transaction_id=tx.id,
+            cash_flow_item_code_l1=_classify_item_code(cmd), is_active=True).first()
+        if active is not None:
+            return None  # no change when claiming the very same code again
+    return tx.transaction_date_l1
 
 
 @dataclass
@@ -634,7 +623,8 @@ class ClassifyBankTransaction(Command):
     有不可变触发器保护；「归哪一行」是判断不是事实，需要能改判并留审计轨迹。
     同一笔流水同时只有一条有效认领，改判时旧行置失效（不删，留痕）。
     """
-    business_date_field = NO_BUSINESS_DATE
+    business_date_field = _classification_date
+    period_closed_action = "修改现金流量分类"
     bank_transaction_id: int = 0
     data: Optional[BankTransactionClassify] = None
 
@@ -733,7 +723,8 @@ class RevokeBankTransactionClassification(Command):
     撤销不删记录（留痕），只是把有效标记置假并记原因。撤销后该流水若没有
     其他明确依据，会重新出现在待确认清单里。
     """
-    business_date_field = NO_BUSINESS_DATE
+    business_date_field = _classification_date
+    period_closed_action = "撤销现金流量分类"
     bank_transaction_id: int = 0
     reason: str = ""
 

@@ -10,12 +10,12 @@ from engine_bank_reconcile import BankReconcileEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
 from enums import EVIDENCE_SOURCE_TYPE_LABELS
 from lineage import reads, writes
-from models_bank import BankReconciliation, BankStatement, BankStatementLine
+from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
 
 
 @dataclass
 class ImportBankStatement(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 对账单原件证据录入，不改银行账载余额或总账
     bank_account_id: int = 0    # 必填：余额依据只归属显式指定的那个银行账户
     period_start: str = ""      # YYYY-MM-DD
     period_end: str = ""        # YYYY-MM-DD
@@ -245,9 +245,21 @@ class ConfirmBankReconciliationHandler(CommandHandler):
         return {"status": rec.status}
 
 
+def _reconciliation_entry_date(cmd, db):
+    rec = db.query(BankReconciliation).filter_by(
+        id=cmd.reconciliation_id, account_id=cmd.account_id).first()
+    if rec is None:
+        return None
+    pending = db.query(ReconciliationItem.id).filter_by(
+        reconciliation_id=rec.id, resolved=False, action="generate_entry").first()
+    # 同 generate_entries 真正过账的日期；无新增凭证则保留原有幂等行为。
+    return rec.period + "-15" if pending is not None else None
+
+
 @dataclass
 class GenerateReconciliationEntry(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _reconciliation_entry_date
+    period_closed_action = "生成银行调节凭证"
     reconciliation_id: int = 0
 
 
