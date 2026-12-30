@@ -17,8 +17,11 @@ def _actual_invoice(cmd,db,*,parent=True):
     sale=cmd.order_type=="sale"
     if cmd.order_type not in ("sale","purchase") or not cmd.source_invoice_id or not cmd.business_date or not cmd.has_invoice:
         raise _invalid("只允许同账真实原蓝票、已确认实际业务日驱动创建订单")
+    # The parent has flushed its actual invoice rows in this same transaction.
+    # ORM instances may still carry JSON strings from assignment; refreshing
+    # hydrates Numeric columns from SQLite (Decimal), not the parent request.
     invoice=db.query(models.Invoice).filter_by(account_id=cmd.account_id,id=cmd.source_invoice_id,
-        invoice_no=cmd.auto_generated_from,direction="out" if sale else "in",is_red_invoice=False,is_reversed=False).one_or_none()
+        invoice_no=cmd.auto_generated_from,direction="out" if sale else "in",is_red_invoice=False,is_reversed=False).populate_existing().one_or_none()
     if invoice is None:raise _invalid("指定原票身份/方向/账套未核实")
     if parent:
         from domain.pre_commit_scope import IMPACT_FRAME_KEY
@@ -40,7 +43,7 @@ def _actual_invoice(cmd,db,*,parent=True):
     model=models.SaleOrder if sale else models.PurchaseOrder
     if parent and db.query(model.id).filter_by(account_id=cmd.account_id,source_invoice_id=invoice.id).first():
         raise _invalid("该真实源发票已生成一张原单，不重建")
-    lines=db.query(models.InvoiceItem).filter_by(invoice_id=invoice.id).order_by(models.InvoiceItem.id).all()
+    lines=db.query(models.InvoiceItem).filter_by(invoice_id=invoice.id).order_by(models.InvoiceItem.id).populate_existing().all()
     facts={i.product_id:(i.quantity_l1,i.unit_price_l1,i.tax_rate_l1) for i in lines}
     incoming={i["product_id"]:(i["quantity_l1"],i["unit_price_l1"],i["tax_rate_l1"]) for i in cmd.items}
     if not lines or len(lines)!=len(facts) or len(cmd.items)!=len(incoming) or facts!=incoming or cmd.tax_amount!=invoice.tax_amount_l1:
@@ -137,11 +140,17 @@ def _plan(cmd,db,scope):
 def _read(cmd,db,result,scope):
     from models_finance import AccountMove
     sale,invoice,model,lines=_actual_invoice(cmd,db,parent=False)
-    order=db.query(model).filter_by(account_id=scope.account_id,id=result.id,source_invoice_id=invoice.id).one_or_none()
+    order=db.query(model).filter_by(account_id=scope.account_id,id=result.id,source_invoice_id=invoice.id).populate_existing().one_or_none()
     if order is None:raise _invalid("真实子原单/源原票未核实")
-    expected={i.product_id:(i.quantity_l1,i.unit_price_l1,i.tax_rate_l1) for i in lines}
-    actual={i.product_id:(i.quantity_l1,i.unit_price_l1,i.tax_rate_l1) for i in order.items}
-    exact=(expected==actual and order.tax_amount_l1==invoice.tax_amount_l1 and order.total_price_l1==invoice.amount_with_tax_l1
+    item_model=models.SaleItem if sale else models.PurchaseItem
+    actual_lines=db.query(item_model).filter_by(order_id=order.id).populate_existing().all()
+    def line_facts(line):
+        core=(line.quantity_l1,line.unit_price_l1,line.tax_rate_l1,line.total_price_l1)
+        return core if sale else core+(line.tax_amount_l1,line.amount_with_tax_l1)
+    expected={i.product_id:line_facts(i) for i in lines}
+    actual={i.product_id:line_facts(i) for i in actual_lines}
+    exact=(len(lines)==len(actual_lines)==len(expected)==len(actual) and expected==actual
+           and order.tax_amount_l1==invoice.tax_amount_l1 and order.total_price_l1==invoice.amount_with_tax_l1
            and order.auto_generated_from==invoice.invoice_no and _day(order.sale_date_l1 if sale else order.purchase_date_l1)==_day(cmd.business_date)
            and (order.customer_id if sale else order.supplier_id)==(cmd.customer_id if sale else cmd.supplier_id))
     proofs=[ResultProof("order",RowRef(order.__tablename__,order.id),scope,True,exact)]

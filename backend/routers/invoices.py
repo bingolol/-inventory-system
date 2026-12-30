@@ -21,7 +21,6 @@ from schemas import (
 from account_dep import get_account_id, get_operator
 from enums import InvoiceDirection
 from commands.base import dispatch
-from routers._commands import write_transaction
 from commands.orders import (
     UpdateInvoice, CertifyInvoice, CreateInvoiceWithFixedAsset, ReverseInvoice,
 )
@@ -358,16 +357,18 @@ async def quick_create_invoice(
         )
 
     try:
-        with write_transaction(db):
-            cmd = build_quick_invoice_command(
-                invoice, account_id=account_id, operator=operator)
-            result = dispatch(cmd, db)
-            if isinstance(cmd, CreateInvoiceWithFixedAsset):
-                db_invoice = result[EntityType.INVOICE.value]
-                db_asset = result["asset"]
-            else:
-                db_invoice = result
-                db_asset = None
+        # One root command owns locking, validation, child dispatch and commit.
+        # A router-created outer write transaction would falsely declare it nested
+        # without an authorized parent or batch envelope.
+        cmd = build_quick_invoice_command(
+            invoice, account_id=account_id, operator=operator)
+        result = dispatch(cmd, db)
+        if isinstance(cmd, CreateInvoiceWithFixedAsset):
+            db_invoice = result[EntityType.INVOICE.value]
+            db_asset = result["asset"]
+        else:
+            db_invoice = result
+            db_asset = None
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
     except IntegrityError as ie:
