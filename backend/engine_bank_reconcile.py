@@ -174,12 +174,15 @@ class BankReconcileEngine:
         existing = active_reconciliations(self.db, self.account_id, self.bank_account_id, self.period)
         if replaces_id is not None:
             from services.accounting_periods import is_period_closed
-            old = self.db.get(mb.BankReconciliation, replaces_id)
+            # The HTTP route may have loaded the predecessor before BEGIN IMMEDIATE.
+            # Re-read actual committed linkage under the write lock; the identity
+            # map from that earlier read cannot decide a concurrent replay.
+            old = self.db.get(mb.BankReconciliation, replaces_id, populate_existing=True)
             if (old is None or old.account_id != self.account_id or old.bank_account_id != self.bank_account_id
                     or old.period != self.period or old.statement_id != statement.id or not (reason or "").strip()):
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"更正必须指定同银行、同月、同原件的原调节表及原因"})
             if old.superseded_by_id:
-                successor = self.db.get(mb.BankReconciliation, old.superseded_by_id)
+                successor = self.db.get(mb.BankReconciliation, old.superseded_by_id, populate_existing=True)
                 if (len(existing)==1 and successor is not None and existing[0].id==successor.id
                         and successor.supersedes_id==old.id and successor.correction_reason==reason.strip()
                         and successor.seed_fingerprint==seed_fingerprint):
