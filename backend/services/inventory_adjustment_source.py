@@ -68,10 +68,42 @@ def transition(db,ledger_id,stock):
     return move,direction,value
 
 
+def _posting_status(db,account_id,stock,orig,approval,reversed_move,approval_reversed,direction,value):
+    """Original inventory + GL evidence must agree before a recorded attempt can be acknowledged."""
+    reverse_stock=db.query(models.StockMove).filter_by(account_id=account_id,
+        source_type=SOURCE+"_reversal",source_id=stock.source_id).all()
+    related=db.query(AccountMove.id).filter(AccountMove.ledger_id==orig.ledger_id,
+        AccountMove.source_id==stock.source_id,AccountMove.source_type.in_((SOURCE,APPROVAL)),
+        AccountMove.state=="posted").all()
+    verified_ids={move.id for move in (orig,approval,reversed_move,approval_reversed) if move is not None}
+    if {item[0] for item in related}!=verified_ids:
+        return "needs_review"  # A posted orphan or ambiguous reversal is not a successful control receipt.
+    if approval is not None:
+        expected=EntityType.INVENTORY_GAIN_APPROVED if direction=="gain" else EntityType.INVENTORY_LOSS_APPROVED
+        if (approval.move_type!=expected or approval.date_l1<orig.date_l1
+                or approval.amount_total_l2!=value):
+            return "needs_review"
+    if reversed_move is None:
+        return "posted" if not reverse_stock and approval_reversed is None else "needs_review"
+    if len(reverse_stock)!=1 or (approval is not None)!=(approval_reversed is not None):
+        return "needs_review"
+    mirror=reverse_stock[0]
+    if (mirror.product_id!=stock.product_id or mirror.quantity_l1!=-stock.quantity_l1
+            or mirror.total_cost_l2!=stock.total_cost_l2
+            or as_business_date(mirror.move_date_l1)!=as_business_date(stock.move_date_l1)
+            or reversed_move.amount_total_l2!=orig.amount_total_l2 or reversed_move.date_l1!=orig.date_l1
+            or (approval_reversed is not None and (approval_reversed.amount_total_l2!=approval.amount_total_l2
+                                                  or approval_reversed.date_l1!=approval.date_l1))):
+        return "needs_review"
+    return "reversed"
+
+
 def receipt(db,account_id,ledger_id,stock):
+    from engine_inventory import InventoryEngine
     orig,direction,value=transition(db,ledger_id,stock);approval=voucher(db,ledger_id,stock.source_id,APPROVAL,required=False)
     inv=db.query(models.Inventory).filter_by(account_id=account_id,product_id=stock.product_id).one_or_none()
     if inv is None:raise invalid("盘点原商品当前缓存缺失，不能伪造成功回执")
+    quantity,total_value,average_cost=InventoryEngine(db).current_cost_basis(account_id,stock.product_id)
     reversed_move=reversal(db,ledger_id,orig)
     approval_reversed=reversal(db,ledger_id,approval)
     if stock.adjustment_approved_requested is True and (approval is None or approval.date_l1!=orig.date_l1):
@@ -84,8 +116,9 @@ def receipt(db,account_id,ledger_id,stock):
               "approval_date":approval.date_l1.isoformat() if approval is not None and stock.adjustment_approved_requested is True else None,
               "original_facts_available":bool(stock.adjustment_request_key and stock.adjustment_request_fingerprint and
                                               stock.adjustment_target_quantity is not None and stock.adjustment_approved_requested is not None)},
-            "current":{"quantity":str(inv.quantity_l4),"total_value":str(inv.total_value_l4),
-                       "average_cost":str(inv.average_cost_l4),"reversed":reversed_move is not None,
+            "current":{"quantity":str(quantity),"total_value":str(total_value),
+                       "average_cost":str(average_cost),"reversed":reversed_move is not None,
+                       "posting_status":_posting_status(db,account_id,stock,orig,approval,reversed_move,approval_reversed,direction,value),
                        "approval_voucher_id":approval.id if approval and not approval_reversed else None,
                        "approval_date":approval.date_l1.isoformat() if approval and not approval_reversed else None}}
 
@@ -123,17 +156,16 @@ def adjust_facts(db,cmd,ledger_id):
     from policy.business_date import require_business_date_reached
     require_business_date_reached(day)
     inv=db.query(models.Inventory).filter_by(account_id=cmd.account_id,product_id=product.id).one_or_none()
-    old=inv.quantity_l4 if inv else Decimal(0)
-    if old is None:raise invalid("当前库存数量未核，禁止推断")
+    old,_,average=InventoryEngine(db).current_cost_basis(cmd.account_id,product.id)
     delta=target-old
     if not delta:raise invalid("实际盘点与当前库存相同，无库存或凭证调整；未入账")
     if delta>0:
         unit=Decimal(str(cmd.unit_cost)) if cmd.unit_cost is not None and cmd.unit_cost>0 else (
-             inv.average_cost_l4 if inv and inv.average_cost_l4 and inv.average_cost_l4>0 else product.purchase_price_l3)
+             average if average>0 else product.purchase_price_l3)
         if unit is None or unit<=0:raise invalid("实物商品盘盈须明确有效估值成本")
         amount=line_amount_from(delta,unit)
     else:
-        if inv is None or inv.average_cost_l4 is None or inv.average_cost_l4<=0:
+        if inv is None or average<=0:
             raise invalid("盘亏须有有效账面成本基础")
         if cmd.unit_cost is not None:raise invalid("盘亏单位成本只能取实际账面移动平均成本，不接受人工覆盖")
         _,unit,_,amount,_,_,_=InventoryEngine(db).prepare_outbound_cost(cmd.account_id,product,int(-delta))

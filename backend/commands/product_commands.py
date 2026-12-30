@@ -516,7 +516,7 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
     return post_journal(db,account_id,move_type,source)
 
 
-def _approval_payload(adj_id,direction,amount,disposition,approve_date,gain_account_code):
+def _approval_payload(adj_id,direction,amount,disposition,approve_date,gain_account_code) -> tuple[EntityType, dict]:
     source = {
         "amount": amount,
         "date": approve_date,
@@ -531,7 +531,7 @@ def _approval_payload(adj_id,direction,amount,disposition,approve_date,gain_acco
                 data={"details": "盘亏审批 disposition 必须是 management/compensation/abnormal"},
             )
         source["loss_account_code"] = account_code
-        move_type = EntityType.INVENTORY_LOSS_APPROVED.value
+        move_type = EntityType.INVENTORY_LOSS_APPROVED
     elif direction == "gain":
         if disposition != GAIN_DISPOSITION:
             raise BusinessError(
@@ -545,7 +545,7 @@ def _approval_payload(adj_id,direction,amount,disposition,approve_date,gain_acco
                                  f"合法值：{legal_values_text(GAIN_ACCOUNT_CODES)}"},
             )
         source["gain_account_code"] = gain_account_code
-        move_type = EntityType.INVENTORY_GAIN_APPROVED.value
+        move_type = EntityType.INVENTORY_GAIN_APPROVED
     else:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,

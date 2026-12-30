@@ -8,6 +8,7 @@ from commands.impact_runtime import verify_gl_ownership
 from services import inventory_adjustment_source as source
 from operation_result import EntityType
 from models_finance import AccountMove
+from errors import BusinessError,ErrorCode
 import models
 
 
@@ -36,7 +37,7 @@ def _approval_facts(cmd,db,scope):
     stock,orig,direction,amount=_scope_source(db,scope,cmd.product_id,cmd.adj_id)
     if source.reversal(db,scope.gl_ledger_id,orig):raise source.invalid("原盘点已冲红，不可审批")
     if source.voucher(db,scope.gl_ledger_id,stock.source_id,source.APPROVAL,required=False):
-        raise source.invalid("原盘点已经审批，先查询原审批凭证，不重录")
+        raise BusinessError(code=ErrorCode.INVENTORY_ADJUSTMENT_ALREADY_APPROVED,data={"adj_id":stock.source_id})
     try:day=datetime.strptime(cmd.approve_date,"%Y-%m-%d").date()
     except (ValueError,TypeError):raise source.invalid("审批实际日期必须为 YYYY-MM-DD") from None
     if day<orig.date_l1:raise source.invalid("实际审批日期不得早于原盘点日期")
