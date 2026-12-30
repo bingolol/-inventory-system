@@ -16,6 +16,8 @@ from utils.period import month_start, next_month_start, quarter_bounds
 from errors import BusinessError, ErrorCode
 from crud.finance import aggregate_vat_invoices
 from crud.finance.tax_declarations import vat_segments
+from policy.taxpayer_context import vat_filing_cycle_for_type
+from enums import TaxpayerType, VatFilingCycle
 
 router = APIRouter()
 
@@ -27,6 +29,8 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     与 compute_vat_declaration_facts 共用同一套进项抵扣逻辑，避免双轨漂移。
     日期边界：左闭右开 [start_date, end_date)。
     """
+    from services.vat_periods import require_cycle_evidence
+    require_cycle_evidence(db, account_id, start_date.date(), end_date.date())
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date)
     account = agg["account"]
     profile = agg["profile"]
@@ -41,6 +45,15 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
         tax_reduction += segment_result.tax_reduction
         reduction_item = segment_result.reduction_item
 
+    cycles = {vat_filing_cycle_for_type(account, segment["profile"].vat_type)
+              for segment, _ in segments}
+    filing_cycle = next(iter(cycles)) if len(cycles) == 1 else "mixed"
+    month_view = (next_month_start(start_date.date()) == end_date.date())
+    note = "系统测算，不是正式申报或缴款凭据。"
+    if month_view and VatFilingCycle.QUARTERLY in cycles:
+        note = "含按季申报的交易：按完整申报季销售额判断起征点，本月只展示本月交易税额贡献。以对应季申报为准。"
+    elif not month_view and profile.vat_type == TaxpayerType.SMALL_SCALE and filing_cycle == VatFilingCycle.MONTHLY:
+        note = "按月申报：季度报表为逐月测算合计，不以季度销售额判断免税。"
     invoice_outs = []
     for invoice in agg["out_invoices"] + agg["in_invoices"]:
         invoice_out = InvoiceOut(
@@ -70,6 +83,8 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     return {
         "account": account,
         "profile": profile,
+        "vat_filing_cycle": filing_cycle,
+        "tax_payable_basis": note,
         "output_total": agg["output_total"].quantize(Q2, rounding=ROUND_HALF_UP),
         "output_tax_l1": agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
         "input_total": agg["input_total"].quantize(Q2, rounding=ROUND_HALF_UP),
@@ -117,6 +132,8 @@ async def get_tax_report(
         period_start=data["period_start"],
         period_end=data["period_end"],
         taxpayer_type=data["profile"].vat_type,
+        vat_filing_cycle=data["vat_filing_cycle"],
+        tax_payable_basis=data["tax_payable_basis"],
         output_total=data["output_total"],
         output_tax_l1=data["output_tax_l1"],
         input_total=data["input_total"],
@@ -152,6 +169,8 @@ async def get_tax_report_monthly(
         period_start=data["period_start"],
         period_end=data["period_end"],
         taxpayer_type=data["profile"].vat_type,
+        vat_filing_cycle=data["vat_filing_cycle"],
+        tax_payable_basis=data["tax_payable_basis"],
         output_total=data["output_total"],
         output_tax_l1=data["output_tax_l1"],
         input_total=data["input_total"],

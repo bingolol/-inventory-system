@@ -7,7 +7,7 @@
   - 损益核对：利润表 gross_profit_total
 
 期间粒度：按纳税人类型自动切换
-  - 小规模纳税人：按季度（增值税按季申报），period=YYYY-MM → 取当季发票
+  - 小规模纳税人：按核定月/季，period=YYYY-MM → 取所属申报期发票
   - 一般纳税人：按月，period=YYYY-MM → 取当月发票
 
 切换月分段核对（#88，与 #82 declaration-status 两段口径对齐）：
@@ -31,7 +31,8 @@ from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import (
     aggregate_vat_invoices, load_declared_values_for,
 )
-from services.vat_periods import declaration_periods_for_window, is_legacy_period
+from services.vat_periods import (annotate_cycle_status, conflicting_cycle_declarations,
+                                  declaration_periods_for_window, is_legacy_period)
 from enums import TaxpayerType
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
@@ -112,6 +113,12 @@ class TaxCheckEngine:
 
         declared = self._segment_declared(vat_period, income_period,
                                           declared_source, manual_declared)
+        conflicts = conflicting_cycle_declarations(
+            self.db, self.account_id, inv_start.date(), inv_end_excl.date())
+        if conflicts:
+            self.warnings.append(f"{vat_period} 与既存申报 {', '.join(conflicts)} 周期冲突，须核对原始依据")
+            for key in ("sales", "output_vat", "input_vat", "unpaid_vat", "vat_payable_l1", "surcharge"):
+                declared.pop(key, None)
 
         checks = []
         # ── 1/2/3 发票侧：销项不含税/销项税/进项税，取该段窗口内的发票 ──
@@ -327,8 +334,9 @@ class TaxCheckEngine:
             vat_period = resolved["period"]
             income_period = (vat_period if resolved["is_quarter"]
                              else month_period_to_quarter(vat_period))
-            rows.append(derive_tax_status(self.db, self.account_id, "vat", vat_period))
-            rows.append(derive_tax_status(self.db, self.account_id, "surcharge", vat_period))
+            for tax_type in ("vat", "surcharge"):
+                row = derive_tax_status(self.db, self.account_id, tax_type, vat_period)
+                rows.append(annotate_cycle_status(self.db, self.account_id, row, resolved))
             if income_period not in seen_income:
                 seen_income.add(income_period)
                 rows.append(derive_tax_status(self.db, self.account_id,

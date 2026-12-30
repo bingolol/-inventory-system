@@ -1,8 +1,9 @@
 """通过软件和助手公开入口核对税务金额，全部使用隔离账本。"""
 from datetime import date, datetime
+import uuid
 from decimal import Decimal
 
-from helpers import add_order_action, make_headers, get_account_id
+from helpers import add_order_action, make_headers, get_account_id, get_entity_id
 from tests.helpers import headers
 import pytest
 
@@ -738,3 +739,231 @@ def test_execute_flags_orphan_invoice_via_public_entry(client, db, monkeypatch):
     ), warnings
     assert all(line["invoice_no"] != "OUT-ORPHAN-PUBLIC"
                for line in result["invoice_lines"])
+
+class TestIndividualFilingCycle:
+    """合成账本走真实 HTTP；配置、报表、申报、凭证、关期必须同一周期。"""
+
+    @staticmethod
+    def _account(client, cycle, suffix):
+        code = f"VAT-CYCLE-{suffix}-{uuid.uuid4().hex[:8]}"
+        res = client.post("/api/accounts", headers=make_headers("user"), json={
+            "name": "合成周期验收", "code": code, "type": "individual_business",
+            "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+            "vat_filing_cycle": cycle, "income_tax_method": "audit",
+            "initial_effective_date": "2024-01-01",
+        })
+        assert res.status_code == 200, res.text
+        assert res.json()["vat_filing_cycle"] == cycle
+        return res.json()["id"], code
+
+    @staticmethod
+    def _sale(client, aid, gross, month=4):
+        headers = make_headers(account_id=aid)
+
+        def post(path, body):
+            res = client.post("/api" + path, headers=headers, json=body)
+            assert res.status_code == 200, res.text
+            return res.json()
+        buyer = get_entity_id(post("/customers", {"name": f"合成客户{month}", "confirm_duplicate_name": False}))
+        supplier = get_entity_id(post("/suppliers", {"name": f"合成供应商{month}", "confirm_duplicate_name": False}))
+        product = get_entity_id(post("/products", {
+            "name": f"合成商品{month}", "sku": f"VAT-CYCLE-{month}", "unit": "批",
+            "category": "测试", "track_inventory": True, "initial_stock": 0,
+            "min_stock": 0, "purchase_price": 100, "sale_price": 100,
+        }))
+        post("/purchases/no-invoice", {
+            "supplier_id": supplier, "business_date": f"2026-{month:02}-02",
+            "payment_method": "company", "payment_status": "unpaid",
+            "purpose": "resale", "evidence": "合成签收",
+            "idempotency_key": f"VAT-CYCLE-P{month}",
+            "items": [{"product_id": product, "quantity": 1, "unit_price": "100.00"}],
+        })
+        post("/sales/no-invoice", {
+            "customer_id": buyer, "business_date": f"2026-{month:02}-03",
+            "payment_status": "unpaid", "idempotency_key": f"VAT-CYCLE-S{month}",
+            "items": [{"product_id": product, "quantity": 1, "gross_unit_price": gross}],
+        })
+
+    @staticmethod
+    def _get(client, aid, path, **params):
+        res = client.get("/api" + path, headers=make_headers(account_id=aid), params=params)
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    @staticmethod
+    def _post(client, aid, path, expected=200, **body):
+        res = client.post("/api" + path, headers=make_headers(account_id=aid), json=body)
+        assert res.status_code == expected, res.text
+        return res.json()
+
+    @staticmethod
+    def _vat_balance(db, code):
+        from sqlalchemy import func
+        db.expire_all()
+        lid = db.query(models_finance.Ledger).filter_by(code=code).one().id
+        lines = db.query(
+            func.sum(models_finance.AccountMoveLine.credit_l2 - models_finance.AccountMoveLine.debit_l2),
+        ).join(models_finance.AccountMove,
+               models_finance.AccountMove.id == models_finance.AccountMoveLine.move_id
+        ).join(models_finance.LedgerAccount,
+               models_finance.LedgerAccount.id == models_finance.AccountMoveLine.ledger_account_id
+        ).filter(models_finance.AccountMove.ledger_id == lid,
+                 models_finance.LedgerAccount.code == "222103").scalar()
+        return Decimal(lines or 0)
+
+    @pytest.mark.parametrize("cycle,vat,filing", [
+        ("monthly", Decimal("1200"), "2026-04"),
+        ("quarterly", Decimal("0"), "2026-Q2"),
+    ])
+    def test_2026_vat_cycle_real_close(self, client, db, cycle, vat, filing):
+        aid, code = self._account(client, cycle, "main")
+        self._sale(client, aid, "121200.00")
+        assert self._vat_balance(db, code) == Decimal("1200")
+        monthly = self._get(client, aid, "/tax-report/monthly", year=2026, month=4)
+        quarter = self._get(client, aid, "/tax-report", year=2026, quarter=2)
+        assert Decimal(monthly["output_total"]) == Decimal("120000")
+        assert Decimal(monthly["tax_payable"]) == vat
+        assert Decimal(quarter["tax_payable"]) == vat
+        status = self._get(client, aid, "/tax/declaration-status", period="2026-04", tax_type="vat")
+        assert [row["period"] for row in status] == [filing]
+        expected_end = "2026-04-30" if cycle == "monthly" else "2026-06-30"
+        assert status[0]["period_start"] == "2026-04-01"
+        assert status[0]["period_end"] == expected_end
+        bad_period = "2026-Q2" if cycle == "monthly" else "2026-04"
+        bad = self._post(client, aid, "/tax/declare", 422, period=bad_period, taxpayer_type="small_scale")
+        assert bad["error"]["code"] == "VAT_PERIOD_TYPE_MISMATCH"
+        declaration = self._post(client, aid, "/tax/declare",
+                                 period=filing, taxpayer_type="small_scale")["data"]
+        assert Decimal(str(declaration["vat_payable_l1"])) == vat
+        assert declaration["period_start"] == "2026-04-01"
+        assert declaration["period_end"] == expected_end
+        for period in ("2026-04", "2026-05", "2026-06"):
+            closed = self._post(client, aid, "/finance/month-close", period=period, require_confirm=True)
+            assert closed["closed_state"]["closed"]
+        assert self._vat_balance(db, code) == vat
+        snapshot = db.query(models_finance.VATDeclaration).filter_by(account_id=aid).one()
+        assert snapshot.period == filing
+        assert snapshot.vat_payable_l1 == vat
+
+    def test_monthly_exemption_reverse_and_reclose(self, client, db):
+        aid, code = self._account(client, "monthly", "reopen")
+        self._sale(client, aid, "90900.00")
+        assert self._vat_balance(db, code) == Decimal("900")
+        self._post(client, aid, "/finance/month-close", period="2026-04", require_confirm=True)
+        assert self._vat_balance(db, code) == 0
+        self._post(client, aid, "/finance/month-close/reopen", period="2026-04", reason="合成反月结验证")
+        assert self._vat_balance(db, code) == Decimal("900")
+        self._post(client, aid, "/finance/month-close", period="2026-04", require_confirm=True)
+        assert self._vat_balance(db, code) == 0
+
+    def test_monthly_preserves_conflicting_legacy_snapshot(self, client, db):
+        aid, _ = self._account(client, "monthly", "legacy")
+        row = models_finance.VATDeclaration(
+            account_id=aid, taxpayer_type="small_scale", period="2026-Q2",
+            period_start=date(2026, 4, 1), period_end=date(2026, 6, 30),
+            vat_payable_l1=Decimal("0"), declared_vat_l1=Decimal("0"),
+            total_revenue_l1=Decimal("120000"), source_evidence="合成旧季度申报证据",
+            verification_status="verified",
+        )
+        db.add(row)
+        db.commit()
+        old_id = row.id
+        status = self._get(client, aid, "/tax/declaration-status", period="2026-04", tax_type="vat")
+        assert [item["period"] for item in status] == ["2026-04"]
+        assert status[0]["status"] == "缺项待核"
+        assert status[0]["cycle_conflict_periods"] == ["2026-Q2"]
+        assert status[0]["declared_amount"] is None
+        old = self._get(client, aid, "/tax/declarations")
+        assert old[0]["period"] == "2026-Q2"
+        assert old[0]["legacy_period"] is True
+        rejected = self._post(client, aid, "/tax/declare", 422, period="2026-04")
+        assert rejected["error"]["code"] == "VALIDATION_ERROR"
+        current = db.query(models_finance.VATDeclaration).filter_by(account_id=aid).one()
+        assert current.id == old_id
+        assert current.source_evidence == "合成旧季度申报证据"
+        assert current.period == "2026-Q2"
+
+    def test_cycle_settings_do_not_erase_history(self, client, db):
+        aid, _ = self._account(client, "monthly", "change")
+        headers = make_headers(account_id=aid)
+        updated = client.put(f"/api/accounts/{aid}", headers=headers, json={
+            "name": "合成空账", "vat_filing_cycle": "quarterly"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["vat_filing_cycle"] == "quarterly"
+        self._sale(client, aid, "90900.00")
+        rejected = client.put(f"/api/accounts/{aid}", headers=headers, json={
+            "name": "不应覆盖", "vat_filing_cycle": "monthly"})
+        assert rejected.status_code == 422, rejected.text
+        db.expire_all()
+        assert db.get(models.Account, aid).vat_filing_cycle_l3 == "quarterly"
+        assert db.get(models.Account, aid).name == "合成空账"
+
+    def test_monthly_cycle_q2_is_sum_not_quarter_exemption_and_mcp(self, client, db):
+        from mcp_server import resources, tools
+        aid, _ = self._account(client, "monthly", "quarter-sum")
+        self._sale(client, aid, "121200.00", 4)
+        self._sale(client, aid, "90900.00", 5)
+        self._sale(client, aid, "90900.00", 6)
+        quarter = self._get(client, aid, "/tax-report", year=2026, quarter=2)
+        assert Decimal(quarter["output_total"]) == Decimal("300000")
+        assert Decimal(quarter["tax_payable"]) == Decimal("1200")
+        status = self._get(client, aid, "/tax/declaration-status", period="2026-Q2", tax_type="vat")
+        assert [row["period"] for row in status] == ["2026-04", "2026-05", "2026-06"]
+        guide = self._get(client, aid, "/accounting-guide", year=2026, quarter=2)
+        assert guide["module_2_vat"]["filing_cycle"] == "monthly"
+        assert guide["module_2_vat"]["vat_payable_l1"] == 1200
+        assert guide["module_2_vat"]["ordinary_exempt"] is False
+
+        identity = tools.get_connection_context({})["identity"]
+        tools.set_current_account({"account_id": aid, "instance_id": identity["instance_id"]})
+        res = resources.read_resource("accounting://policy/vat/applicable?period=2026-04")
+        assert res["filing_cycle"] == "monthly"
+        assert res["filing_period_revenue"] == 120000
+        assert res["filing_period_vat_payable"] == 1200
+        assert res["exempt_threshold"] == 100000
+        assert res["ordinary_exempt"] is False
+        assert res["quarterly_revenue"] is None
+        snapshot = self._post(client, aid, "/tax/declare", period="2026-04",
+                              declared_vat_l1="1200")["data"]
+        assert snapshot["vat_payable_l1"] == 1200
+        sugg = tools._calc_surcharge_suggested(db, aid, "2026-04")
+        assert sugg["filing_cycle"] == "monthly"
+        assert sugg["filing_period_revenue"] == 120000
+        assert sugg["edu_exempt"] is False
+        assert sugg["edu_exempt_threshold"] == 100000
+        # 城区 7%、教育 3%、地方 2%，现账本六税两费减半。
+        profile = db.get(models.Account, aid)
+        halving = Decimal("0.5") if profile.surcharge_halved_l3 else Decimal("1")
+        assert Decimal(str(sugg["urban"])) == Decimal("84") * halving
+        assert Decimal(str(sugg["edu"])) == Decimal("36") * halving
+        assert Decimal(str(sugg["local_edu"])) == Decimal("24") * halving
+
+    def test_quarterly_monthly_view_uses_the_quarter_threshold(self, client):
+        aid, _ = self._account(client, "quarterly", "quarter-allocation")
+        self._sale(client, aid, "121200.00", 4)
+        self._sale(client, aid, "90900.00", 5)
+        self._sale(client, aid, "90900.00", 6)
+        quarter = self._get(client, aid, "/tax-report", year=2026, quarter=2)
+        month = self._get(client, aid, "/tax-report/monthly", year=2026, month=4)
+        assert Decimal(quarter["tax_payable"]) == Decimal("3000")
+        assert Decimal(month["tax_payable"]) == Decimal("1200")
+        assert Decimal(month["output_total"]) == Decimal("120000")
+        assert "完整申报季" in month["tax_payable_basis"]
+
+    def test_legacy_closed_month_not_silently_redeclared(self, client, db):
+        aid, code = self._account(client, "quarterly", "legacy-closed")
+        self._sale(client, aid, "90900.00")
+        self._post(client, aid, "/finance/month-close", period="2026-04", require_confirm=True)
+        assert self._vat_balance(db, code) == Decimal("900")
+        # Synthetic legacy fixture: before this change the settings allowed monthly without
+        # effect, even after closing. This creates only the historical inconsistent state.
+        db.get(models.Account, aid).vat_filing_cycle_l3 = "monthly"
+        db.commit()
+        rejected = self._post(client, aid, "/tax/declare", 422, period="2026-04")
+        assert rejected["error"]["code"] == "VALIDATION_ERROR"
+        assert db.query(models_finance.VATDeclaration).filter_by(account_id=aid).count() == 0
+        assert self._vat_balance(db, code) == Decimal("900")
+        preview = self._get(client, aid, "/finance/month-close/preview", period="2026-04")
+        assert not preview["can_close"]
+        assert any(row["source"] == "services.vat_periods.check_monthly_exemption_history"
+                   for row in preview["blockers"])

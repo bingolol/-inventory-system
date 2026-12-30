@@ -11,7 +11,7 @@ from typing import Dict, Optional
 from sqlalchemy.orm import Session
 
 from accounting_engine import is_prior_year_period
-from enums import TaxpayerType
+from enums import TaxpayerType, VatFilingCycle
 from models import TaxpayerTypeHistory
 from models_finance import Ledger, AccountMove
 from finance_integration import post_journal
@@ -23,8 +23,10 @@ from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import aggregate_vat_invoices
 from lineage import reads
 from policy.entity_profile import build_profile
+from policy.taxpayer_context import vat_filing_cycle_for_type
+from services.vat_periods import check_monthly_exemption_history, require_cycle_evidence
 from policy.policy_engine import calculate_vat as policy_vat
-from policy.vat_facts import resolve_small_scale_vat_policy
+from policy.vat_facts import ordinary_exemption_transfer_amount, resolve_small_scale_vat_policy
 from account_codes import VAT_INPUT, VAT_OUTPUT
 from operation_result import EntityType
 
@@ -79,13 +81,20 @@ class TaxAccrualEngine:
             resolve_identity_record(self.db, account, period_start.date())
 
         small_parts = []
+        cycle = VatFilingCycle.QUARTERLY
+        # 一般身份不会触发个体小规模周期的必填闸；本月或季内小规模段才读取。
+        require_cycle_evidence(self.db, account_id, period_start.date(), month_end_exclusive.date())
+        if any(segment.taxpayer_type == TaxpayerType.SMALL_SCALE
+               and segment.start < month_end_exclusive.date() for segment in segments):
+            cycle = vat_filing_cycle_for_type(account, TaxpayerType.SMALL_SCALE)
+        small_cycle_start = period_start if cycle == VatFilingCycle.MONTHLY else quarter_start
         general_vat = Decimal("0")
         for segment in segments:
             segment_start = datetime.combine(segment.start, datetime.min.time())
             segment_end = datetime.combine(segment.end_exclusive, datetime.min.time())
             if segment.taxpayer_type == TaxpayerType.SMALL_SCALE:
-                # 小规模按季度累计到月末：切换季只累计到切换前一日
-                window_start = max(segment_start, quarter_start)
+                # 小规模按核定月/季累计到月末：身份切换只取实际小规模区间
+                window_start = max(segment_start, small_cycle_start)
                 window_end = min(segment_end, quarter_to_date_end)
                 if window_start >= window_end:
                     continue
@@ -109,7 +118,7 @@ class TaxAccrualEngine:
         if small_parts:
             curr_vat += self._small_scale_vat(
                 account, account_id, period, period_start, close_dt, sn,
-                small_parts, result_lines)
+                small_parts, result_lines, cycle)
 
         if general_vat > Decimal("0"):
             vat_xfer_exists = sn.move_exists(EntityType.VAT_TRANSFER_OUT.value, period_start, close_dt)
@@ -203,8 +212,8 @@ class TaxAccrualEngine:
 
     def _small_scale_vat(self, account, account_id: int, period: str,
                          period_start: datetime, close_dt: datetime,
-                         sn: LedgerSnapshot, parts: list, result_lines: list) -> Decimal:
-        """小规模各段的季度累计合并计算；季度末月结处理免税结转。"""
+                         sn: LedgerSnapshot, parts: list, result_lines: list, cycle: str) -> Decimal:
+        """小规模按核定属期汇总，属期末月结处理免税结转。"""
         first_start = parts[0][0]
         totals = {
             key: sum((agg[key] for _, agg in parts), Decimal("0"))
@@ -223,17 +232,43 @@ class TaxAccrualEngine:
             special_revenue_1pct=totals["special_revenue_1pct"],
             special_revenue_3pct=totals["special_revenue_3pct"],
             ref_date=first_start.date(),
+            filing_cycle=cycle,
         )
+
+        if cycle == VatFilingCycle.MONTHLY:
+            # 新月报结转使用独立 source_id；旧季结凭证不得假装是本月合法凭证。
+            from models_finance import VATDeclaration
+            from utils.period import next_month_start
+            from errors import BusinessError, ErrorCode
+            sid = period_hash(period, "monthly_exemption")
+            target = ordinary_exemption_transfer_amount(
+                policy, totals["ordinary_revenue"], totals["ordinary_tax_l1"],
+                ordinary_exempt=vat_result.ordinary_exempt)
+            active = check_monthly_exemption_history(
+                self.db, account_id, period, period_start.date(),
+                next_month_start(period_start.date()), target)
+            snapshot = self.db.query(VATDeclaration).filter(
+                VATDeclaration.account_id == account_id,
+                VATDeclaration.period == period,
+            ).first()
+            if snapshot is not None and _d(snapshot.vat_payable_l1) != vat_result.tax_payable:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                    "details": f"{period} 已保存申报与本期测算不一致，请核对后再月结"})
+            if not active and target > 0:
+                post_journal(self.db, account_id, EntityType.VAT_EXEMPTION.value, {
+                    "amount": target, "date": close_dt,
+                    "source_model": EntityType.VAT_EXEMPTION.value, "source_id": sid,
+                }, force=True)
+                result_lines.append(f"增值税月度减免结转: {target} → 营业外收入")
+            return vat_result.tax_payable
 
         if is_quarter_end_month(period_start.month):
             exemption_closed = sn.move_exists(EntityType.VAT_EXEMPTION.value, period_start, close_dt)
             if not exemption_closed and not vat_result.is_at_or_above_threshold:
                 # 只转出普票实际入账税额，且不超过普票收入×1%，防止科目穿负
-                ordinary_tax_booked = _d(totals["ordinary_tax_l1"]).quantize(Q2, rounding=ROUND_HALF_UP)
-                ordinary_tax_reduced = (
-                    _d(totals["ordinary_revenue"]) * policy.reduced_rate
-                ).quantize(Q2, rounding=ROUND_HALF_UP)
-                exemption_amt = min(ordinary_tax_booked, ordinary_tax_reduced)
+                exemption_amt = ordinary_exemption_transfer_amount(
+                    policy, totals["ordinary_revenue"], totals["ordinary_tax_l1"],
+                    ordinary_exempt=vat_result.ordinary_exempt)
                 if exemption_amt > 0:
                     post_journal(self.db, account_id, EntityType.VAT_EXEMPTION.value, {
                         "amount": exemption_amt,

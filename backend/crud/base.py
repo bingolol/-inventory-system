@@ -70,6 +70,7 @@ def update_account(db: Session, account, name: str):
 
 
 @writes(Account.taxpayer_type_l3)
+@writes(Account.vat_filing_cycle_l3)
 @writes(Account.urban_tax_rate_tier_l3)
 @writes(Account.employee_count_l3)
 @writes(Account.total_assets_l3)

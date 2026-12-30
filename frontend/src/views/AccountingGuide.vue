@@ -175,12 +175,18 @@
 
             <div class="ag-card">
               <div class="ag-card-title">小规模纳税人增值税规则（你的类型）</div>
-              <p v-if="data.module_2_vat.taxpayer_type === 'small_scale'">你是<b>小规模纳税人</b>，先按季度全部销售额判断起征点：</p>
+              <p v-if="data.module_2_vat.taxpayer_type === 'small_scale'">你是<b>小规模纳税人</b>，先按已核定的{{ data.module_2_vat.filing_cycle === "monthly" ? "月度" : "季度" }}全部销售额判断起征点：</p>
               <ul>
                 <li><b>{{ data.module_2_vat.threshold_rule_text }}：</b>普通发票收入{{ data.module_2_vat.ordinary_exempt ? '免税' : data.module_2_vat.ordinary_tax_rate_text }}；{{ data.module_2_vat.special_invoice_rule_text }}。</li>
                 <li><b>本季度销售额：</b>{{ fmt(data.module_2_vat.quarterly_total) }} 元（不含税，普票+专票合计）</li>
               </ul>
-              <p class="ag-tip">注意：起征点看的是季度全部销售额；达到起征点后全部销售额都要计税。专票不是整季开关，只按被选择的交易/金额缴税。</p>
+              <ul v-if="data.module_2_vat.filing_cycle === 'monthly'">
+                <li v-for="segment in data.module_2_vat.segments" :key="segment.period_start">
+                  {{ segment.period_start }} 至 {{ segment.period_end }}：
+                  销售额 {{ fmt(segment.revenue) }}，应纳额 {{ fmt(segment.vat_payable) }}
+                </li>
+              </ul>
+              <p class="ag-tip">注意：起征点按已核定属期的全部销售额判断；月报账本逐月判断，季度仅汇总各月结果。达到起征点的属期全部销售额都计税。专票不是整期的开关，只按被选择的交易/金额缴税。</p>
             </div>
 
             <div class="ag-card" v-if="data.module_2_vat.taxpayer_type === 'general'">
@@ -250,7 +256,7 @@
             </div>
 
             <div class="ag-card ag-card-hl">
-              <div class="ag-card-title">你的附加税明细（基数：本月应缴增值税 {{ fmt(data.module_4_surcharge.vat_payable) }} 元）</div>
+              <div class="ag-card-title">你的附加税明细（基数：所选期间应缴增值税 {{ fmt(data.module_4_surcharge.vat_payable) }} 元）</div>
               <table class="ag-table">
                 <tr v-for="item in data.module_4_surcharge.breakdown" :key="item.name">
                   <td>{{ item.name }}</td>

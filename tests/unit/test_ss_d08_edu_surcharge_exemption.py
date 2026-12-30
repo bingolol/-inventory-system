@@ -55,3 +55,24 @@ def test_general_taxpayer_keeps_edu_charge_in_quarterly_module():
 
     assert result["edu_surcharge_exempt"] is False
     assert result["total"] == 120.0
+
+
+def test_monthly_education_surcharge_boundary_differs_from_vat():
+    monthly_equal = build_module_surcharge(
+        1000.0, False, "city", ref_date=REF_DATE, quarterly_sales=100000,
+        apply_edu_exemption=True, filing_cycle="monthly")
+    monthly_above = build_module_surcharge(
+        1000.0, False, "city", ref_date=REF_DATE, quarterly_sales=100000.01,
+        apply_edu_exemption=True, filing_cycle="monthly")
+    zero_tax = build_module_surcharge(
+        0.0, False, "city", ref_date=REF_DATE, quarterly_sales=90000,
+        apply_edu_exemption=True, filing_cycle="monthly")
+    assert monthly_equal["edu_surcharge_exempt"] is True
+    assert _amounts(monthly_equal) == {
+        "城市建设维护税": Decimal("70"), "教育费附加": Decimal("0"), "地方教育附加": Decimal("0")}
+    assert monthly_above["edu_surcharge_exempt"] is False
+    assert _amounts(monthly_above) == {
+        "城市建设维护税": Decimal("70"), "教育费附加": Decimal("30"), "地方教育附加": Decimal("20")}
+    assert zero_tax["total"] == 0
+    assert _amounts(zero_tax) == {
+        "城市建设维护税": Decimal("0"), "教育费附加": Decimal("0"), "地方教育附加": Decimal("0")}

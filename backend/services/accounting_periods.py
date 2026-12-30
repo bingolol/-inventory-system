@@ -8,7 +8,7 @@ import models
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountPeriod, Ledger
 from operation_result import EntityType
-from utils.period import next_month_start, parse_period, period_bounds, validate_period
+from utils.period import next_month_start, parse_period, period_bounds, period_hash, validate_period
 
 
 def _as_date(value):
@@ -158,6 +158,21 @@ def reopen_period(db: Session, account_id: int, period: str) -> dict:
             key = (move.source_type, move.source_id)
             if key not in targets:
                 targets.append(key)
+
+    # 仅回滚本修复后生成、且尚未形成 VAT 申报快照的月度减免；旧季结和已申报
+    # 凭证保持原状，不借反月结去推定/覆盖历史税务事实。
+    from models_finance import VATDeclaration
+    monthly_sid = period_hash(period, "monthly_exemption")
+    filed = db.query(VATDeclaration.id).filter(
+        VATDeclaration.account_id == account_id,
+        VATDeclaration.period_start <= end_date,
+        VATDeclaration.period_end >= start_date,
+    ).first()
+    if not filed:
+        for move in effective_close_moves(db, ledger.id, start_date, end_exclusive,
+                                          EntityType.VAT_EXEMPTION.value):
+            if move.source_id == monthly_sid:
+                targets.append((move.source_type, move.source_id))
 
     reversed_vouchers = []
     for source_type, source_id in targets:

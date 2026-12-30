@@ -13,8 +13,11 @@ from crud.finance.tax_declarations import vat_segments
 from policy.policy_engine import (
     calculate_income_tax as policy_income_tax,
 )
-from policy.surcharge_facts import effective_rates, is_edu_surcharge_exempt, load_surcharge_facts
+from policy.surcharge_facts import (edu_surcharge_threshold, effective_rates,
+                                    is_edu_surcharge_exempt, load_surcharge_facts)
 from policy.vat_facts import resolve_small_scale_vat_policy
+from policy.taxpayer_context import vat_filing_cycle_for_type
+from enums import VatFilingCycle
 from utils import _d, Q2
 from utils.price import tax_from_rate, ROUND_HALF_UP
 
@@ -22,6 +25,8 @@ from utils.price import tax_from_rate, ROUND_HALF_UP
 def build_module_vat(db: Session, account_id: int, start_date: datetime, end_date: datetime,
                      account):
     """按身份段汇总季度增值税：逐段用各自身份计税后相加，段明细随响应返回。"""
+    from services.vat_periods import require_cycle_evidence
+    require_cycle_evidence(db, account_id, start_date.date(), end_date.date())
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date, account=account)
     profile = agg["profile"]
 
@@ -33,6 +38,7 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
     reduction_item = ""
     small_result = None
     small_policy = None
+    small_results = []
     segments = []
     for segment, segment_result in details:
         segment_profile = segment["profile"]
@@ -47,9 +53,12 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
         reduction_item = segment_result.reduction_item or reduction_item
         if segment_profile.vat_type == "small_scale":
             small_result = segment_result
+            small_results.append(segment_result)
             small_policy = resolve_small_scale_vat_policy(segment["start"].date())
         segments.append({
             "taxpayer_type": segment_profile.vat_type,
+            "filing_cycle": vat_filing_cycle_for_type(account, segment_profile.vat_type),
+            "ordinary_exempt": segment_result.ordinary_exempt,
             "taxpayer_type_label": "小规模纳税人" if segment_profile.vat_type == "small_scale" else "一般纳税人",
             "period_start": segment["start"].strftime("%Y-%m-%d"),
             "period_end": (segment["end_exclusive"] - timedelta(days=1)).strftime("%Y-%m-%d"),
@@ -60,16 +69,22 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
     total_revenue_l1 = agg["output_total"].quantize(Q2, rounding=ROUND_HALF_UP)
     ordinary_rev = agg["ordinary_revenue"].quantize(Q2, rounding=ROUND_HALF_UP)
     special_rev = agg["special_revenue"].quantize(Q2, rounding=ROUND_HALF_UP)
+    filing_cycle = vat_filing_cycle_for_type(account, profile.vat_type)
+    monthly_small = profile.vat_type == "small_scale" and filing_cycle == VatFilingCycle.MONTHLY
     if profile.vat_type == "small_scale":
         policy = small_policy or resolve_small_scale_vat_policy(start_date.date())
-        exemption_threshold = float(policy.quarterly_threshold)
-        is_under = (not small_result.is_at_or_above_threshold) if small_result else None
-        threshold_rule_text = policy.threshold_rule_text()
+        exemption_threshold = float(policy.threshold_for_cycle(filing_cycle))
+        is_under = (all(not result.is_at_or_above_threshold for result in small_results)
+                    if small_results else None)
+        threshold_rule_text = policy.threshold_rule_text(filing_cycle)
         special_invoice_rule_text = policy.special_invoice_rule_text()
         special_tax_rate = (
             f"{int(policy.reduced_rate * 100)}% / {int(policy.standard_rate * 100)}%（按交易选择）"
         )
-        ordinary_tax_rate_text = f"按 {int(policy.reduced_rate * 100)}% 计税"
+        ordinary_tax_rate_text = (f"各月分别判断，达到起征点的月份按 {int(policy.reduced_rate * 100)}% 计税"
+                                  if monthly_small else f"按 {int(policy.reduced_rate * 100)}% 计税")
+        if monthly_small:
+            reduction_item = "季度为各月独立测算合计；请查看各月明细"
     else:
         exemption_threshold = None
         is_under = None
@@ -82,6 +97,7 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
         "taxpayer_type": profile.vat_type,
         "taxpayer_type_label": "小规模纳税人" if profile.vat_type == "small_scale" else "一般纳税人",
         "quarterly_total": float(total_revenue_l1),
+        "filing_cycle": filing_cycle,
         "exemption_threshold": exemption_threshold, "is_under_threshold": is_under,
         "threshold_rule_text": threshold_rule_text,
         "special_invoice_rule_text": special_invoice_rule_text,
@@ -89,7 +105,8 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
         "ordinary_revenue": float(ordinary_rev),
         "ordinary_tax": float(ordinary_tax.quantize(Q2, rounding=ROUND_HALF_UP)),
         "ordinary_tax_rate_text": ordinary_tax_rate_text,
-        "ordinary_exempt": small_result.ordinary_exempt if small_result else None,
+        "ordinary_exempt": (all(result.ordinary_exempt for result in small_results)
+                            if small_results else None),
         "special_revenue": float(special_rev),
         "special_tax_1pct": float(special_tax_1pct.quantize(Q2, rounding=ROUND_HALF_UP)),
         "special_tax_3pct": float(special_tax_3pct.quantize(Q2, rounding=ROUND_HALF_UP)),
@@ -106,7 +123,8 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
 def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urban_tier: str,
                            ref_date: Optional[date] = None,
                            *, quarterly_sales: Optional[float] = None,
-                           apply_edu_exemption: bool = False):
+                           apply_edu_exemption: bool = False,
+                           filing_cycle: str = VatFilingCycle.QUARTERLY):
     """附加税 = 城建税 + 教育费附加 + 地方教育附加，附在增值税之上。
 
     税率从 policy/surcharge_facts.py 事实源读取，禁止硬编码；
@@ -123,9 +141,11 @@ def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urb
     rates = effective_rates(facts, halved=surcharge_halved_l3)
     edu_exempt = bool(
         apply_edu_exemption and quarterly_sales is not None
-        and is_edu_surcharge_exempt(Decimal(str(quarterly_sales)))
+        and is_edu_surcharge_exempt(Decimal(str(quarterly_sales)), filing_cycle)
     )
 
+    period_unit = "月度" if filing_cycle == VatFilingCycle.MONTHLY else "季度"
+    exemption_text = f"{period_unit}销售额不超过 {edu_surcharge_threshold(filing_cycle):,.0f} 元"
     base = Decimal(str(vat_payable_l1 or 0))
     total = tax_from_rate(base, rates.urban_construction_tax if edu_exempt else rates.total)
 
@@ -136,7 +156,7 @@ def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urb
                 "amount": float(amount), "law": law}
         if exempt:
             item["exempt"] = True
-            item["exempt_reason"] = "季度销售额不超过 30 万元，免征（财税〔2016〕12 号）"
+            item["exempt_reason"] = exemption_text + "，免征（财税〔2016〕12 号）"
         return item
 
     breakdown = [
@@ -154,7 +174,7 @@ def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urb
     else:
         reduction_notes.append("按法定税率全额征收。")
     if edu_exempt:
-        reduction_notes.append("季度销售额不超过 30 万元，教育费附加与地方教育附加免征。")
+        reduction_notes.append(exemption_text + "，教育费附加与地方教育附加免征。")
 
     return {
         "vat_payable_l1": float(base),

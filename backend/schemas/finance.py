@@ -265,6 +265,8 @@ class TaxReport(BaseModel):
     period_start: str
     period_end: str
     taxpayer_type: str
+    vat_filing_cycle: str
+    tax_payable_basis: str
     output_total: Decimal
     output_tax_l1: Decimal
     input_total: Decimal
@@ -280,6 +282,8 @@ class TaxReportMonth(BaseModel):
     period_start: str
     period_end: str
     taxpayer_type: str
+    vat_filing_cycle: str
+    tax_payable_basis: str
     output_total: Decimal
     output_tax_l1: Decimal
     input_total: Decimal
@@ -784,6 +788,7 @@ class TaxDeclarationStatusOut(BaseModel):
     period_start: Optional[date] = None
     period_end: Optional[date] = None
     taxpayer_type: Optional[str] = None
+    cycle_conflict_periods: list[str] = Field(default_factory=list)
 
 
 class DeclaredPeriodOut(BaseModel):

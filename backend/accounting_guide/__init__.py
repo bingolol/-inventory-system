@@ -3,7 +3,8 @@
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 
 from database import get_db
 from models import Account
@@ -16,6 +17,7 @@ from services.taxpayer_history import resolve_identity_for_period
 from .helper import get_quarter_dates
 from .basics import build_guide_examples, build_module_basics, build_module_statements
 from .tax_modules import build_module_vat, build_module_income_tax, build_module_surcharge
+from enums import VatFilingCycle
 from .static_modules import (
     build_module_month_close, build_module_expenses,
     build_module_cogs, build_module_reversal,
@@ -46,11 +48,38 @@ async def get_accounting_guide(
     examples = build_guide_examples(db, account_id, start_date, end_date)
     m2 = build_module_vat(db, account_id, start_date, end_date, account)
     m3 = build_module_income_tax(db, account_id, start_date, end_date, profile)
-    m4 = build_module_surcharge(m2["vat_payable_l1"], profile.surcharge_halved_l3,
-                                profile.urban_tax_rate_tier,
-                                ref_date=(end_date - timedelta(days=1)).date(),
-                                quarterly_sales=m2["quarterly_total"],
-                                apply_edu_exemption=(profile.vat_type == "small_scale"))
+    monthly_small = any(item["taxpayer_type"] == "small_scale"
+                        and item["filing_cycle"] == VatFilingCycle.MONTHLY
+                        for item in m2["segments"])
+    if monthly_small:
+        # 月报：每个属期分别适用教育附加门槛、分别按分计算，季度只汇总展示。
+        per_period = [
+            build_module_surcharge(
+                item["vat_payable"], profile.surcharge_halved_l3, profile.urban_tax_rate_tier,
+                ref_date=date.fromisoformat(item["period_end"]),
+                quarterly_sales=item["revenue"], apply_edu_exemption=(item["taxpayer_type"] == "small_scale"),
+                filing_cycle=item["filing_cycle"])
+            for item in m2["segments"]
+        ]
+        m4 = dict(per_period[-1])
+        m4["vat_payable_l1"] = m2["vat_payable_l1"]
+        m4["total"] = float(sum((Decimal(str(part["total"])) for part in per_period), Decimal("0")))
+        m4["breakdown"] = [
+            {**line,
+             "amount": float(sum((Decimal(str(part["breakdown"][i]["amount"]))
+                                  for part in per_period), Decimal("0"))),
+             "exempt": all(part["breakdown"][i].get("exempt", False) for part in per_period)}
+            for i, line in enumerate(m4["breakdown"])
+        ]
+        m4["effective_rate"] = "各属期独立计算"
+        m4["edu_surcharge_exempt"] = all(part["edu_surcharge_exempt"] for part in per_period)
+        m4["reduction_note"] = "季度汇总各月的参考税额；附加税按申报事实登记，实际金额以申报表为准。"
+    else:
+        m4 = build_module_surcharge(m2["vat_payable_l1"], profile.surcharge_halved_l3,
+                                    profile.urban_tax_rate_tier,
+                                    ref_date=(end_date - timedelta(days=1)).date(),
+                                    quarterly_sales=m2["quarterly_total"],
+                                    apply_edu_exemption=(profile.vat_type == "small_scale"))
     m5 = build_module_month_close()
     m6 = build_module_expenses()
     m7 = build_module_cogs()

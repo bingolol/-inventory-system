@@ -369,20 +369,13 @@ class TestHistoricalProfile:
 
 class TestMCPPeriodType:
     def test_period_type_is_derived_from_format(self):
-        """申报类型由期间格式决定（不是读当前账本身份）。
-
-        生产端 docstring 明确写「季度=小规模，月度=一般纳税人；
-        历史期间的纳税人身份由命令层按属期画像校验」——
-        所以这条钉的是格式映射，不是身份一致性（后者在 3611/3614 与
-        resolve_vat_period 侧）。
-        用关键字传参，避免位置参数错位。
-        """
+        """格式只校验节奏，不把按月小规模误判为一般纳税人。"""
         from mcp_server.tools import _validate_period_by_taxpayer
 
         assert _validate_period_by_taxpayer(period="2024-Q1",
-                                            tool_name="declare_vat") == "small_scale"
+                                            tool_name="declare_vat") == "quarterly"
         assert _validate_period_by_taxpayer(period="2024-06",
-                                            tool_name="declare_vat") == "general"
+                                            tool_name="declare_vat") == "monthly"
         # 月结与纳税人类型无关：YYYY-MM 恒返回空串
         assert _validate_period_by_taxpayer(period="2026-07",
                                             tool_name="month_end_close") == ""

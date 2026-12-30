@@ -11,7 +11,7 @@ from database import get_db
 from account_dep import get_account_id, get_operator
 from enums import (
     DECLARATION_TAX_TYPE_PATTERN, DECLARATION_TAX_TYPE_VALUES,
-    PAYMENT_TAX_TYPE_PATTERN, TaxpayerType,
+    PAYMENT_TAX_TYPE_PATTERN,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
 from commands.base import dispatch
@@ -25,11 +25,10 @@ from crud.finance import (
     declarations_by_period,
 )
 from crud.finance.tax_declarations import derive_tax_status
-from services.taxpayer_history import identity_segments
-from services.vat_periods import declaration_periods_for_window, is_legacy_period
+from services.vat_periods import (annotate_cycle_status, conflicting_cycle_declarations,
+                                  declaration_periods_for_window, is_legacy_period)
 from utils.period import (
-    month_period_of, month_period_to_quarter, month_start, next_month_start,
-    next_quarter_start, parse_period_bounds, quarter_period_of, quarter_start,
+    month_period_to_quarter, parse_period_bounds,
 )
 from models_finance import IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration
 from schemas.finance import (
@@ -177,7 +176,7 @@ def _declaration_periods_for_window(db: Session, account_id: int,
                                     start: date, end_exclusive: date):
     """列出查询窗口内身份段适用的申报属期（与核对引擎共用同一套段切分）。
 
-    小规模段按季度、一般纳税人段按月；区间取完整属期（不是窗口交集），
+    按身份与明确的申报周期分段；区间取完整属期（不是窗口交集），
     例如查询 2026-06 时 Q2 小规模仍是 4/1–6/16。段切分唯一入口在
     services.vat_periods.declaration_periods_for_window，这里只做薄封装。
     """
@@ -191,7 +190,8 @@ def _status_row(db: Session, account_id: int, tax_type: str, declaration: dict):
         "period_end": declaration["period_end"],
         "taxpayer_type": declaration["taxpayer_type"],
     })
-    return row
+    return (annotate_cycle_status(db, account_id, row, declaration)
+            if tax_type in ("vat", "surcharge") else row)
 
 
 @router.get("/declaration-status", response_model=List[TaxDeclarationStatusOut])
@@ -240,7 +240,7 @@ def get_declaration_status(
 def _year_periods(db: Session, account_id: int, today: date):
     """按身份历史生成 [年初, 今天] 内已开始的申报属期。
 
-    小规模段按季度、一般纳税人段按月；区间按身份边界截断，
+    按身份与明确的申报周期分段；区间按身份边界截断，
     同类型相邻记录合并后再切，避免同一属期被拆成两段。
     """
     account = get_account(db, account_id)
@@ -248,41 +248,11 @@ def _year_periods(db: Session, account_id: int, today: date):
         return []
     year_start = date(today.year, 1, 1)
     year_end = date(today.year + 1, 1, 1)
-    merged = []
-    for segment_start, segment_end, taxpayer_type, _record in identity_segments(
-            db, account, year_start, year_end):
-        if merged and merged[-1][2] == taxpayer_type and merged[-1][1] == segment_start:
-            merged[-1] = (merged[-1][0], segment_end, taxpayer_type)
-        else:
-            merged.append((segment_start, segment_end, taxpayer_type))
-
-    periods = {}
-    for segment_start, segment_end, taxpayer_type in merged:
-        is_small = taxpayer_type == TaxpayerType.SMALL_SCALE
-        cursor = quarter_start(segment_start) if is_small else month_start(segment_start)
-        advance = next_quarter_start if is_small else next_month_start
-        while cursor < segment_end:
-            boundary = advance(cursor)
-            overlap_start = max(segment_start, cursor)
-            overlap_end = min(segment_end, boundary)
-            if overlap_start < overlap_end and overlap_start <= today:
-                label = (quarter_period_of(cursor) if is_small else month_period_of(cursor))
-                item = {
-                    "period": label,
-                    "period_start": overlap_start,
-                    "period_end": overlap_end - timedelta(days=1),
-                    "calendar_end": boundary - timedelta(days=1),
-                    "taxpayer_type": taxpayer_type,
-                }
-                existing = periods.get(label)
-                if existing and (
-                        existing["period_start"], existing["period_end"]) != (
-                        item["period_start"], item["period_end"]):
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-                        f"属期 {label} 内身份多次切换，无法生成唯一申报区间；请核对身份历史")})
-                periods[label] = item
-            cursor = boundary
-    return sorted(periods.values(), key=lambda item: item["period_start"])
+    return [
+        {**item, "calendar_end": parse_period_bounds(item["period"])[1]}
+        for item in declaration_periods_for_window(db, account_id, year_start, year_end)
+        if item["period_start"] <= today
+    ]
 
 
 @router.get("/pending-declarations", response_model=list)
@@ -311,7 +281,11 @@ def get_pending_declarations(
 
         vat_decl, sur_decl = decl_map[item["period"]]
         status = "pending"
-        if sur_decl:
+        conflicts = conflicting_cycle_declarations(
+            db, account_id, item["period_start"], item["period_end"] + timedelta(days=1))
+        if conflicts:
+            status = "cycle_conflict"
+        elif sur_decl:
             status = "surcharge_declared"
         elif vat_decl:
             status = "vat_declared"
@@ -325,6 +299,7 @@ def get_pending_declarations(
             "vat_declared": vat_decl is not None,
             "surcharge_declared": sur_decl is not None,
             "status": status,
+            "cycle_conflict_periods": conflicts,
         })
 
     return pending
