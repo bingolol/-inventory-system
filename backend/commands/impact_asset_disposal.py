@@ -40,7 +40,7 @@ def _resolve(cmd, db, scope):
         min_count=0, max_count=1))
     permits.extend(_bank_journal_permits(db, scope, day, financial_type=EntityType.ASSET_DISPOSAL,
         source_type=SOURCE, source_slot="asset",
-        source_payload=FixedAssetEngine.disposal_source(asset, amount, day)))
+        source_payload=FixedAssetEngine(db, scope.account_id).disposal_source(asset, amount, day)))
     if amount > 0:
         bank_ref = RowRef("bank_accounts", cmd.bank_account_id)
         permits.extend((

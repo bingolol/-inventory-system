@@ -327,7 +327,7 @@ class InventoryEngine:
         )
         self.db.add(move)
 
-        inv.quantity_l4 -= quantity
+        inv.quantity_l4 = remaining_qty
         if remaining_qty == 0:
             inv.total_value_l4 = Decimal("0.00")
             inv.average_cost_l4 = Decimal("0")
@@ -350,39 +350,58 @@ class InventoryEngine:
         return {"adjustment_request_key":key,"adjustment_request_fingerprint":fingerprint,
                 "adjustment_target_quantity":target,"adjustment_approved_requested":approved}
 
-    @reads(Inventory.average_cost_l4)
-    @reads(Inventory.total_value_l4)
-    @reads(Inventory.quantity_l4)
+    @reads(StockMove.quantity_l1)
+    @reads(StockMove.total_cost_l2)
+    def current_cost_basis(self, account_id, product_id):
+        """Actual posted movement sequence; current cache is a check, never an input.
+
+        Reconstruct the existing moving-average update semantics in physical
+        append order: an ordinary outbound retains the preceding average, an
+        inbound/value adjustment/reversal updates the weighted pool. A new,
+        proven empty product has known zero quantity, value and cost.
+        """
+        from reports.inventory import stock_components
+        from rules.runtime_checks import require_inventory_cache_matches
+        self._get_product(account_id, product_id)
+        moves = self.db.query(StockMove).filter_by(
+            account_id=account_id, product_id=product_id).order_by(StockMove.id).all()
+        quantity = value = average = Decimal("0")
+        for move in moves:
+            if move.quantity_l1 is None or move.total_cost_l2 is None or not move.source_type:
+                raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field_label": f"商品 #{product_id} 原库存流水 {move.id} 数量/成本/来源"})
+            # The same canonical signed movement aggregation as inventory reports.
+            aggregates, _ = stock_components([move])
+            delta_qty, delta_value = aggregates[product_id]
+            quantity += delta_qty
+            value += delta_value
+            if quantity < 0 or value < 0 or (quantity == 0 and value != 0):
+                raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                    data={"details": f"商品 #{product_id} 原流水 #{move.id} 存在负数或零数量残值，需先核对原库存成本"})
+            if quantity == 0:
+                average = Decimal("0")
+            elif delta_qty >= 0 or move.source_type.endswith("_reversal"):
+                average = weighted_average(quantity, value)
+        require_inventory_cache_matches(self.db, account_id, product_id,
+            quantity=quantity, value=value, average=average, has_history=bool(moves))
+        return quantity, value, average
+
     def prepare_outbound_cost(self, account_id, product, quantity):
-        """The same cost evidence is read before impact planning and actual outbound."""
+        """Shared L1/L2 source for impact planning and actual outbound."""
         product_id = product.id
-        inv = self.db.query(models.Inventory).filter(
-            models.Inventory.account_id == account_id,
-            models.Inventory.product_id == product_id,
-        ).with_for_update().first()
-        if not inv:
+        inv = self.db.query(Inventory).filter_by(
+            account_id=account_id, product_id=product_id).with_for_update().one_or_none()
+        if inv is None:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"商品 {product.name} 无库存记录"})
-        if inv.quantity_l4 < quantity:
+        current_qty, book_value, unit_cost = self.current_cost_basis(account_id, product_id)
+        if current_qty < quantity:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": f"库存不足: {product.name} 当前库存{inv.quantity_l4}, 需要出库{quantity}"})
-
-        if inv.average_cost_l4 is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": f"商品 {product.name} 库存平均成本未初始化，无法计算出库成本"})
-        if inv.total_value_l4 is None:
-            raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
-                                data={"details": f"商品 {product.name} 库存账面价值未初始化，无法计算出库成本"})
-        unit_cost = inv.average_cost_l4
+                                data={"details": f"库存不足: {product.name} 当前库存{current_qty}, 需要出库{quantity}"})
         out_qty = Decimal(str(quantity))
         computed_cost = line_amount_from(out_qty, unit_cost)
-        book_value = Decimal(str(inv.total_value_l4)).quantize(Q2, rounding=ROUND_HALF_UP)
-        if book_value < 0:
-            raise BusinessError(
-                code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
-                data={"details": f"商品 {product.name} 库存账面价值为负({book_value})，无法计算出库成本，请先核对历史出库尾差/成本调整"},
-            )
-        remaining_qty = inv.quantity_l4 - quantity
+        book_value = book_value.quantize(Q2, rounding=ROUND_HALF_UP)
+        remaining_qty = current_qty - quantity
         # 清空库存时按剩余可结转成本结转，消除分批出库累计的舍入尾差；
         # 未清空但按均价计算的金额已超过账面余值时，以账面余值为上限，库存余值不为负。
         if remaining_qty == 0:

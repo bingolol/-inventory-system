@@ -4,6 +4,7 @@ from commands.impact_contract import ImpactDecl,ImpactKind,ImpactPlan,ImpactViol
 from commands.impact_bank import _bank_journal_permits,_day,observe_bank_posting
 from commands.impact_cash_reverse import reversal_settlement_permits,observe_reversal_settlement
 from errors import BusinessError,ErrorCode
+from lineage import reads
 from models import PersonalAdvance,PersonalAdvanceRepayment as Repayment,PersonalAdvanceRepaymentAllocation as Allocation,BankTransaction
 from models_finance import AccountMove,AccountMoveLine,LedgerAccount
 from operation_result import EntityType
@@ -60,7 +61,9 @@ def _active_allocations(db,account_id,r):
     return rows
 
 
+@reads(PersonalAdvance.paid_amount_l4)
 def _actual_cache(db,advance):
+    """Actual derived receipt verification; expected paid independently from allocations."""
     from commands.personal_advance_commands import _advance_allocated_total,_compute_status
     paid=_advance_allocated_total(db,advance.account_id,advance.id)
     return advance.paid_amount_l4==paid and advance.repayment_status==_compute_status(advance.amount,paid)

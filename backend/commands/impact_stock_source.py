@@ -23,7 +23,7 @@ def outbound_permits(db, scope, product, quantity, *, source_type, source_slot, 
             row_refs=frozenset({RowRef("inventory",inv.id)}),relation_refs=frozenset({product_ref}),
             relation_slots=(stock_slot,),fields=frozenset({"quantity_l4","total_value_l4","average_cost_l4","last_updated"}),
             expected_attrs=(("quantity_l4",remaining_qty),
-                ("total_value_l4",book_value-out_cost),("average_cost_l4",Decimal("0") if remaining_qty==0 else inv.average_cost_l4)),
+                ("total_value_l4",book_value-out_cost),("average_cost_l4",Decimal("0") if remaining_qty==0 else Decimal(basis["average_cost"]) if basis else unit_cost)),
             min_count=1,max_count=1)]
     return permits,out_cost
 

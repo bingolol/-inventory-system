@@ -230,6 +230,36 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
 # AS-03: 移动加权平均法
 # ═══════════════════════════════════════════════════════════════
 
+def require_inventory_cache_matches(db, account_id, product_id, *, quantity, value, average, has_history):
+    """Independent physical cache check; values on the expected side are L1/L2.
+
+    Neither the inventory cache nor any of its values are returned to callers.
+    Missing/nonzero/mismatched historical cache is a discrepancy, not a new
+    source or an invitation to overwrite it.
+    """
+    from models import Inventory
+    from errors import BusinessError, ErrorCode
+    row = db.query(Inventory).filter_by(account_id=account_id, product_id=product_id).one_or_none()
+    if row is None and not has_history and quantity == value == average == 0:
+        return
+    if row is None or (row.quantity_l4, row.total_value_l4, row.average_cost_l4) != (quantity, value, average):
+        raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID, data={
+            "details": f"商品 #{product_id} 原库存流水与实际缓存数量/价值/均价不同或缺失，请先核对，不自动覆盖历史来源"})
+
+
+def ledger_balance_caches_empty(rows):
+    """Check actual derived zero rows independently of absence of ledger facts."""
+    return all(row.balance_l4 == row.debit_total_l4 == row.credit_total_l4 == 0 for row in rows)
+
+
+def require_fixed_asset_cache_matches(asset, accumulated):
+    """A derived card can only corroborate the original depreciation chain."""
+    from errors import BusinessError, ErrorCode
+    if asset.accumulated_depreciation_l4 != accumulated:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+            "details": f"固定资产 #{asset.id} 累计折旧与实际折旧原流水不一致或历史期初无法确认，需先核对原始依据"})
+
+
 def check_as03(db: Session, context: dict) -> List[RuleViolation]:
     """AS-03 校验:库存账面价值 == Σ(方向 × StockMove.total_cost_l2)
 

@@ -187,6 +187,7 @@ def _require_zero_general_ledger(db, account):
     from account_codes import CHART_OF_ACCOUNTS
     from models_finance import Ledger, LedgerAccount, LedgerAccountBalance
     from sqlalchemy import or_
+    from rules.runtime_checks import ledger_balance_caches_empty
 
     # 旧码只用于通过已存的歧义阻止注销，不作为任何总账归属事实。
     if db.query(Ledger.id).filter(Ledger.account_uid.is_(None), Ledger.code == account.code).first():
@@ -203,8 +204,7 @@ def _require_zero_general_ledger(db, account):
         _delete_blocked(1, "非标准或无法核实的总账科目")
     chart_ids = [row.id for row in chart]
     balances = db.query(LedgerAccountBalance).filter(LedgerAccountBalance.ledger_account_id.in_(chart_ids)).all()
-    if ({row.ledger_account_id for row in balances} != set(chart_ids) or any(
-            row.balance_l4 != 0 or row.debit_total_l4 != 0 or row.credit_total_l4 != 0 for row in balances)):
+    if {row.ledger_account_id for row in balances} != set(chart_ids):
         _delete_blocked(1, "非零或无法核实的总账余额")
 
     excluded = {"ledgers", "ledger_accounts", "ledger_account_balances"}
@@ -219,6 +219,10 @@ def _require_zero_general_ledger(db, account):
                 conditions.append(key.parent == ledger.id)
         if conditions and db.execute(select(table.c[0]).where(or_(*conditions)).limit(1)).first() is not None:
             _delete_blocked(1, "凭证、期间或其他总账关联")
+    # Actual historical source absence is authoritative. A physically nonzero
+    # cache is also an explicit contradiction, never used to infer emptiness.
+    if not ledger_balance_caches_empty(balances):
+        _delete_blocked(1, "非零或无法核实的总账余额")
 
 
 def validate_empty_account_retirement(db: Session, account: models.Account) -> None:

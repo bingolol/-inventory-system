@@ -103,7 +103,9 @@ def _resolve(cmd, db, scope: LedgerScope):
     if operation is Operation.DELETE and kind.entity == "product":
         import models
         cache = db.query(models.Inventory).filter_by(account_id=scope.account_id, product_id=ref.id).first()
-        if cache is not None and cache.quantity_l4 == 0 and cache.total_value_l4 == 0:
+        # The actual deletion handler already denies any source history or
+        # nonzero/unknown cache. The permit only names that same row and exact zeros.
+        if cache is not None:
             permits.append(WritePermit(
                 "empty_inventory_cache", models.Inventory.__tablename__, Operation.DELETE, WriteRole.MASTER,
                 row_refs=frozenset({RowRef(models.Inventory.__tablename__, cache.id)}),

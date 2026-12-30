@@ -43,6 +43,7 @@ def _resolve(cmd, db, scope):
 
 
 def _result(cmd, db, result, scope):
+    from rules.runtime_checks import ledger_balance_caches_empty
     account=db.get(models.Account,result.id); ledger=db.query(Ledger).filter_by(account_uid=account.ledger_uid).one_or_none()
     histories=db.query(models.TaxpayerTypeHistory).filter_by(account_id=account.id).all()
     valid = bool(account and ledger and account.gl_ownership_verified and account.lifecycle_state=="active" and account.lifecycle_revision==1
@@ -64,7 +65,7 @@ def _result(cmd, db, result, scope):
     for la in chart:
         balance=db.query(LedgerAccountBalance).filter_by(ledger_account_id=la.id).one_or_none()
         exact=(len(chart)==len(standard) and standard.get(la.code)==(la.name,la.account_type) and la.is_leaf
-               and balance is not None and balance.balance_l4==balance.debit_total_l4==balance.credit_total_l4==0)
+               and balance is not None and ledger_balance_caches_empty((balance,)))
         proofs.append(ResultProof(f"chart:{la.code}",RowRef("ledger_accounts",la.id),scope,True,verified=exact))
     return tuple(proofs)
 

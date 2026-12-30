@@ -206,11 +206,56 @@ class FixedAssetEngine(BaseAssetEngine):
                                 data={"details": "资产状态与已有处置来源不一致或存在待核的冲红历史，请先核对原处置记录。"})
         return asset, disposal_price, disposal_date, None
 
-    @staticmethod
-    def disposal_source(asset, disposal_price, disposal_date):
-        """Same journal source facts for planning and actual posting."""
+    @reads(FixedAssetDepreciation.amount_l2)
+    @reads(FixedAssetDepreciation.accumulated_before_l2)
+    @reads(FixedAssetDepreciation.accumulated_after_l2)
+    def current_depreciation_basis(self, asset, as_of=None):
+        """Actual depreciation chain and related posted journal, never card cache."""
+        from rules.runtime_checks import require_fixed_asset_cache_matches
+        from utils.period import period_end_date
+        from datetime import date
+        ledger_id = get_existing_ledger_id(self.db, self.account_id)
+        if asset.account_id != self.account_id or ledger_id is None:
+            raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
+        rows = self.db.query(FixedAssetDepreciation).filter_by(asset_id=asset.id).order_by(
+            FixedAssetDepreciation.id).all()
+        accumulated = Decimal("0")
+        for row in rows:
+            def bad():
+                return BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+                    "details": f"固定资产 #{asset.id} 折旧流水 #{row.id} 原归属、日期、累计或凭证链不完整，需先核对真实原件"})
+            if row.account_id != self.account_id or row.amount_l2 is None or row.amount_l2 <= 0:
+                raise bad()
+            if row.accumulated_before_l2 != accumulated or row.accumulated_after_l2 != accumulated + row.amount_l2:
+                raise bad()
+            end = period_end_date(row.period)
+            if as_of is not None and end > as_of:
+                raise bad()
+            original = self.db.query(AccountMove).filter_by(ledger_id=ledger_id,
+                source_type=self.depreciation_source_model, source_id=row.id,
+                state="posted", is_reversal=False).all()
+            if len(original) != 1 or original[0].date_l1 != end or not isinstance(end,date):
+                raise bad()
+            move=original[0]
+            if self.db.query(AccountMove.id).filter_by(reversed_entry_id=move.id, state="posted", is_reversal=True).first():
+                raise bad()
+            lines = self.db.query(AccountMoveLine, LedgerAccount).join(
+                LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
+                AccountMoveLine.move_id == move.id, LedgerAccount.ledger_id == ledger_id).all()
+            if (len(lines) != len(move.line_ids) or not lines
+                    or any(line.debit_l2 is None or line.credit_l2 is None for line,_ in lines)
+                    or sum(line.credit_l2-line.debit_l2 for line,account in lines
+                           if account.code == self.contra_account_code) != row.amount_l2
+                    or sum(line.debit_l2-line.credit_l2 for line,_ in lines) != 0):
+                raise bad()
+            accumulated = row.accumulated_after_l2
+        require_fixed_asset_cache_matches(asset, accumulated)
+        return accumulated
+
+    def disposal_source(self, asset, disposal_price, disposal_date):
+        """Same actual L2 source facts for planning and posting."""
         original = Decimal(str(asset.original_value_l1))
-        accumulated = Decimal(str(asset.accumulated_depreciation_l4))
+        accumulated = self.current_depreciation_basis(asset, as_of=disposal_date)
         net_value = original - accumulated
         disposal_price = Decimal(str(disposal_price))
         diff = disposal_price - net_value

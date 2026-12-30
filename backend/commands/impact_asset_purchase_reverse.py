@@ -42,9 +42,11 @@ def _prepare(cmd, db, scope, parent):
                 ("amount_without_tax_l1","tax_amount_l1","amount_with_tax_l1"))):
         _deny("固定资产需真实同源完整红票，部分折让/旧证据不明请人工核实")
     asset = db.query(models.FixedAsset).filter_by(account_id=scope.account_id,id=cmd.asset_id).first()
-    if (asset is None or asset.status not in ("在用","停用")
-            or asset.accumulated_depreciation_l4 != 0 or day < asset.start_date_l1):
+    if asset is None or asset.status not in ("在用","停用") or asset.start_date_l1 is None or day < asset.start_date_l1:
         _deny("资产已计提折旧、处置或状态日期不明；不能直接用购置红票撤销")
+    from engine_fixed_asset import FixedAssetEngine
+    if FixedAssetEngine(db,scope.account_id).current_depreciation_basis(asset,as_of=day) != 0:
+        _deny("已有实际累计折旧，购置红票须走正式资产反向更正")
     if db.query(models.FixedAssetDepreciation.id).filter_by(account_id=scope.account_id,asset_id=asset.id).first():
         _deny("存在真实折旧历史，须先走正式资产反向更正")
     verify_gl_ownership(db,scope,scope.gl_ledger_id)

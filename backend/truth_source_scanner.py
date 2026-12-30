@@ -444,15 +444,9 @@ L4_BODY_READ_EXEMPTIONS: dict[tuple[str, str, str], str] = {
     ("routers.check", "check_sale", "quantity_l4"):
         "出售预检用缓存现存量算 can_proceed 提示（AI/前端导向性建议），权威校验在销售引擎；"
         "属 L4 决策输入的历史形状，不是出口层展示装配，故不补 @reads，登记挂起",
-    ("commands.product_commands", "AdjustInventoryHandler.handle", "average_cost_l4"):
-        "盘盈估值优先级与盘亏结转按移动加权平均法取账面 average_cost（BR-7 既定口径）；"
-        "L4 决策输入的历史形状，登记挂起（现存量读取由本函数的 quantity_l4 赋值按写邻读放行）",
     ("engine_ledger", "LedgerEngine.get_balance", "balance_l4"):
         "TS02 修复提示点名的已命名入口（报表侧经它消费总账余额缓存）；在 engine_ledger 里"
         "声明 @reads 会立刻被 TS02 判红（非出口层），故显式豁免",
-    ("engine_bank_reconcile", "BankReconcileEngine._recalc_balances", "book_balance_l4"):
-        "调节表账载余额作 adjusted_book_l4 的累加基线；book_balance_l4 按设计不进 from_fields"
-        "（L4 不作下游真相源），由调用方经 _read_book_balance 的凭证行汇总刷新",
     ("engine_bank_reconcile", "BankReconcileEngine.confirm", "adjusted_book_l4"):
         "调节不平错误消息装配（展示用途）",
     ("engine_bank_reconcile", "BankReconcileEngine.confirm", "adjusted_statement_l4"):
@@ -478,8 +472,8 @@ L4_BODY_READ_EXEMPTIONS: dict[tuple[str, str, str], str] = {
     ("crud.personal_advances", "get_personal_advance_totals", "paid_amount_l4"):
         "台账合计的 SQL 聚合展示入口，供 routers 装配响应",
 }
-#: 豁免条目棘轮：只减不增；新增豁免必须先改这个上限并在评审里说清（#331 现状 14 条）
-_TS003_EXEMPTION_RATCHET_MAX = 14
+#: 豁免条目棘轮：只减不增；新增豁免必须先改这个上限并在评审里说清（#331 现状 12 条）
+_TS003_EXEMPTION_RATCHET_MAX = 12
 
 _TS003_FIX_HINT = (
     "出口层展示装配就在该函数上补 @reads(模型.列)；拿 L4 做推导的改读 L2 真相源或走"
