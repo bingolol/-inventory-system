@@ -308,14 +308,11 @@ class TestCorrectionListReadOnlyTrace:
         assert _fingerprint(db) == before
 
     def test_正式接口路径均在应用路由中登记(self, client):
-        from fastapi.routing import APIRoute
         from main import app
 
-        registered = set()
-        for route in app.routes:
-            if isinstance(route, APIRoute):
-                for method in route.methods:
-                    registered.add((method, route.path))
+        # OpenAPI 是应用实际对外的接口契约；路由器的内部分组结构不是契约。
+        registered = {(method.upper(), path) for path, operations in app.openapi()["paths"].items()
+                      for method in operations}
         expected = {
             ("POST", "/api/finance/journal/moves/{move_id}/reverse"),
             ("POST", "/api/receipts/{receipt_id}/reverse"),
@@ -333,6 +330,10 @@ class TestCorrectionListReadOnlyTrace:
             ("PUT", "/api/inventory/{product_id}"),
         }
         assert expected <= registered, expected - registered
+        # 进入正式业务处理后拒绝不存在的原单，区别于未登记路由的通用 404。
+        response = client.post("/api/sales/999999999/cancel", headers=_h())
+        assert response.status_code == 404, response.text
+        assert response.json()["error"]["code"] == "ORDER_NOT_FOUND"
 
 
 class TestCorrectionPreview:

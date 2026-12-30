@@ -34,6 +34,7 @@ import expensesApi from '../../src/api/expenses'
 import bankAccountsApi from '../../src/api/bankAccounts'
 import partnersApi from '../../src/api/partners'
 import { useEnumsStore } from '../../src/stores/enums'
+import { useAccountStore } from '../../src/stores/account'
 import { getDeclarationStatus } from '../../src/api/taxDeclaration'
 
 const stubs = {
@@ -53,7 +54,15 @@ const stubs = {
     name: 'SelectStub',
     props: ['modelValue', 'placeholder'],
     emits: ['update:modelValue', 'change'],
-    template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value); $emit(\'change\', $event.target.value)"><slot /></select>'
+    methods: {
+      emitChoice(event) {
+        const selected = event.target.selectedOptions[0]
+        const value = selected && '_value' in selected ? selected._value : event.target.value
+        this.$emit('update:modelValue', value)
+        this.$emit('change', value)
+      }
+    },
+    template: '<select :value="modelValue" @change="emitChoice"><slot /></select>'
   },
   'el-option': {
     props: ['label', 'value'],
@@ -82,8 +91,16 @@ function fieldByLabel(wrapper, label) {
   return wrapper.findAll('.ff').find(field => field.text().includes(label))
 }
 
-async function openPaymentDialog() {
+function selectedLedgerPinia() {
   const pinia = createPinia()
+  const accountStore = useAccountStore(pinia)
+  accountStore.setAccounts([{ id: 1, name: '虚构测试账本' }])
+  accountStore.setCurrentAccount(1)
+  return pinia
+}
+
+async function openPaymentDialog() {
+  const pinia = selectedLedgerPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/fund-transactions', component: FundTransactions }]
@@ -112,7 +129,10 @@ async function chooseTaxAndPeriod(wrapper, period, taxType = 'vat') {
 }
 
 beforeEach(() => {
+  localStorage.removeItem('currentAccountId')
   vi.clearAllMocks()
+  receiptsApi.getReceipts.mockResolvedValue({ items: [], total: 0 })
+  partnersApi.getCustomers.mockResolvedValue({ items: [], total: 0 })
   paymentsApi.getPayments.mockResolvedValue({ items: [], total: 0 })
   paymentsApi.createPayment.mockResolvedValue({})
   ordersApi.getPurchases.mockResolvedValue({ items: [], total: 0 })
@@ -330,40 +350,63 @@ describe('资金流水合计卡（#180）', () => {
     template: '<div class="stat-cards-spy"><span v-for="(it, i) in items" :key="i" class="card">{{ it.label }}={{ it.value }}/{{ it.subtitle }}</span></div>'
   }
 
-  async function mountWithBackendSummary(summary) {
-    const pinia = createPinia()
+  async function mountWithBackendSummary(summary, { selected = true, empty = false } = {}) {
+    const pinia = selected ? selectedLedgerPinia() : createPinia()
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/fund-transactions', component: FundTransactions }]
     })
     await router.push('/fund-transactions')
-    // 造「超过一页」：后端说共 21 笔，本页只回 3 行（每行 5.00，本页之和 15.00）
+    // 21 笔实收共 59 元；第 1 页 20 条共 58 元，其中若有 7 元属前月，则本月 52 元。
     receiptsApi.getReceipts.mockResolvedValue({
-      total: 21,
-      items: [{ id: 1, amount: '5.00' }, { id: 2, amount: '5.00' }, { id: 3, amount: '5.00' }],
+      total: empty ? 0 : 21,
+      items: empty ? [] : [
+        { id: 1, amount: '25.00' }, { id: 2, amount: '15.00' },
+        ...Array.from({ length: 18 }, (_, i) => ({ id: i + 3, amount: '1.00' }))
+      ],
       summary
     })
     const wrapper = mount(FundTransactions, {
       global: { plugins: [pinia, router], stubs: { ...stubs, StatCards: StatCardsSpy }, directives: { loading: {} } }
     })
     await flushPromises()
-    return wrapper.find('.stat-cards-spy').text()
+    const text = wrapper.find('.stat-cards-spy').text()
+    wrapper.unmount()
+    return text
   }
 
-  it('本月/合计卡显示后端 summary，不是本页 15.00 之和', async () => {
-    const text = await mountWithBackendSummary({ amount_total: '9999.00', month_total: '8888.00' })
-    expect(text).toContain('本月收款=8,888.00')
-    expect(text).toContain('收款合计=9,999.00')
-    expect(text).not.toContain('=15.00')
+  it('本月/合计卡显示后端 summary，不是本页 58.00 之和', async () => {
+    const text = await mountWithBackendSummary({ amount_total: '59.00', month_total: '52.00' })
+    expect(receiptsApi.getReceipts).toHaveBeenCalledWith({ page: 1, page_size: 20 })
+    expect(text).toContain('本月收款=52.00')
+    expect(text).toContain('收款合计=59.00')
+    expect(text).not.toContain('=58.00')
     // 记录数取后端 total，不是已加载行数
     expect(text).toContain('记录数=21 笔')
   })
 
   it('后端没给 summary 时显示占位符，绝不回退成本页之和', async () => {
     const text = await mountWithBackendSummary(undefined)
+    expect(receiptsApi.getReceipts).toHaveBeenCalledWith({ page: 1, page_size: 20 })
     expect(text).toContain('本月收款=—')
     expect(text).toContain('收款合计=—')
-    expect(text).not.toContain('15.00')
+    expect(text).not.toContain('58.00')
+    expect(text).toContain('记录数=21 笔')
+  })
+
+  it('已读取的零金额是有效金额，不当作缺值', async () => {
+    const text = await mountWithBackendSummary({ amount_total: '0.00', month_total: '0.00' }, { empty: true })
+    expect(receiptsApi.getReceipts).toHaveBeenCalledWith({ page: 1, page_size: 20 })
+    expect(text).toContain('本月收款=0.00')
+    expect(text).toContain('收款合计=0.00')
+    expect(text).toContain('记录数=0 笔')
+  })
+
+  it('尚未选择账本时不读取其他账本的合计', async () => {
+    const text = await mountWithBackendSummary({ amount_total: '59.00', month_total: '52.00' }, { selected: false })
+    expect(receiptsApi.getReceipts).not.toHaveBeenCalled()
+    expect(text).toContain('本月收款=—')
+    expect(text).toContain('收款合计=—')
   })
 })
 
@@ -380,11 +423,11 @@ describe('收款参考的待收集合（#179 续收）', () => {
   }
 
   async function openReceiptDialog() {
-    const pinia = createPinia()
+    const pinia = selectedLedgerPinia()
     const enumsStore = useEnumsStore(pinia)
     enumsStore.enums = ENUM_PAYLOAD
     enumsStore.status = 'success'
-    enumsStore.loadedAccountId = ''
+    enumsStore.loadedAccountId = useAccountStore(pinia).currentAccountId
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/fund-transactions', component: FundTransactions }]
@@ -399,44 +442,76 @@ describe('收款参考的待收集合（#179 续收）', () => {
     return wrapper
   }
 
+  const customerName = '虚构待收客户甲'
+  const customers = [{ id: 7, name: customerName }, { id: 8, name: customerName }]
+  const sales = [
+    { id: 11, order_no: 'SO-PARTIAL', customer_id: 7, customer_name: customerName,
+      total_price: '90.00', remaining_receivable: '65.00', status: 'completed', payment_status: 'partial' },
+    { id: 12, order_no: 'SO-PAID', customer_id: 7, customer_name: customerName,
+      total_price: '15.00', remaining_receivable: '0.00', status: 'completed', payment_status: 'paid' },
+    { id: 13, order_no: 'SO-UNPAID', customer_id: 7, customer_name: customerName,
+      total_price: '60.00', remaining_receivable: '60.00', status: 'completed', payment_status: 'unpaid' },
+    { id: 14, order_no: 'SO-ANOTHER', customer_id: 8, customer_name: customerName,
+      total_price: '40.00', remaining_receivable: '40.00', status: 'completed', payment_status: 'unpaid' }
+  ]
+
   beforeEach(() => {
-    partnersApi.getCustomers.mockResolvedValue({ items: [{ id: 7, name: '虚构待收客户甲' }] })
-    ordersApi.getSales.mockResolvedValue({
-      items: [
-        { id: 11, order_no: 'SO-PARTIAL', total_price: '2345.67', payment_status: 'partial' },
-        { id: 12, order_no: 'SO-PAID', total_price: '2345.67', payment_status: 'paid' },
-        { id: 13, order_no: 'SO-UNPAID', total_price: '88.00', payment_status: 'unpaid' }
-      ]
+    partnersApi.getCustomers.mockResolvedValue({ items: customers, total: customers.length })
+    ordersApi.getSales.mockImplementation(async ({ customer_id, payment_status, status, page, page_size }) => {
+      const requested = sales.filter(row =>
+        (!payment_status || payment_status.split(',').includes(row.payment_status)) &&
+        (!status || row.status === status) &&
+        (customer_id == null || row.customer_id === customer_id))
+      return { items: requested.slice((page - 1) * page_size, page * page_size), total: requested.length }
     })
   })
 
-  it('按客户筛时把待收子集传给后端，部分收款的单仍在收款参考里', async () => {
+  it('按客户编号筛选待收单，排除已收和同名的另一客户', async () => {
     const wrapper = await openReceiptDialog()
-    await fieldByLabel(wrapper, '客户（筛选）').find('select').setValue('虚构待收客户甲')
+    const customerField = fieldByLabel(wrapper, '客户（筛选）').find('select')
+    expect(customerField.text()).toContain(`${customerName}（#7）`)
+    expect(customerField.text()).toContain(`${customerName}（#8）`)
+    expect(fieldByLabel(wrapper, '关联单据').text()).toContain('SO-ANOTHER')
+    await customerField.setValue('7')
     await flushPromises()
 
-    expect(ordersApi.getSales).toHaveBeenLastCalledWith(expect.objectContaining({
-      customer_name: '虚构待收客户甲',
-      payment_status: 'unpaid,partial'
-    }))
-
+    expect(ordersApi.getSales).toHaveBeenLastCalledWith({
+      customer_id: 7, status: 'completed', payment_status: 'unpaid,partial',
+      include_receivable: true, page: 1, page_size: 100
+    })
     const related = fieldByLabel(wrapper, '关联单据').text()
     expect(related).toContain('SO-PARTIAL')
     expect(related).toContain('SO-UNPAID')
     expect(related).not.toContain('SO-PAID')
+    expect(related).not.toContain('SO-ANOTHER')
     wrapper.unmount()
   })
 
-  it('收款参考显示枚举中文标签，不显示 partial 这类英文内部标识', async () => {
+  it('收款参考显示原单、实际未收余额与枚举中文标签', async () => {
     const wrapper = await openReceiptDialog()
-    await fieldByLabel(wrapper, '客户（筛选）').find('select').setValue('虚构待收客户甲')
+    await fieldByLabel(wrapper, '客户（筛选）').find('select').setValue('7')
     await flushPromises()
 
-    const related = fieldByLabel(wrapper, '关联单据').text()
-    expect(related).toContain('部分支付')
-    expect(related).toContain('未支付')
-    expect(related).not.toContain('partial')
-    expect(related).not.toContain('unpaid')
+    const options = fieldByLabel(wrapper, '关联单据').findAll('option').map(el => el.text())
+    expect(options).toHaveLength(2)
+    expect(options.find(text => text.includes('SO-PARTIAL'))).toContain('原单 ¥90.00 · 剩余 ¥65.00（部分支付）')
+    expect(options.find(text => text.includes('SO-UNPAID'))).toContain('原单 ¥60.00 · 剩余 ¥60.00（未支付）')
+    expect(options.join(' ')).not.toMatch(/\b(?:unpaid|partial)\b/)
+    wrapper.unmount()
+  })
+
+  it('后端若误返回已收或其他客户，收款选项仍须只取当前客户未收单', async () => {
+    const wrapper = await openReceiptDialog()
+    // 显式异常响应模拟：分页形状合法，但包含不符合本次查找条件的记录。
+    ordersApi.getSales.mockResolvedValueOnce({ items: sales, total: sales.length })
+    await fieldByLabel(wrapper, '客户（筛选）').find('select').setValue('7')
+    await flushPromises()
+    const options = fieldByLabel(wrapper, '关联单据').findAll('option').map(el => el.text())
+    expect(options).toHaveLength(2)
+    expect(options.join(' ')).toContain('SO-PARTIAL')
+    expect(options.join(' ')).toContain('SO-UNPAID')
+    expect(options.join(' ')).not.toContain('SO-PAID')
+    expect(options.join(' ')).not.toContain('SO-ANOTHER')
     wrapper.unmount()
   })
 })

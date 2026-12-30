@@ -45,14 +45,15 @@ def get_receipt_id(payload):
     return payload["entity_id"] if "entity_id" in payload else field(payload, "entity_id")
 
 
-def _receipt(client, order_id, amount, *, receipt_date="2026-07-20", **extra):
-    bank_id, _ = api_create_bank_account(client, H)
+def _receipt(client, order_id, amount, *, receipt_date="2026-07-20", bank_account_id=None, **extra):
+    if bank_account_id is None:
+        bank_account_id, _ = api_create_bank_account(client, H)
     payload = {
         "sale_order_id": order_id,
         "amount": str(amount),
         "receipt_date": f"{receipt_date}T00:00:00",
         "receipt_method": "company",
-        "bank_account_id": bank_id,
+        "bank_account_id": bank_account_id,
         "description": "虚构三态收款",
     }
     payload.update(extra)
@@ -124,21 +125,55 @@ def test_installments_accumulate_before_switching_to_paid(client, db):
 
 
 def test_replaying_same_idempotency_key_does_not_double_count(client, db):
-    order_id, _cid, _name = _sale(client, RECEIVABLE)
-    payload_amount = "1000.00"
+    from models import AccountMove, AccountMoveLine, BankAccount, BankTransaction, Receipt, SaleOrder
 
-    first = _receipt(client, order_id, payload_amount, idempotency_key="fictitious-179-key")
+    order_id, _cid, _name = _sale(client, RECEIVABLE)
+    another_order, _other_cid, _other_name = _sale(client, RECEIVABLE)
+    bank_account_id, _ = api_create_bank_account(client, H)
+    other_bank_id, _ = api_create_bank_account(client, H)
+    assert bank_account_id != other_bank_id
+    payload_amount = "1000.00"
+    key = "fictitious-179-key"
+
+    def snapshot():
+        db.expire_all()
+        return {
+            model.__tablename__: db.execute(model.__table__.select().order_by(model.__table__.c.id)).all()
+            for model in (Receipt, BankAccount, BankTransaction, AccountMove, AccountMoveLine, SaleOrder)
+        }
+
+    first = _receipt(client, order_id, payload_amount, bank_account_id=bank_account_id, idempotency_key=key)
     assert first.status_code == 200, first.text
     first_id = get_receipt_id(first.json())
+    after_first = snapshot()
 
-    replay = _receipt(client, order_id, payload_amount, idempotency_key="fictitious-179-key")
+    replay = _receipt(client, order_id, payload_amount, bank_account_id=bank_account_id, idempotency_key=key)
     assert replay.status_code == 200, replay.text
     assert get_receipt_id(replay.json()) == first_id
     assert replay.json()["_idempotent"] is True
+    assert snapshot() == after_first
+
+    # 只改资金账户，不能当作原请求或登记一笔新收款。
+    changed = _receipt(client, order_id, payload_amount, bank_account_id=other_bank_id, idempotency_key=key)
+    assert changed.status_code == 409, changed.text
+    error = changed.json()["error"]
+    assert error["code"] == "DUPLICATE_ENTRY"
+    assert error["data"]["field"] == "bank_account_id"
+    assert error["data"]["original_bank_account_id"] == bank_account_id
+    assert snapshot() == after_first
+
+    # 同键也不能移到另一原单或另一客户。
+    changed_order = _receipt(client, another_order, payload_amount, bank_account_id=bank_account_id, idempotency_key=key)
+    assert changed_order.status_code == 409, changed_order.text
+    assert changed_order.json()["error"]["code"] == "DUPLICATE_ENTRY"
+    assert snapshot() == after_first
 
     rows = _receipt_rows(client, order_id)
     assert len(rows) == 1, rows
+    assert Decimal(str(rows[0]["amount"])) == Decimal(payload_amount)
+    assert not _receipt_rows(client, another_order)
     assert _order(client, order_id)["payment_status"] == "partial"
+    assert _order(client, another_order)["payment_status"] == "unpaid"
 
 
 def test_reversing_receipts_rolls_status_back_step_by_step(client, db):

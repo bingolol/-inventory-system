@@ -303,31 +303,74 @@ class TestCancelCostPoolGuard:
         assert pool.quantity_l4 == 5, pool.quantity_l4
         assert Decimal(str(pool.total_value_l4)) == Decimal("10.00"), pool.total_value_l4
 
-    def test_cancel_tolerates_one_cent_rounding(self, client, db):
-        """一分容差边界：冲回金额恰好等于当前价值 + 0.01（舍入噪声）仍放行。
+    def test_cancel_rejects_one_cent_residual_when_inventory_would_empty(self, client, db):
+        """一分比较容差不是过账许可：库存清零时必须价值一起归零。
 
-        A 单 1@10.00 + B 单 1@9.99 → 池 19.99 → 卖 1 件按均价 9.995 出库成本
-        舍入为 10.00 → 池 9.99/qty 1；取消 A 冲回 10.00 = 9.99 + 0.01，按
-        「冲回 > 价值 + MONEY_TOLERANCE 才拒绝」的口径放行，池终值 -0.01。
-        """
-        sid, sjson = api_create_supplier(client, HEADERS)
+        A 单 1@10.00 + B 单 1@9.99，卖 1 件实际结转成本 10.00。
+        剩 1 件、价值 9.99，按原成本冲回 A 将使库存 0 件、账面 -0.01；
+        取消与实际退货均拒绝，本次所有业务表原样保留。"""
+        from models import (
+            AccountMove, AccountMoveLine, BankAccount, BankTransaction, CashFlowTransaction,
+            Inventory, Invoice, InvoiceItem, Payment, PurchaseItem, PurchaseOrder, PurchaseReturn,
+            Receipt, ReturnAllocation, SaleItem, SaleOrder, SaleReturn, StockMove,
+        )
+
+        _, sjson = api_create_supplier(client, HEADERS)
         pid, _ = api_create_product(client, HEADERS)
         supplier_name = _supplier_name(sjson)
         purchase_a, _ = _create_purchase_via_invoice(
             client, HEADERS, supplier_name, pid, qty=1, unit_price=10, tax_rate=0)
-        _create_purchase_via_invoice(
+        purchase_b, _ = _create_purchase_via_invoice(
             client, HEADERS, supplier_name, pid, qty=1, unit_price=9.99, tax_rate=0)
-        _create_sale_via_invoice(client, pid, qty=1, unit_price=12)
-        db.expire_all()
-        pool = self._pool(db, pid)
-        assert Decimal(str(pool.total_value_l4)) == Decimal("9.99"), pool.total_value_l4
+        sale_id = _create_sale_via_invoice(client, pid, qty=1, unit_price=12)
 
-        resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
-        assert resp.status_code == 200, resp.text
+        # 比较业务表所有字段而不是只看行数；拒绝审计日志不属于业务过账。
+        def snapshot():
+            db.expire_all()
+            return {
+                model.__tablename__: db.execute(model.__table__.select().order_by(model.__table__.c.id)).all()
+                for model in (
+                    Inventory, StockMove, AccountMove, AccountMoveLine, PurchaseOrder, PurchaseItem,
+                    SaleOrder, SaleItem, Invoice, InvoiceItem, PurchaseReturn, SaleReturn,
+                    ReturnAllocation, Payment, Receipt, BankAccount, BankTransaction, CashFlowTransaction,
+                )
+            }
+
         db.expire_all()
         pool = self._pool(db, pid)
-        assert Decimal(str(pool.total_value_l4)) == Decimal("-0.01"), pool.total_value_l4
-        assert pool.quantity_l4 == 0, pool.quantity_l4
+        assert pool.quantity_l4 == 1
+        assert Decimal(str(pool.total_value_l4)) == Decimal("9.99")
+        sale_move = db.query(StockMove).filter_by(product_id=pid, source_type="sale_order", source_id=sale_id).one()
+        assert Decimal(str(sale_move.total_cost_l2)) == Decimal("10.00")
+        before = snapshot()
+
+        cancel = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
+        assert cancel.status_code == 422, cancel.text
+        error = _error_body(cancel)
+        assert error["code"] == "INVENTORY_COST_BASIS_INVALID"
+        assert Decimal(str(error["data"]["residual_value"])) == Decimal("-0.01")
+        assert snapshot() == before
+
+        returned = client.post(f"/api/purchases/{purchase_a}/return", headers=HEADERS, json={
+            "return_date": "2026-06-16", "reason": "合成退货对照",
+            "items": [{"product_id": pid, "quantity": 1}],
+        })
+        assert returned.status_code == 422, returned.text
+        error = _error_body(returned)
+        assert error["code"] == "INVENTORY_COST_BASIS_INVALID"
+        assert Decimal(str(error["data"]["residual_value"])) == Decimal("-0.01")
+        assert snapshot() == before
+
+        # 独立的正向动作：合成 B 本身有取消依据，原成本恰好等于池余值；不得吞分。
+        cancelled = client.post(f"/api/purchases/{purchase_b}/cancel", headers=HEADERS)
+        assert cancelled.status_code == 200, cancelled.text
+        db.expire_all()
+        pool = self._pool(db, pid)
+        assert pool.quantity_l4 == 0
+        assert Decimal(str(pool.total_value_l4)) == Decimal("0.00")
+        assert db.get(PurchaseOrder, purchase_a).status == "completed"
+        assert db.get(SaleOrder, sale_id).status == "completed"
+        assert db.get(PurchaseOrder, purchase_b).status == "cancelled"
 
     def test_put_status_only_cancel_rejected_and_rolls_back(self, client, db):
         """R2b/B-1：PUT 无明细改状态取消同一守卫罩住。
