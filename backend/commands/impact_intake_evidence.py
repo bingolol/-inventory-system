@@ -4,6 +4,7 @@ from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, LedgerScope, ObservedWrite,
     Operation, ResultProof, RowRef, WritePermit, WriteRole,
 )
+from enums import IntakeStatus
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
@@ -19,6 +20,7 @@ _FACE = frozenset({"invoice_no", "direction", "invoice_type", "counterparty_name
                    "tax_amount", "amount_with_tax", "notes", "status", "invoice_id", "updated_at"})
 _FACT_FIELDS = frozenset({"revision", "facts", "history", "status", "preview_token", "preview_fingerprint",
                           "preview_authority", "preview", "last_error", "updated_at"})
+_EXTRACTION_FIELDS = frozenset({"result", "updated_at"})
 _PREVIEW_FIELDS = frozenset({"status", "preview_token", "preview_fingerprint", "preview_authority",
                              "last_error", "preview", "result", "updated_at"})
 _POST_FIELDS = frozenset({"status", "invoice_id", "updated_at"})
@@ -145,11 +147,13 @@ def _resolve(cmd, db, scope: LedgerScope):
     children = frozenset()
     absent = frozenset()
     replay_refs = ()
+    # 仅首次 INSERT 可建立子行 intake_id，真实关联仍须匹配已授权原件；后续 UPDATE 不可换绑。
     if name == "ExtractInvoiceIntake":
         extracted = item.extraction
         permits.extend((_child_effect("extraction", EXTRACTED,
             Operation.UPDATE if extracted else Operation.INSERT, root,
-            row=extracted, fields=frozenset({"result", "updated_at"})),
+            row=extracted, fields=_EXTRACTION_FIELDS if extracted else _EXTRACTION_FIELDS | {"intake_id"},
+            min_count=0 if extracted else 1),
             _audit_effect("extract", minimum=1)))
     elif name in ("UpdateInvoiceIntake", "UpdateIntakeNotes"):
         editing_notes = name == "UpdateIntakeNotes"
@@ -165,7 +169,7 @@ def _resolve(cmd, db, scope: LedgerScope):
                 permits.append(_child_effect("delete_" + table, table, Operation.DELETE, root, row=row, min_count=1))
         absent = frozenset({"intake"})
     elif name == "PostInvoiceIntake":
-        if item.invoice_id and item.status in ("posted", "linked"):
+        if item.invoice_id and item.status in (IntakeStatus.POSTED, IntakeStatus.LINKED):
             replay_refs = (("intake", root),)
         else:
             permits.extend((_root_update("posted_face", root, _POST_FIELDS, min_count=1),
@@ -175,7 +179,8 @@ def _resolve(cmd, db, scope: LedgerScope):
         facts = get_business(db, scope.account_id, item.id)
         if name == "SaveIntakeBusinessFacts":
             permits.extend((_child_effect("record_facts", FACTS, Operation.UPDATE if facts else Operation.INSERT,
-                root, row=facts, fields=_FACT_FIELDS, min_count=1), _audit_effect("confirm_facts", minimum=1)))
+                root, row=facts, fields=_FACT_FIELDS if facts else _FACT_FIELDS | {"intake_id"},
+                min_count=1), _audit_effect("confirm_facts", minimum=1)))
         elif facts is not None:
             exact = name == "ExecuteIntakeBusiness"
             if exact and facts.status == "executed":
