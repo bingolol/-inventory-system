@@ -159,7 +159,7 @@ def observe_before_flush(session) -> None:
             if state.mapper.local_table.name in {"invoices", "invoice_items", "purchase_invoice_discrepancies"}:
                 keys |= frozenset(key for key in columns if key in {"invoice_no", "invoice_code", "direction", "invoice_type", "is_red_invoice", "certification_date_l3", "certification_status_l3", "is_reversed", "invoice_total_l1", "purchase_total_l1", "difference_l1"})
             if state.mapper.local_table.name in {"personal_advances", "personal_advance_repayments", "personal_advance_repayment_allocations"}:
-                keys |= frozenset(key for key in columns if key in {"repayment_status", "paid_amount_l4", "allocation_status", "is_reversed", "reversed_at"})
+                keys |= frozenset(key for key in columns if key in {"advance_no", "repayment_status", "paid_amount_l4", "allocation_status", "is_reversed", "reversed_at"})
             if state.mapper.local_table.name == "stock_moves":
                 keys |= frozenset(key for key in columns if key in {"adjustment_request_key", "adjustment_request_fingerprint", "adjustment_target_quantity", "adjustment_approved_requested", "total_cost_l2"})
             if state.mapper.local_table.name in {"sale_returns", "purchase_returns", "sale_return_items", "return_allocations"}:
@@ -399,11 +399,19 @@ def complete_core_audit(session, audit_id):
     if not pending["executed"] or type(audit_id) is not int or audit_id <= 0:
         _unresolved_execution(session, "audit_logs", "core_audit_not_proven")
         return
+    from models import AuditLog
+    from sqlalchemy import select
+    table = AuditLog.__table__
+    fields = ("account_id", "entity_type", "entity_id", "action")
+    actual = session.connection().execute(select(*(table.c[key] for key in fields))
+                 .where(table.c.id == audit_id)).mappings().one_or_none()
+    if actual is None or any(actual[key] != pending[key] for key in fields):
+        _unresolved_execution(session, "audit_logs", "core_audit_actual_row_mismatch")
+        return
     session.info.setdefault(IMPACT_RECORDS_KEY, []).append({
         "frame": pending["frame"], "transaction": pending["transaction"], "table": "audit_logs",
         "row_id": audit_id, "operation": "insert", "before": {},
-        "after": {key: pending[key] for key in ("account_id", "entity_type", "entity_id", "action")},
-        "changed_fields": frozenset({"account_id", "entity_type", "entity_id", "action"}),
+        "after": dict(actual), "changed_fields": frozenset(fields),
     })
 
 
@@ -433,13 +441,21 @@ def complete_core_sequence(session, identity, last_number):
             or (previous is not None and identity != previous[0])):
         _unresolved_execution(session, "document_sequences", "core_sequence_not_proven")
         return
-    common = {key: pending[key] for key in ("account_id", "doc_type", "period_key")}
+    from models import DocumentSequence
+    from sqlalchemy import select
+    table = DocumentSequence.__table__
+    keys = ("account_id", "doc_type", "period_key", "last_number")
+    actual = session.connection().execute(select(*(table.c[key] for key in keys))
+                 .where(table.c.id == identity)).mappings().one_or_none()
+    common = {key: pending[key] for key in keys[:-1]}
+    if actual is None or dict(actual) != {**common, "last_number": last_number}:
+        _unresolved_execution(session, "document_sequences", "core_sequence_actual_row_mismatch")
+        return
     session.info.setdefault(IMPACT_RECORDS_KEY, []).append({
         "frame": pending["frame"], "transaction": pending["transaction"], "table": "document_sequences",
         "row_id": identity, "operation": "insert" if previous is None else "update",
         "before": {} if previous is None else {**common, "last_number": previous[1]},
-        "after": {**common, "last_number": last_number},
-        "changed_fields": frozenset({"last_number", "updated_at"}),
+        "after": dict(actual), "changed_fields": frozenset({"last_number", "updated_at"}),
     })
 
 

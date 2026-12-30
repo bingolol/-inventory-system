@@ -2720,21 +2720,19 @@ def _expense_prepare(arguments: dict) -> dict:
 
     account_id = account_context.require_account_id()
     expense = build_expense(_expense_payload(arguments))
-    check_saved_facts = (expense.payment_method == "company"
-                         and expense.category not in INTAKE_EXCLUDED_EXPENSE_CATEGORIES
-                         and expense.functional_category != "税金及附加")
+    ordinary_company = (expense.payment_method == "company"
+                        and expense.category not in INTAKE_EXCLUDED_EXPENSE_CATEGORIES
+                        and expense.functional_category != "税金及附加")
 
     # 普通公司应付的预演先只读识别原请求，再对新业务检查月结。
     # 正式由原派发事务完成同一判断，不采用预演的缓存结果。
-    command = CreateExpense(account_id=account_id, operator="ai", expense=expense,
-                            check_saved_facts=check_saved_facts)
+    command = CreateExpense(account_id=account_id, operator="ai", expense=expense)
     existing = None
-    if tool_spec.wants_dry_run(arguments) or not check_saved_facts:
+    if tool_spec.wants_dry_run(arguments) or not ordinary_company:
         def read(db, _account_id):
-            if check_saved_facts:
-                hit = command.replay_if_already_applied(db)
-                if hit is not None:
-                    return hit["data"]
+            hit = command.replay_if_already_applied(db)
+            if hit is not None:
+                return hit["data"]
             # 月结先判：已月结期间根本不许补录，这条比「重复可疑」硬——
             # 先报重复可疑会把用户引向「确认后就能记」，而实际上确认了也记不了。
             _assert_period_open(command, db)
@@ -2745,7 +2743,7 @@ def _expense_prepare(arguments: dict) -> dict:
             return None
 
         existing = tool_dispatcher.run_readonly(read, account_id=account_id)
-    return {"expense": expense, "check_saved_facts": check_saved_facts, "existing_expense": existing}
+    return {"expense": expense, "existing_expense": existing}
 
 
 def _expense_preview(payload: dict) -> tool_spec.Preview:
@@ -2783,7 +2781,7 @@ def _expense_preview(payload: dict) -> tool_spec.Preview:
 def _expense_execute(payload: dict):
     from commands.cash_commands import CreateExpense
     return tool_dispatcher.execute_command(
-        CreateExpense, expense=payload["expense"], check_saved_facts=payload["check_saved_facts"])
+        CreateExpense, expense=payload["expense"])
 
 
 def _expense_warnings(result: dict) -> list:

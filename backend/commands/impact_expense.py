@@ -49,7 +49,7 @@ def linked_advance_permits(db, scope, *, source_slot, amount, name, code, link_t
 
 def _prior(cmd, db, scope):
     from commands.cash_commands import _already_applied_expense
-    return _already_applied_expense(db,scope.account_id,cmd.expense,check_saved_facts=cmd.check_saved_facts)
+    return _already_applied_expense(db,scope.account_id,cmd.expense)
 
 
 def _original(db,scope,expense):

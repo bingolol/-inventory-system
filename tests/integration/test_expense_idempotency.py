@@ -25,16 +25,23 @@ def test_same_request_id_returns_first_expense(client, db):
     assert first.status_code == 200, first.text
     first_id = first.json()['entity_id']
 
-    # 同 request_id 再提交，即使内容变了也返回首次结果，不重复建单
-    second = client.post('/api/expenses', headers=H,
-                         json=_payload(request_id=request_id, amount="999.00"))
+    second = client.post('/api/expenses', headers=H, json=_payload(request_id=request_id))
     assert second.status_code == 200, second.text
     assert second.json()['entity_id'] == first_id
     assert second.json()['data']['request_id'] == request_id
     assert second.json()['changes'].get('replayed') is True
 
+    # 同键不同事实不是第二笔、也不是修改原凭证，HTTP与MCP一致拒绝。
+    for changed in ({"amount": "999.00"}, {"category": "办公用品"}):
+        conflict = client.post('/api/expenses', headers=H,
+            json=_payload(request_id=request_id, **changed))
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["error"]["code"] == "DUPLICATE_ENTRY"
+    db.expire_all()
     rows = db.query(Expense).filter(Expense.request_id == request_id).all()
     assert len(rows) == 1, "同 request_id 只能有一条费用"
+    assert rows[0].id == first_id
+    assert rows[0].category == "房租" and rows[0].amount_l1 == 321
 
 
 def test_same_content_without_request_id_within_window_conflicts(client, db):

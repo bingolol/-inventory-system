@@ -30,7 +30,7 @@ class ExpenseCreate(ExpenseBase):
     currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
     request_id: Optional[str] = Field(
         None, max_length=100,
-        description="前端生成的幂等键；同账本唯一，重复提交返回首次结果")
+        description="前端生成的幂等键；同账本唯一，同原事实重试回原单，事实不同拒绝")
     confirm_duplicate_expense_id: Optional[int] = Field(
         None,
         description="409 EXPENSE_DUPLICATE_SUSPECTED 的确认出口：回传提示中的 expense_id，"

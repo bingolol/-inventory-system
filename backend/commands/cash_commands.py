@@ -37,7 +37,7 @@ from finance_integration import (
     resolve_payment_debit_account,
 )
 from lineage import reads, writes
-from models import Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
+from models import Expense, FixedAsset, Invoice, Payment, PersonalAdvance, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
@@ -111,7 +111,7 @@ def _expense_result(db, account_id, db_expense, linked_advance, replayed=False):
         },
         changes=changes, success=True).to_dict()
 
-def _already_applied_expense(db, account_id, expense, *, check_saved_facts=False):
+def _already_applied_expense(db, account_id, expense):
     """同账本内同 request_id 已建单时返回该费用行，否则 None。
 
     幂等判定的唯一实现：派发器的重放钩子与 handler 都调这里，不各写一份查询。
@@ -125,11 +125,22 @@ def _already_applied_expense(db, account_id, expense, *, check_saved_facts=False
         Expense.account_id == account_id,
         Expense.request_id == request_id,
     ).first()
-    if existing is None or not check_saved_facts:
-        return existing
+    if existing is None:
+        return None
 
     before_day = existing.expense_date_l1.date() if existing.expense_date_l1 else None
-    if (existing.amount_l1 != expense.amount
+    private_changed = False
+    if existing.payment_method == "private_advance":
+        from services.personal_advance_link import LINKED_EXPENSE_TYPE
+        links = db.query(PersonalAdvance).filter_by(account_id=account_id,
+            settled_entity_type=LINKED_EXPENSE_TYPE, settled_entity_id=existing.id).all()
+        if len(links) != 1 or links[0].advance_date_l1 is None or links[0].amount_l2 != existing.amount_l1:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                data={"details": "原费用真实垫付人、日期或关联金额未唯一核实，禁止按同键盲目回执"})
+        linked = links[0]
+        private_changed = (linked.advancer_name != (expense.advancer_name or "").strip()
+                           or linked.advance_date_l1.date() != expense.advance_date)
+    if (private_changed or existing.amount_l1 != expense.amount
             or before_day != expense.expense_date
             or existing.category != expense.category
             or existing.functional_category != expense.functional_category
@@ -152,8 +163,7 @@ def _already_applied_expense(db, account_id, expense, *, check_saved_facts=False
 @dataclass
 class CreateExpense(Command):
     expense: Optional[ExpenseCreate] = None
-    # 目前仅由 MCP 的普通公司应付入口开启；网页保留既有 request_id 合同。
-    check_saved_facts: bool = False
+    # 同一请求键只允许原事实完全相同的真实重放；HTTP/MCP均无宽松入口。
 
     # 业务日期在子对象上，不为此改 dataclass 结构；点号路径由派发闸门解析
     business_date_field = "expense.expense_date"
@@ -166,7 +176,7 @@ class CreateExpense(Command):
             "重复查库。迁移方向：把 validate_expense_entry 提成具名步骤。"),
         idempotency=IdempotencyDecl(
             key="expense.request_id",
-            source="费用输入契约的 request_id：同账本同号只建一单，重试返回首次结果"),
+            source="费用输入契约的 request_id：同账本同号同事实只回原单，改事实冲突且不修改原单"),
         audit_waiver=(
             "本批只立契约与幂等，不改 95 处日志文案；handler 内的 log_op 保留原样，"
             "审计迁移随个人流水一族先行落地。"),
@@ -215,7 +225,7 @@ class CreateExpense(Command):
         使直接实例化 Handler 的调用路径（不经过 dispatch）行为不变。
         """
         existing = _already_applied_expense(
-            db, self.account_id, self.expense, check_saved_facts=self.check_saved_facts)
+            db, self.account_id, self.expense)
         if existing is None:
             return None
         linked = get_linked_expense_advance(db, self.account_id, existing.id)
@@ -253,7 +263,7 @@ class CreateExpenseHandler(CommandHandler):
         # _expense_result 直接调用，让响应字段护栏能顺着同模块 helper 解析出形状。
         request_id = (expense.request_id or "").strip() or None
         existing = _already_applied_expense(
-            db, account_id, expense, check_saved_facts=cmd.check_saved_facts)
+            db, account_id, expense)
         if existing is not None:
             linked = get_linked_expense_advance(db, account_id, existing.id)
             return _expense_result(db, account_id, existing, linked, replayed=True)
