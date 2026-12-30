@@ -229,7 +229,18 @@ def observe_after_flush(session) -> None:
         table = state.mapper.local_table.name
         connection = session.connection(bind_arguments={"mapper": state.mapper})
         actual = mapped_row_values(connection, state, keys)
-        after = actual or {} if operation != "delete" else {}
+        after = (actual or {}) if operation != "delete" else {}
+        if operation == "update" and actual is not None and not missing_before:
+            # ORM history can mark a nullable/expired column assigned to its
+            # own persisted value as changed. Only an actual equal physical
+            # pair proves a no-op; missing/unknown columns retain history.
+            common = before.keys() & after.keys()
+            physical = {key for key in common if before[key] != after[key]}
+            # Mapper-generated onupdate timestamps are not explicit business
+            # changes. An explicitly assigned timestamp remains observed.
+            generated = {key for key in physical - changed
+                         if state.mapper.column_attrs[key].columns[0].onupdate is not None}
+            changed = frozenset((changed - common) | (physical - generated))
         if ((operation == "insert" and actual is None)
                 or (operation == "update" and (actual is None or missing_before))
                 or (operation == "delete" and (actual is not None or missing_before))):
