@@ -204,6 +204,11 @@ class Test两条路径一致:
         # 路径 B：整单取消并显式声明已实际退款
         sale_b, receipt_b, _ = _new_paid_sale(
             client, product_id=product_b, customer_id=customer_id, bank_id=bank_id)
+        before_reject = _snapshot(db)
+        reject = client.post(f"/api/sales/{sale_b}/cancel", headers=H)
+        assert reject.status_code == 409, reject.text
+        assert reject.json()["error"]["code"] == "ORDER_HAS_ACTIVE_CASH_RECORDS"
+        assert _snapshot(db) == before_reject
         cancel_b = client.post(f"/api/sales/{sale_b}/cancel?cash_handling=refund", headers=H)
         assert cancel_b.status_code == 200, cancel_b.text
         assert "已实际退款" in cancel_b.json()["summary"]

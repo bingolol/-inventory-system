@@ -6,7 +6,8 @@ from account_codes import INVENTORY_GOODS, MAIN_BUSINESS_COST
 from factories import api_create_customer, api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
 from models import Inventory, ReturnAllocation, StockMove
-from models_finance import AccountMoveLine, LedgerAccount
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from test_support.reconciliation_fixtures import business_snapshot
 
 
 def _h():
@@ -146,6 +147,17 @@ def test_full_cancellation_restores_exact_total_with_rounded_unit_cost(client, d
     assert _net(db, MAIN_BUSINESS_COST) == Decimal("0")
     assert _net(db, INVENTORY_GOODS) == pool.total_value_l4
     assert Decimal(str(_bs(client)["inventory"])) == pool.total_value_l4
+    moves = db.query(AccountMove).filter_by(source_type="sale_order", source_id=sale_id, state="posted").all()
+    assert len(moves) == 2
+    original_move = next(move for move in moves if not move.is_reversal)
+    reversal = next(move for move in moves if move.is_reversal)
+    assert reversal.reversed_entry_id == original_move.id
+    assert _net(db, "1122") == Decimal("0")
+    before_repeat = business_snapshot(db)
+    repeat = client.post(f"/api/sales/{sale_id}/cancel", headers=_h())
+    assert repeat.status_code == 409, repeat.text
+    assert repeat.json()["error"]["code"] == "ORDER_INVALID_STATE"
+    assert business_snapshot(db) == before_repeat
 
 
 def test_final_red_after_partial_return_restores_locked_total(client, db):

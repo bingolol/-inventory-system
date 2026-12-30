@@ -60,7 +60,7 @@ def _cancel_plan(cmd,db,scope):
     from services.order_cancel_guard import active_receipts_for_sale,active_payments_for_purchase
     from services.personal_advance_link import get_linked_purchase_advance,ensure_purchase_advance_can_reverse
     from services.voucher_derivation import effective_originals
-    from commands.impact_cash_reverse import _settlement_plan
+    from commands.impact_cash_reverse import reversal_settlement_permits
 
     validate_cancel(cmd,db)
     sale,order,kind=_load(cmd,db,scope)
@@ -126,7 +126,7 @@ def _cancel_plan(cmd,db,scope):
     cash_ids={m.id for m in db.query(AccountMove).filter(
         AccountMove.ledger_id==scope.gl_ledger_id,AccountMove.source_type==("receipt" if sale else "payment"),
         AccountMove.source_id.in_([c.id for c in cash]),AccountMove.is_reversal==False,AccountMove.state=="posted")}
-    for p in _settlement_plan(db,scope,move,kind,order):
+    for p in reversal_settlement_permits(db,scope,move):
         if p.table=="account_partial_reconciles" and p.operation is Operation.DELETE and p.row_refs:
             part=db.get(AccountPartialReconcile,next(iter(p.row_refs)).id)
             lines=[db.get(AccountMoveLine,i) for i in (part.debit_move_id,part.credit_move_id)] if part else []
