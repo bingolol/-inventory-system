@@ -18,7 +18,6 @@ def _fact_audit(cmd, db, result):
     detail = (f"{FACT_KINDS[data.fact_kind][0]}记录为「{value}」；"
               f"来源：{SOURCE_TYPES[data.source_type]}；依据：{basis}；"
               f"{'已确认' if data.confirmed else '未确认'}")
-    import handlers  # noqa: F401  共用唯一日志监听者
     emit('business_fact.recorded', db=db, account_id=cmd.account_id,
          operator=cmd.operator, entity_id=subject.id, log_action='update', log_detail=detail)
     return ()

@@ -68,7 +68,6 @@ def _todo_audit(cmd, db, result):
     row = actual_todo_decision(db, cmd.account_id, data)
     if row is None:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "未找到本次实际待办决定。"})
-    import handlers  # noqa: F401  共用唯一待办操作日志监听者
     emit('todo.decided', db=db, account_id=cmd.account_id, operator=cmd.operator, entity_id=row.id,
          log_detail=f'待办 {data.key}：{data.reason}')
     if data.action != 'resolve_invoice_discrepancy':

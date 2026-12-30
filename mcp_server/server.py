@@ -332,6 +332,8 @@ async def main():
                 authority = stack.enter_context(acquire_runtime_authority(root))
                 configure_runtime_authority(authority)
             _init_database()
+            from commands.runtime import initialize_business_runtime
+            initialize_business_runtime()
             _init_context()
             async with stdio_server() as (read_stream, write_stream):
                 await server.run(

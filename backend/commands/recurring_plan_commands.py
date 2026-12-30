@@ -82,7 +82,6 @@ class CreateRecurringPlanHandler(CommandHandler):
         # 幂等重放返回首次结果，不产生新的事件日志：重试契约不因留痕而改变。
         if result.get("idempotent_replay"):
             return result
-        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
         emit("recurring_plan.created", db=db, account_id=cmd.account_id,
              operator=cmd.operator, entity_id=result["id"],
              log_detail=(f"登记周期费用计划：{cmd.category}／{cmd.functional_category}，"
@@ -187,7 +186,6 @@ class LinkRecurringPlanExpenseHandler(CommandHandler):
         # 幂等重放返回首次结果，不产生新的事件日志：重试契约不因留痕而改变。
         if result.get("idempotent_replay"):
             return result
-        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
         periods = "、".join(str(item.get("period")) for item in cmd.items)
         emit("recurring_plan_expense.linked", db=db, account_id=cmd.account_id,
              operator=cmd.operator, entity_id=cmd.plan_id,

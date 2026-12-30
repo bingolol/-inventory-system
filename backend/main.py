@@ -69,11 +69,9 @@ def _startup():
     # ── 清理过期 confirm token ──
     from middleware.confirm_middleware import confirm_store
     confirm_store.cleanup_expired()
-    # ── EventBus 初始化 ──
-    from middleware import register_middleware
-    import handlers  # noqa: F401  导入即注册事件订阅者
-    import commands  # noqa: F401  导入即注册命令注册表
-    register_middleware()
+    # ── 统一业务运行时初始化 ──
+    from commands.runtime import initialize_business_runtime
+    initialize_business_runtime()
     logger.info("进销存管理系统启动完成")
 
 
