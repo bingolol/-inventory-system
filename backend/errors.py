@@ -201,6 +201,7 @@ class ErrorCode(str, Enum):
     ACCOUNT_SELECTION_REQUIRED = 'ACCOUNT_SELECTION_REQUIRED'
     ACCOUNT_MISMATCH = 'ACCOUNT_MISMATCH'
     INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
+    LEDGER_IDENTITY_MISMATCH = 'LEDGER_IDENTITY_MISMATCH'
     # 账套存在但总账未初始化（写链懒建）：读侧显式缺口，不折 0、不 500
     LEDGER_NOT_INITIALIZED = "LEDGER_NOT_INITIALIZED"
 
@@ -398,6 +399,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INSTANCE_MISMATCH: (
         409, ActionType.USER_SELECT, '实例身份缺失或与目标不一致，请核对连接后重试。',
         'STOP_RETRYING. 请重新读取连接信息，核对实例及账本；用户确认前不得继续写入。'
+    ),
+    ErrorCode.LEDGER_IDENTITY_MISMATCH: (
+        409, ActionType.USER_SELECT,
+        '账本身份缺失或已变更，本次没有执行。请刷新或升级客户端，重新选择账本并核对原业务；不要直接重提旧表单。',
+        'STOP_RETRYING. 核对实例和账本身份，保留旧请求供核查；不得自动补代际或改投另一账本。'
     ),
     ErrorCode.ACCOUNT_SELECTION_REQUIRED: (
         409, ActionType.USER_SELECT, '尚未选择账本，请先核对实例并明确选择账本。',

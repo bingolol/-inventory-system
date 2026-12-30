@@ -16,6 +16,10 @@
 
 import logging
 from fastapi import APIRouter, Request
+from starlette.datastructures import Headers
+
+import database
+from ledger_identity import LEDGER_UID_HEADER, read_ledger_uid, valid_ledger_uid
 from middleware.confirm_middleware import confirm_store
 from errors import BusinessError, ErrorCode
 
@@ -31,16 +35,24 @@ def _command_store():
 _NAMED_SCOPE_COMMAND = "CreateNoInvoiceSaleWithReceipt"
 
 
-def _confirmed_book_visible(request: Request, command_name: str | None, account_id: int | None) -> bool:
-    # AuthGuard 校验请求者对 X-Account-ID 的成员权限，前端随请求传当前账本。
-    # 新收款批准卡含客户、到账账户名称，只在同账本显示、批准或取消。
-    if command_name != _NAMED_SCOPE_COMMAND:
-        return True
-    return account_id is not None and request.headers.get("x-account-id") == str(account_id)
+def _confirmed_book_visible(request: Request, account_id, uid) -> bool:
+    if not valid_ledger_uid(uid) or account_id is None:
+        return False  # 升级前的卡没有账本代际，不能按当下数字号追认。
+    if request.headers.get("x-account-id") != str(account_id) or request.headers.get(LEDGER_UID_HEADER) != uid:
+        return False
+    with database.SessionLocal() as db:
+        return read_ledger_uid(db, int(account_id)) == uid
+
+
+def _http_card_visible(request: Request, entry) -> bool:
+    if entry is None:
+        return False
+    headers = Headers(raw=entry["headers"])
+    return _confirmed_book_visible(request, headers.get("x-account-id"), headers.get(LEDGER_UID_HEADER))
 
 
 def _require_visible_book(request: Request, record) -> None:
-    if not _confirmed_book_visible(request, record.command_name, record.account_id):
+    if not _confirmed_book_visible(request, record.account_id, record.payload.get("_ledger_uid")):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                             data={"order_type": "确认令牌", "order_id": 0})
 
@@ -54,13 +66,17 @@ def list_pending(request: Request):
     """
     command_items = [
         row for row in _command_store().list_pending()
-        if _confirmed_book_visible(request, row.get("command_name"), row.get("account_id"))
+        if _confirmed_book_visible(request, row.get("account_id"), row.get("ledger_uid"))
     ]
-    pending = confirm_store.list_pending() + command_items
+    pending = [
+        item for item in confirm_store.list_pending()
+        if _http_card_visible(request, confirm_store.get(item["confirm_token"]))
+    ] + command_items
     pending.sort(key=lambda row: row.get("created_at") or 0)
     for row in pending:
         # 旧形状没有 kind 字段，统一补上，前端按 kind 决定按钮语义
         row.setdefault("kind", "http")
+        row.pop("ledger_uid", None)
     return {"pending": pending}
 
 
@@ -69,7 +85,7 @@ def get_status(token: str, request: Request):
     """查询单个确认请求状态"""
     record = _command_store().get(token)
     if record is not None:
-        if not _confirmed_book_visible(request, record.command_name, record.account_id):
+        if not _confirmed_book_visible(request, record.account_id, record.payload.get("_ledger_uid")):
             return {"status": "not_found", "detail": "确认令牌不存在或已过期"}
         from commands.confirmation import TOKEN_TTL as COMMAND_TTL
         return {
@@ -83,7 +99,7 @@ def get_status(token: str, request: Request):
         }
 
     entry = confirm_store.get(token)
-    if entry is None:
+    if not _http_card_visible(request, entry):
         return {"status": "not_found", "detail": "确认令牌不存在或已过期"}
     from middleware.confirm_middleware import TOKEN_TTL
     return {
@@ -112,7 +128,7 @@ def cancel_confirm(token: str, request: Request):
         return {"message": f"已取消: {record.summary}", "status": "cancelled"}
 
     entry = confirm_store.get(token)
-    if entry is None:
+    if not _http_card_visible(request, entry):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "确认令牌", "order_id": 0})
 
     summary = entry.get("summary", "")
@@ -153,7 +169,7 @@ async def confirm_execute(token: str, request: Request):
         }
 
     entry = confirm_store.get(token)
-    if entry is None:
+    if not _http_card_visible(request, entry):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "确认令牌", "order_id": 0})
 
     # 先从存储中移除，防止重复确认

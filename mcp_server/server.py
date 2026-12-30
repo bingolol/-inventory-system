@@ -63,8 +63,9 @@ def _init_database():
         with contextlib.redirect_stdout(sys.stderr):
             init_db()
         logger.info("MCP server 数据库初始化完成 (WAL + 迁移 + 触发器)")
-    except Exception as e:
-        logger.warning(f"数据库初始化失败: {e}")
+    except Exception:
+        logger.exception("数据库未通过初始化检查，拒绝启动助手")
+        raise
 
 # 初始化账本上下文
 def _init_context():

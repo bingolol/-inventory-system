@@ -43,9 +43,27 @@ class IsolatedTestClient(TestClient):
 
     def request(self, method, url, *args, **kwargs):
         path = str(url)
+        bind_ledger = kwargs.pop('bind_ledger', True)
         if not path.startswith(('/api/auth/', '/api/health', '/api/enums', '/api/bootstrap/')):
             headers = dict(kwargs.pop('headers', None) or {})
             for name, value in self._provider_headers(headers).items():
                 headers.setdefault(name, value)
+            if bind_ledger:
+                from database import SessionLocal
+                from ledger_identity import account_id_from_path, LEDGER_UID_HEADER, read_ledger_uid
+
+                # 模拟新版客户端发送预选账本代际；只用于独立测试库。
+                # 显式旧请求/错代际测试关闭补头，不允许覆盖已有头或修正错误账本。
+                account_id = headers.get('X-Account-ID') or headers.get('x-account-id') or self.headers.get('X-Account-ID')
+                if account_id is None:
+                    account_id = account_id_from_path(path)
+                    if account_id is not None:
+                        headers['X-Account-ID'] = str(account_id)
+                if account_id is not None and str(account_id).isdigit() and not any(
+                        key.lower() == LEDGER_UID_HEADER.lower() for key in headers) and LEDGER_UID_HEADER not in self.headers:
+                    with SessionLocal() as db:
+                        uid = read_ledger_uid(db, int(account_id))
+                    if uid:
+                        headers[LEDGER_UID_HEADER] = uid
             kwargs['headers'] = headers
         return super().request(method, url, *args, **kwargs)

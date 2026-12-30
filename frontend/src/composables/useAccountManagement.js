@@ -18,10 +18,12 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
   const renameDialogVisible = ref(false)
   const renameForm = ref({ name: '', employee_count: null, total_assets: null })
   const renameLoading = ref(false)
+  let renameTarget = null
 
   const openRenameDialog = () => {
     const acc = accounts.value.find(a => a.id === Number(accountStore.currentAccountId))
     if (!acc) { ElMessage.warning('请先选择一个账本'); return }
+    renameTarget = { id: acc.id, uid: acc.ledger_uid }
     renameForm.value.name = acc.name
     // GT-D10：存量账本补录入口；未采集保持 null，不代填 0
     renameForm.value.employee_count = acc.employee_count ?? null
@@ -30,6 +32,11 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
   }
 
   const handleRename = async () => {
+    if (!renameTarget?.uid || renameTarget.uid !== accountStore.currentLedgerUid) {
+      ElMessage.warning('账本已切换，请重新打开账本设置。')
+      renameDialogVisible.value = false
+      return
+    }
     const name = renameForm.value.name.trim()
     if (!name) { ElMessage.warning('账本名称不能为空'); return }
     renameLoading.value = true
@@ -41,7 +48,7 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
       if (renameForm.value.total_assets !== null && renameForm.value.total_assets !== '') {
         payload.total_assets = renameForm.value.total_assets
       }
-      await accountsApi.updateAccount(Number(accountStore.currentAccountId), payload)
+      await accountsApi.updateAccount(renameTarget.id, payload, renameTarget.uid)
       ElMessage.success('账本设置已更新')
       renameDialogVisible.value = false
       await onAccountsChanged()
@@ -134,10 +141,10 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
       }
     ).then(async () => {
       try {
-        await accountsApi.deleteAccount(acc.id)
+        await accountsApi.deleteAccount(acc.id, acc.ledger_uid)
         ElMessage.success('账本已删除')
         await onAccountsChanged()
-        accountStore.setCurrentAccount('')
+        if (accountStore.currentLedgerUid === acc.ledger_uid) accountStore.setCurrentAccount('')
       } catch (e) {
         handleError(e, { defaultMsg: '删除失败' })
       }

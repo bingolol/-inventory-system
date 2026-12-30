@@ -6,6 +6,8 @@ import { useAccountStore } from '../../src/stores/account'
 import { useAuthStore } from '../../src/stores/auth'
 
 const identity = { protocol_version: 1, instance_id: 'a'.repeat(64), workspace_id: 'b'.repeat(64) }
+const ledgerA = { id: 11, ledger_uid: 'a'.repeat(32) }
+const ledgerB = { id: 22, ledger_uid: 'b'.repeat(32) }
 let requests
 
 beforeEach(() => {
@@ -32,7 +34,7 @@ describe('软件连接与账本选择', () => {
   it('登录续期及排队重试期间切换账本，两份原表单都必须取消', async () => {
     await api.get('/accounts')
     const store = useAccountStore()
-    store.setAccounts([{ id: 11 }, { id: 22 }])
+    store.setAccounts([ledgerA, ledgerB])
     store.setCurrentAccount(11)
     useAuthStore().refreshToken = 'test-only-refresh'
     let release
@@ -69,7 +71,7 @@ describe('软件连接与账本选择', () => {
   it('甲账本发起保存后切到乙账本，请求始终绑定甲，不会把甲的内容写到乙', async () => {
     await api.get('/accounts')
     const store = useAccountStore()
-    store.setAccounts([{ id: 11 }, { id: 22 }])
+    store.setAccounts([ledgerA, ledgerB])
     store.setCurrentAccount(11)
     let release
     const blocked = new Promise(resolve => { release = resolve })
@@ -86,6 +88,7 @@ describe('软件连接与账本选择', () => {
     await expect(saving).resolves.toEqual({})
     const sent = requests.find(request => request.method === 'post')
     expect(sent.headers['X-Account-ID']).toBe('11')
+    expect(sent.headers['X-Ledger-UID']).toBe(ledgerA.ledger_uid)
 
     // 缓存过期后的请求走完整预检：预检期间切账本，原取消语义仍在（发送前拒绝且不出网）
     _resetIdentityCacheForTests()
@@ -108,7 +111,7 @@ describe('软件连接与账本选择', () => {
 
   it('相同身份的字段返回顺序变化，不应误报切换实例', async () => {
     await api.get('/accounts')
-    useAccountStore().setAccounts([{ id: 11 }])
+    useAccountStore().setAccounts([ledgerA])
     useAccountStore().setCurrentAccount(11)
     axios.defaults.adapter = async config => ({ status: 200, config, headers: {}, data: {
       status: 'ok', identity: { workspace_id: identity.workspace_id,
@@ -119,7 +122,7 @@ describe('软件连接与账本选择', () => {
 
   it('连接切换到另一份服务时，原来选择的账本不能继续写入', async () => {
     await api.get('/accounts')
-    useAccountStore().setAccounts([{ id: 11 }])
+    useAccountStore().setAccounts([ledgerA])
     useAccountStore().setCurrentAccount(11)
     const newIdentity = { ...identity, instance_id: 'c'.repeat(64) }
     const writes = []
@@ -173,18 +176,50 @@ describe('软件连接与账本选择', () => {
 
   it('核实服务并明确选择账本后，写请求携带实例和账本身份', async () => {
     await api.get('/accounts')
-    useAccountStore().setAccounts([{ id: 11 }, { id: 22 }])
+    useAccountStore().setAccounts([ledgerA, ledgerB])
     useAccountStore().setCurrentAccount(22)
 
     await api.post('/products', { name: '测试商品' })
 
     const write = requests.find(request => request.method === 'post')
     expect(write.headers['X-Account-ID']).toBe('22')
+    expect(write.headers['X-Ledger-UID']).toBe(ledgerB.ledger_uid)
     expect(write.headers['X-Instance-ID']).toBe(identity.instance_id)
   })
 
+  it('同一个数字账本号出现新的代际时不承接旧选择或旧请求', async () => {
+    await api.get('/accounts')
+    const store = useAccountStore()
+    store.setAccounts([ledgerA])
+    store.setCurrentAccount(ledgerA.id)
+    const replacement = { ...ledgerA, ledger_uid: ledgerB.ledger_uid }
+    store.setAccounts([replacement])
+    expect(store.currentAccountId).toBe('')
+    expect(store.currentLedgerUid).toBe('')
+
+    store.setCurrentAccount(replacement.id)
+    await expect(api.post('/products', { name: '旧表单' }, {
+      _boundAccountId: String(ledgerA.id), _boundLedgerUid: ledgerA.ledger_uid
+    })).rejects.toMatchObject({ response: { data: { error: { code: 'ACCOUNT_CHANGED' } } } })
+    expect(requests.filter(request => request.method === 'post')).toHaveLength(0)
+    await expect(api.post('/products', { name: '重新选择后的新表单' })).resolves.toEqual({})
+    expect(requests.find(request => request.method === 'post').headers['X-Ledger-UID']).toBe(replacement.ledger_uid)
+  })
+
+  it('升级前只记得数字的本地旧选择不自动变成确认', async () => {
+    localStorage.setItem('currentAccountId', String(ledgerA.id))
+    localStorage.setItem('currentAccountInstanceId', identity.instance_id)
+    const store = useAccountStore()
+    store.setAccounts([ledgerA])
+    expect(store.currentAccountId).toBe('')
+    await expect(api.post('/products', { name: '旧表单' })).rejects.toMatchObject({
+      response: { data: { error: { code: 'NO_ACCOUNT' } } }
+    })
+    expect(requests.filter(request => request.method === 'post')).toHaveLength(0)
+  })
+
   it('存在两个账本但尚未选择时，不能替用户选择第一个写入', async () => {
-    useAccountStore().setAccounts([{ id: 11 }, { id: 22 }])
+    useAccountStore().setAccounts([ledgerA, ledgerB])
 
     await expect(api.post('/products', { name: '测试商品' })).rejects.toBeTruthy()
     expect(requests.filter(request => request.method === 'post')).toHaveLength(0)

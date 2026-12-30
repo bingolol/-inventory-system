@@ -71,8 +71,14 @@ export function _resetIdentityCacheForTests() {
 
 api.interceptors.request.use(async config => {
   const accountStore = useAccountStore()
-  config._boundAccountId ??= accountStore.currentAccountId
-  const requestAccountId = config._boundAccountId
+  const accountPath = /^\/accounts\/(\d+)(?:\/|$)/.exec(config.url || '')
+  const pathId = accountPath?.[1]
+  config._boundAccountId ??= pathId || accountStore.currentAccountId
+  const requestAccountId = String(config._boundAccountId || '')
+  const targetAccount = () => pathId
+    ? accountStore.accounts.find(item => String(item.id) === pathId)
+    : accountStore.currentAccount
+  config._boundLedgerUid ??= targetAccount()?.ledger_uid || ''
   let identity
   try {
     identity = await _loadIdentity()
@@ -93,6 +99,7 @@ api.interceptors.request.use(async config => {
   if (config._skipAuth) {
     delete config.headers['Authorization']
     delete config.headers['X-Account-ID']
+    delete config.headers['X-Ledger-UID']
     delete config.headers['X-Operator']
     return config
   }
@@ -102,21 +109,24 @@ api.interceptors.request.use(async config => {
   // 表现为「系统选项加载失败」且网络层看不到该请求。
   const PUBLIC_ENDPOINTS = ['GET /accounts', 'POST /accounts', 'GET /health', 'GET /enums']
   const isPublic = config.url?.startsWith('/auth/') || PUBLIC_ENDPOINTS.includes(`${method} ${config.url}`)
-  if (!isPublic) {
-    if (accountStore.currentAccountId !== requestAccountId) {
+  if (!isPublic && !(method === 'POST' && config.url === '/backup/hot')) {
+    const accountId = requestAccountId
+    if (!accountId || !config._boundLedgerUid) {
       return Promise.reject({ response: { data: { error: {
-        code: 'ACCOUNT_CHANGED', message: '核对连接期间账本已切换，本次请求已取消，请核对表单所属账本后重新操作。', action: 'none'
+        code: 'NO_ACCOUNT', message: '请重新选择账本；如果无法选择，请检查前端和后端是否为同一版本。', action: 'none'
       } } } })
     }
-    const accountId = requestAccountId
-    if (!accountId) {
-      console.warn('[API] 无有效账本ID，跳过请求:', config.url)
-      return Promise.reject({ response: { data: { error: { code: 'NO_ACCOUNT', message: '请先选择账本', action: 'none' } } } })
+    if ((pathId || accountStore.currentAccountId) !== requestAccountId
+        || targetAccount()?.ledger_uid !== config._boundLedgerUid) {
+      return Promise.reject({ response: { data: { error: {
+        code: 'ACCOUNT_CHANGED', message: '该请求的账本已切换或更换，本次没有执行。请核对原业务后重新打开表单。', action: 'none'
+      } } } })
     }
     config.headers['X-Account-ID'] = accountId
-    if (config.method !== 'get' && config.method !== 'head') {
-      config.headers['X-Operator'] = 'user'
-    }
+    config.headers['X-Ledger-UID'] = config._boundLedgerUid
+  }
+  if (!isPublic && method !== 'GET' && method !== 'HEAD') {
+    config.headers['X-Operator'] = 'user'
   }
   const token = localStorage.getItem('auth_access_token')
   if (token) {
@@ -195,9 +205,8 @@ api.interceptors.response.use(
       }
       if (errData.error.code === 'ACCOUNT_NOT_FOUND') {
         _invalidateIdentityCache()
-        localStorage.removeItem('currentAccountId')
         const store = useAccountStore()
-        store.currentAccountId = ''
+        if (store.currentLedgerUid === originalRequest?._boundLedgerUid) store.setCurrentAccount('')
       }
     } else {
       console.error('API Error:', errData || err.message)

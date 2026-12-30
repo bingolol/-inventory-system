@@ -47,7 +47,7 @@ class OwnedTestWorkspace:
         return {**os.environ, "INVENTORY_WORKSPACE": str(self.root),
                 "INVENTORY_TEST_MODE": "1", "INVENTORY_TEST_RUN_ID": self.run_id,
                 "SKIP_HARD_CONSTRAINTS": "1", "PYTHONIOENCODING": "utf-8",
-                "MCP_ACCOUNT_ID": "", "MCP_INSTANCE_ID": "",
+                "MCP_ACCOUNT_ID": "", "MCP_INSTANCE_ID": "", "MCP_LEDGER_UID": "",
                 "PYTHONPYCACHEPREFIX": shared_pycache_dir() or str(self.root / "pycache"),
                 "COVERAGE_FILE": str(self.root / ".coverage"),
                 "NO_PROXY": "127.0.0.1,localhost",

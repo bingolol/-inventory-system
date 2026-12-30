@@ -23,8 +23,10 @@ _LEDGER_MODELS = (models.SaleOrder, models.Receipt, models.BankTransaction, Acco
 def setup(client, monkeypatch):
     headers = make_headers(account_id=get_account_id())
     monkeypatch.setattr(account_context, "_current_account_id", 0)
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(), "instance_id": identity["instance_id"]})
+    ctx = tools.get_connection_context({})
+    aid = get_account_id()
+    uid = next(book["ledger_uid"] for book in ctx["accounts"] if book["id"] == aid)
+    tools.set_current_account({"account_id": aid, "instance_id": ctx["identity"]["instance_id"], "ledger_uid": uid})
     product_id, _ = api_create_product(client, headers, track_inventory=False, category="服务")
     customer_id, _ = api_create_customer(client, headers)
     bank = tools.add_bank_account(
@@ -395,9 +397,11 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
                 assert "confirm_token" not in advertised["required"]
                 assert "公司到账必须带本账本的 bank_account_id" in contracts["create_receipt"].description
                 context = await session.call_tool("get_connection_context", {})
-                identity = json.loads(context.content[0].text)["identity"]
+                context = json.loads(context.content[0].text)
+                aid = get_account_id()
+                ledger_uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == aid)
                 bound = await session.call_tool("set_current_account", {
-                    "account_id": get_account_id(), "instance_id": identity["instance_id"],
+                    "account_id": aid, "instance_id": context["identity"]["instance_id"], "ledger_uid": ledger_uid,
                 })
                 assert not bound.isError, bound.content
                 return await call(session)

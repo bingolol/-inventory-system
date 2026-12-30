@@ -47,9 +47,10 @@ test.describe('纳税人身份三态显示', () => {
       } });
     expect(created.status()).toBe(200);
     const account = await created.json();
+    const scoped = { ...headers, 'X-Account-ID': String(account.id), 'X-Ledger-UID': account.ledger_uid };
 
     // 变更走正式入口 PUT /api/accounts/{id}（record_type_change 写已确认历史并重算列值）
-    const updated = await page.request.put(`${runtime.backend_url}/api/accounts/${account.id}`, { headers,
+    const updated = await page.request.put(`${runtime.backend_url}/api/accounts/${account.id}`, { headers: scoped,
       data: { name: account.name, taxpayer_type: 'general', effective_date: '2026-06-01', basis: 'e2e 身份三态回归' } });
     expect(updated.status()).toBe(200);
     expect((await updated.json()).taxpayer_type).toBe('general');
@@ -61,9 +62,10 @@ test.describe('纳税人身份三态显示', () => {
     expect(records).toHaveLength(2);
     for (const record of records) expect(record.confirmation_status).toBe('confirmed');
 
-    await page.addInitScript(accountId => {
-      localStorage.setItem('currentAccountId', String(accountId));
-    }, account.id);
+    await page.addInitScript(({ id, ledger_uid }) => {
+      localStorage.setItem('currentAccountId', String(id));
+      localStorage.setItem('currentLedgerUid', ledger_uid);
+    }, account);
     await page.goto('/dashboard');
     await expect(sideType(page)).toHaveText('一般纳税人');
 
@@ -71,6 +73,78 @@ test.describe('纳税人身份三态显示', () => {
     await expect(identityValue(page)).toContainText('一般纳税人');
     await expect(identityValue(page)).not.toContainText('身份待核实');
     await expect(sideType(page)).not.toContainText('身份待核实');
+  });
+
+  test('同数字号的旧代际在真实账本列表返回后必须重新选择', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('currentLedgerUid', '0'.repeat(32));
+    });
+    const loaded = page.waitForResponse(response =>
+      response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/accounts');
+    await page.goto('/expenses');
+    expect((await loaded).ok()).toBe(true);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('currentLedgerUid'))).toBe('');
+    await expect(page.getByRole('button', { name: '新增费用', exact: true })).toHaveCount(0);
+
+    const requestsAfterSelection = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/expenses') requestsAfterSelection.push(request);
+    });
+    await page.locator('.acct-sl').click();
+    await page.getByRole('option', { name: '隔离测试公司' }).click();
+    await expect(page.getByRole('button', { name: '新增费用', exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('currentLedgerUid'))).toBe(runtime.ledger_uid);
+    await expect.poll(() => requestsAfterSelection.length).toBeGreaterThan(0);
+    expect(requestsAfterSelection[0].headers()['x-ledger-uid']).toBe(runtime.ledger_uid);
+  });
+
+  test('删空账后旧的 58 元费用表单不进入新账或形成凭证', async ({ page }) => {
+    await page.goto('/dashboard');
+    const token = await page.evaluate(() => localStorage.getItem('auth_access_token'));
+    const base = {
+      'X-Instance-ID': runtime.identity.instance_id, 'X-Operator': 'user',
+      Authorization: 'Bearer ' + token,
+    };
+    const scoped = book => ({ ...base, 'X-Account-ID': String(book.id), 'X-Ledger-UID': book.ledger_uid });
+    const api = path => runtime.backend_url + '/api' + path;
+    const create = async name => {
+      const response = await page.request.post(api('/accounts'), { headers: base,
+        data: { name, code: name, type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'county' } });
+      expect(response.status()).toBe(200);
+      return response.json();
+    };
+    const a = await create('假账旧费用表单甲');
+    await page.addInitScript(({ id, ledger_uid }) => {
+      localStorage.setItem('currentAccountId', String(id));
+      localStorage.setItem('currentLedgerUid', ledger_uid);
+    }, a);
+    await page.goto('/expenses');
+    await page.getByRole('button', { name: '新增费用', exact: true }).click();
+    const form = page.getByRole('dialog', { name: '新增费用' });
+    const date = form.locator('.ff:has(> .fl:text-is("日期")) input');
+    await date.fill('2026-08-01');
+    await date.press('Tab');
+    await form.getByPlaceholder('如 办公用品').fill('办公用品');
+    await form.locator('.ff:has(> .fl:text-is("金额")) input').fill('58');
+    await form.locator('textarea').fill('合成旧账草式，不得记入别账');
+
+    expect((await page.request.delete(api('/accounts/' + a.id), { headers: scoped(a) })).status()).toBe(200);
+    const b = await create('假账新费用表单乙');
+    expect(b.id).toBeGreaterThan(a.id);
+    const saving = page.waitForResponse(response =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/expenses');
+    await form.getByRole('button', { name: '保存', exact: true }).click();
+    const response = await saving;
+    expect(response.status()).toBe(409);
+    expect((await response.json()).error.code).toBe('LEDGER_IDENTITY_MISMATCH');
+    expect(response.request().headers()['x-ledger-uid']).toBe(a.ledger_uid);
+    await expect(page.getByText('账本身份缺失或已变更', { exact: false })).toBeVisible();
+
+    for (const path of ['/expenses', '/finance/journal/moves']) {
+      const fresh = await page.request.get(api(path), { headers: scoped(b) });
+      expect(fresh.status()).toBe(200);
+      expect((await fresh.json()).items).toEqual([]);
+    }
   });
 
   test('账本信息缺失：侧栏显示身份待核实，不出现默认身份', async ({ page }) => {

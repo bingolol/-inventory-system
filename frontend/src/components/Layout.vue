@@ -76,7 +76,7 @@
       <el-main class="app-body">
         <TaxGuideReturn />
         <SectionNav />
-        <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="currentAccountId" />
+        <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="accountStore.currentLedgerUid" />
         <el-alert v-else-if="accountStore.connectionError" :title="accountStore.connectionError" type="error" :closable="false" show-icon />
         <el-empty v-else :description="desktopVisuals ? '请明确选择要操作的账本，选择后再开始处理业务。' : '请在左侧明确选择要操作的账本，选择后再开始处理业务。'" />
       </el-main>
@@ -154,10 +154,10 @@
     </template>
   </el-dialog>
 
-  <ConfirmDialog ref="confirmDialogRef" />
+  <ConfirmDialog ref="confirmDialogRef" :key="`confirm-${accountStore.currentLedgerUid}`" />
 
   <!-- 期间资格资料（小型微利）：按所属期维护资格事实行，资格状态调共用取数入口展示 -->
-  <QualificationFacts ref="qualificationFactsRef" />
+  <QualificationFacts ref="qualificationFactsRef" :key="`qualification-${accountStore.currentLedgerUid}`" />
 
   <!-- 修改密码对话框：首次登录/管理员重置后的临时密码必须在这里改掉 -->
   <el-dialog
@@ -347,7 +347,7 @@ const currentAccountId = computed({
   set: (val) => accountStore.setCurrentAccount(val)
 })
 const currentAccount = computed(() => accountStore.currentAccount)
-const selectedAccountExists = computed(() => accountStore.accounts.some(account => String(account.id) === accountStore.currentAccountId))
+const selectedAccountExists = computed(() => Boolean(accountStore.currentAccount.ledger_uid))
 const menuItems = computed(() => {
   // 个人流水账只有收支流水；公司账本与个体工商户共用业务菜单（进销存、报表、税务）
   const base = currentAccount.value?.type === 'personal' ? personalMenu : companyMenu
@@ -360,7 +360,6 @@ const loadAccounts = async () => {
   try {
     accounts.value = await accountsApi.getAccounts()
     accountStore.setAccounts(accounts.value)
-    if (!accounts.value.some(account => String(account.id) === accountStore.currentAccountId)) accountStore.setCurrentAccount('')
   } catch (e) { handleError(e, { defaultMsg: '加载账本列表失败，请刷新页面重试' }) }
 }
 
@@ -386,8 +385,11 @@ watch(() => route.path, (path) => {
 const handleMenuSelect = (index) => { if (index !== route.path) router.push(index) }
 
 const onAccountChange = (id) => {
-  accountStore.setCurrentAccount(id)
   const acc = accounts.value.find(a => a.id === id)
+  if (acc && !acc.ledger_uid) {
+    ElMessage.error('当前服务无法提供账本身份。请更新软件并重新选择账本。')
+    return
+  }
   if (acc?.type === 'personal' && !route.path.startsWith('/personal') && route.path !== '/logs') router.push('/personal')
   else if (acc?.type !== 'personal' && route.path === '/personal') router.push('/')
 }

@@ -30,9 +30,11 @@ def _no_auto_confirm():
 def mcp(client, fresh_tables, db):
     from mcp_server import account_context, tools
 
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                               "instance_id": identity["instance_id"]})
+    context = tools.get_connection_context({})
+    aid = get_account_id()
+    uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == aid)
+    tools.set_current_account({"account_id": aid, "instance_id": context["identity"]["instance_id"],
+                               "ledger_uid": uid})
     try:
         yield tools, db
     finally:
