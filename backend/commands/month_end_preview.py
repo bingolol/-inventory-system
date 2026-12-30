@@ -18,9 +18,10 @@
   展示状态（closed_state / can_close / bank_reconciliation / pending_items）与
   执行权限分开表达：can_close 只由阻断项决定，已月结与资料核清各自独立成字段。
 
-  - 资格待核（small_micro_unconfirmed）时预检仍可读，但 can_close=False，
-    预计计提 delta 明确标注为参考值不可过账（postable=False），缺失字段进
-    阻断原因——绝不伪装"核验通过"。qualification 字段名保持稳定；缺失字段/
+  - 资格待核（small_micro_unconfirmed）时仍明确显示待核。预计计提/冲回是否阻断
+    沿用 IncomeTaxResult.postable：非零 delta 为参考值不可过账，缺失字段进阻断
+    原因；零 delta 不新增计提或冲回，仍须核实资格但不凭空阻断月结。
+    qualification 字段名保持稳定；缺失字段/
     冲突说明由引擎结果结构化携带（IncomeTaxResult.qualification_status /
     qualification_missing_fields / qualification_conflict_notes），预检不再解析
     回显文本，也不在预检里另判优惠口径。
@@ -163,6 +164,8 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
         return qualification, projected, blockers
 
     unconfirmed = bool(result.small_micro_unconfirmed)
+    # 预检与执行共用所得税引擎的实际资格闸判据，不把零差额待核误作硬阻断。
+    postable = result.postable
     # 缺失/冲突字段由引擎结果结构化携带（P0-2 接线），不再解析回显文本；
     # 未接线（None）归一为空清单
     missing_fields = list(result.qualification_missing_fields or [])
@@ -173,8 +176,12 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
     if unconfirmed:
         status = "unconfirmed"
         missing_label = "、".join(missing_fields) if missing_fields else "法定采集字段"
-        note = (f"小微资格待核（{missing_label}待核实）：预计计提 delta 为参考值，"
-                "不可过账；请到账本设置补录后重读预检")
+        if postable:
+            note = (f"小微资格待核（{missing_label}待核实）：本次计提差额为零，无需计提或冲回，"
+                    "该事项不阻断月结；资格仍未确认，请到账本设置补录，实际执行时会重新核对")
+        else:
+            note = (f"小微资格待核（{missing_label}待核实）：预计计提 delta 为参考值，"
+                    "不可过账；请到账本设置补录后重读预检")
     elif income_type == "personal":
         status = "not_applicable"
         note = "个体工商户缴个税，不计提企业所得税；预计计提 delta=0，无需过账"
@@ -197,11 +204,11 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
         "target": _f(result.tax_payable_l2),
         "posted": _f(result.posted_l2),
         "delta": _f(result.delta_l2),
-        "postable": not unconfirmed,
+        "postable": postable,
         "note": note,
     }
     blockers = []
-    if unconfirmed:
+    if not postable:
         blockers.append({
             "code": _BLOCKER_QUALIFICATION_PENDING.value,
             "message": f"所得税小微资格待核（{missing_label}未采集）："
@@ -342,7 +349,7 @@ def preview_month_close(db: Any, account_id: int, period: str,
     qualification / projected_income_tax / projected_pnl_carry /
     unclosed_projects / bank_reconciliation / reconciliation / sources。
     reconciliation 与报表页、助手读同一份核对结果（commands.reconciliation_summary）。
-    can_close 仅在没有任何阻断项时为 True；待核/阻断一律 False，不伪装通过。
+    can_close 仅在没有任何实际执行阻断项时为 True；待核资料独立显示，不伪装已核清。
     cutoff_date 给出且早于属期末日时，放行核对按该截止日取数（日报不借未来更正）。
 
     数据库本身异常（无表/锁定等 OperationalError）也返回阻断包而不是抛异常，

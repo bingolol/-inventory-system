@@ -150,25 +150,24 @@ class TestPreviewHttpContract:
         assert body["projected_income_tax"]["postable"] is True
 
     def test_preview_pending_qualification_not_masked(self, db, client):
-        """②待核资格：200 可读但 can_close=False，资格阻断项 + delta 参考值不可过账。"""
-        # P0-2 接线：资格真相是属期资格事实，清空事实行即待核（预检与执行闸同码）
+        """资格仍待核；本账态零差额不把不存在的计提/冲回变成阻断。"""
         from tests.factories import clear_qualification_facts
         clear_qualification_facts(db, 1)
-
+        before = _snapshot(db)
         response = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
                               headers=HEADERS)
-
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body["can_close"] is False
+        assert body["can_close"] is True
         assert body["qualification"]["status"] == "unconfirmed"
         assert body["qualification"]["small_micro_unconfirmed"] is True
         assert set(body["qualification"]["missing_fields"]) == \
             {"从业人数", "资产总额", "行业限制判定"}
-        assert body["projected_income_tax"]["postable"] is False
-        blocker = next(b for b in body["blockers"]
-                       if b["code"] == "INCOME_TAX_QUALIFICATION_PENDING")
-        assert blocker["message"] and blocker["source"]
+        assert body["projected_income_tax"]["delta"] == 0
+        assert body["projected_income_tax"]["postable"] is True
+        assert not any(b["code"] == "INCOME_TAX_QUALIFICATION_PENDING" for b in body["blockers"])
+        db.expire_all()
+        assert _snapshot(db) == before
 
     def test_preview_bank_unconfirmed_blocker(self, db, client):
         """③银行对账未确认 → 阻断项，can_close=False。"""
@@ -217,6 +216,77 @@ class TestPreviewHttpContract:
         response = client.get('/api/finance/month-close/preview?period=2026-13',
                               headers=HEADERS)
         assert response.status_code == 422, response.text
+
+
+class TestQualificationPreviewExecuteConsistency:
+    """实际执行的写入回归独立建账，不污染共享HTTP读契约夹具。"""
+
+    def test_preview_pending_qualification_zero_delta_matches_execute(self, db, client, fresh_tables):
+        """资格待核且计提差额为零：仍显示待核，但与执行一致不阻断零税结转。"""
+        from tests.factories import clear_qualification_facts
+        clear_qualification_facts(db, 1)
+        before = _snapshot(db)
+        tax_sources = (EntityType.TAX_INCOME.value, EntityType.TAX_INCOME_REVERSAL.value)
+        taxes_before = db.query(AccountMove).filter(AccountMove.source_type.in_(tax_sources)).count()
+
+        response = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
+                              headers=HEADERS)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["can_close"] is True
+        assert body["qualification"]["status"] == "unconfirmed"
+        assert body["qualification"]["small_micro_unconfirmed"] is True
+        assert set(body["qualification"]["missing_fields"]) == \
+            {"从业人数", "资产总额", "行业限制判定"}
+        assert body["projected_income_tax"]["delta"] == 0
+        assert body["projected_income_tax"]["postable"] is True
+        assert "差额为零" in body["qualification"]["note"] and "待核" in body["qualification"]["note"]
+        assert not any(b["code"] == "INCOME_TAX_QUALIFICATION_PENDING" for b in body["blockers"])
+        db.expire_all()
+        assert _snapshot(db) == before
+
+        closed = client.post('/api/finance/month-close', headers=HEADERS,
+                             json={"period": PERIOD, "require_confirm": True})
+        assert closed.status_code == 200, closed.text
+        assert closed.json()["closed_state"]["closed"] is True
+        assert closed.json()["income_tax_unconfirmed"] is True
+        db.expire_all()
+        assert db.query(AccountMove).filter(AccountMove.source_type.in_(tax_sources)).count() == taxes_before
+
+    def test_preview_pending_qualification_nonzero_delta_blocks_both(self, db, client, fresh_tables):
+        """非零计提差额仍为待核参考值：预检阻断且执行409不写凭证。"""
+        from tests.factories import api_create_customer, api_create_product, clear_qualification_facts
+        customer, _ = api_create_customer(client, HEADERS)
+        product, _ = api_create_product(client, HEADERS, track_inventory=False, category="服务",
+                                        name="虚构应税服务", purchase_price=0, sale_price=1000)
+        sale = client.post('/api/sales/no-invoice', headers=HEADERS, json={
+            "customer_id": customer, "business_date": "2026-06-08", "payment_status": "unpaid",
+            "idempotency_key": "qual-preview-nonzero", "evidence": "虚构服务收据",
+            "items": [{"product_id": product, "quantity": 1, "gross_unit_price": "1000.00"}],
+        })
+        assert sale.status_code == 200, sale.text
+        clear_qualification_facts(db, 1)
+        before = _snapshot(db)
+        response = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
+                              headers=HEADERS)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["can_close"] is False
+        assert body["qualification"]["status"] == "unconfirmed"
+        assert body["qualification"]["small_micro_unconfirmed"] is True
+        assert body["projected_income_tax"]["delta"] > 0
+        assert body["projected_income_tax"]["postable"] is False
+        blocker = next(b for b in body["blockers"]
+                       if b["code"] == "INCOME_TAX_QUALIFICATION_PENDING")
+        assert blocker["message"] and blocker["source"]
+        db.expire_all()
+        assert _snapshot(db) == before
+        blocked = client.post('/api/finance/month-close', headers=HEADERS,
+                              json={"period": PERIOD, "require_confirm": True})
+        assert blocked.status_code == 409, blocked.text
+        assert _error(blocked)["code"] == "INCOME_TAX_QUALIFICATION_PENDING"
+        db.expire_all()
+        assert _snapshot(db) == before
 
 
 class TestPreviewReadOnlyRegression:
