@@ -73,12 +73,12 @@ def _archives():
 def _copy_internal_tree(folder, target):
     source = Path(folder)
     if source.is_symlink():
-        raise ValueError("备份资料目录不是实际工作区目录")
+        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, data={"reason_code":"backup_source_unverified","details":"备份资料目录不是实际工作区目录"})
     # 保留符号链接为链接而不读取其目标；完整快照拒绝含未确权链接的来源。
     if source.exists():
         shutil.copytree(source, target, symlinks=True)
         if any(item.is_symlink() for item in target.rglob("*")):
-            raise ValueError("备份资料包含未确认的符号链接")
+            raise BusinessError(code=ErrorCode.INTERNAL_ERROR, data={"reason_code":"backup_source_unverified","details":"备份资料包含未确认的符号链接"})
 
 
 @router.post("/hot")

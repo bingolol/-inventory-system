@@ -505,7 +505,7 @@ class PendingCommandStore:
         with self._engine_connect() as conn:
             inspector = inspect(conn)
             if not inspector.has_table(self.TABLE):
-                raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="待确认存储尚未通过迁移验证")
+                raise BusinessError(code=ErrorCode.INTERNAL_ERROR, data={"reason_code":"confirmation_storage_unverified"})
         self._table_db = self._current_db_key()
 
     @staticmethod

@@ -250,11 +250,12 @@ def asset_purchase_source(cmd, db, asset_id=None):
     data = cmd.data
     try:
         start_day = date.fromisoformat(data.start_date)
-        if start_day.isoformat() != data.start_date:
-            raise ValueError("not a canonical business day")
     except (TypeError, ValueError) as exc:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details":"资产启用/入账日期必须是真实 YYYY-MM-DD 日期"}) from exc
+    if start_day.isoformat() != data.start_date:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details":"资产启用/入账日期必须是真实 YYYY-MM-DD 日期"})
     if data.accumulated_depreciation != 0:
         raise BusinessError(code=ErrorCode.READONLY_DATA, data={"details":
             "新购资产累计折旧必须由实际计提生成；历史累计折旧请使用有原始凭证的期初/历史登记，不得伪造成新购。"})

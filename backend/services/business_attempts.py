@@ -23,7 +23,7 @@ def invalid(message="原次请求或原单指向无法安全核对，请先人�
 
 def _identity_error():
     return BusinessError(code=ErrorCode.INSTANCE_MISMATCH,
-                         message="原次所属账套、恢复代或者成员身份无法核实，请只读核对原单")
+                         data={"reason_code":"attempt_authority_unverified"})
 
 
 def require_entry(entry):

@@ -195,7 +195,12 @@ def test_delete_product(client, db, mode):
         assert set(diffs) <= {"products", "inventory"}
     else:
         assert r.status_code == 409, r.text
-        assert r.json()["error"]["code"] == "PRODUCT_HAS_TRANSACTIONS"
+        error = r.json()["error"]
+        assert error["code"] == "PRODUCT_HAS_TRANSACTIONS"
+        assert error["data"]["reason_code"] == "product_history_references"
+        assert "库存流水、发票、退货、暂估或凭证" in error["message"]
+        assert error["data"]["purchase_count"] == 0
+        assert error["data"]["sale_count"] == 0
         assert product is not None
         assert before_qty == after_qty and before_value == after_value and before_total == after_total
         assert before_stock_moves == after_stock_moves and not diffs

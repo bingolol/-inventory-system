@@ -4,7 +4,7 @@ This adapter deliberately cannot authorize purchase, depreciation, stock, projec
 cost, payment, or ledger writes. Those require their own dated source contracts.
 """
 from commands.impact_contract import (
-    ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, LedgerScope, ObservedWrite,
+    ImpactContractError, ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, LedgerScope, ObservedWrite,
     Operation, ResultProof, RowRef, WritePermit, WriteRole,
 )
 
@@ -16,7 +16,7 @@ def _subject(cmd):
         return models.Project, "project", "project_id"
     if name == "UpdateFixedAsset":
         return models.FixedAsset, "fixed_asset", "asset_id"
-    raise ValueError("unknown project/card master command")
+    raise ImpactContractError("unknown project/card master command", "项目或资产主数据影响声明调用了未识别的命令")
 
 
 def _resolve(cmd, db, scope: LedgerScope):

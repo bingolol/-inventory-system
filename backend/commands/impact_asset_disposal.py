@@ -5,7 +5,7 @@ from decimal import Decimal
 import models
 from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
 from commands.impact_contract import (
-    ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
+    ImpactContractError, ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
 )
 from engine_fixed_asset import FixedAssetEngine
@@ -75,7 +75,7 @@ def _read_result(cmd, db, result, scope):
         proofs.append(ResultProof("bank", RowRef("bank_transactions", result["bank_transaction_id"]), scope,
             exact is not None, exact is not None and exact["bank_transaction_id"] == result["bank_transaction_id"]))
     elif result["bank_transaction_id"] is not None:
-        raise ValueError("zero-disposal cannot report a bank receipt")
+        raise ImpactContractError("zero-disposal cannot report a bank receipt", "无价资产处置不能产生银行到账回执")
     return tuple(proofs)
 
 

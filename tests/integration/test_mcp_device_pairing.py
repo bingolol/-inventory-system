@@ -100,6 +100,8 @@ def test_read_pairing_is_once_scoped_and_refreshes_then_logout_revokes(client, d
     with pytest.raises(BusinessError) as unapproved:
         tools.get_connection_context({})
     assert unapproved.value.code == ErrorCode.AUTH_TOKEN_INVALID
+    assert unapproved.value.data["reason_code"] == "mcp_grant_invalid"
+    assert unapproved.value.message == "外部助手授权未生效或已失效，请在桌面核对。"
 
     assert _approve(client, another, owner, pair).status_code == 422
     different_login = _login(client)
@@ -113,6 +115,8 @@ def test_read_pairing_is_once_scoped_and_refreshes_then_logout_revokes(client, d
     with pytest.raises(BusinessError) as readonly:
         account_context.require_selected_authority(db, read_only=False)
     assert readonly.value.code == ErrorCode.ACCOUNT_ACCESS_DENIED
+    assert readonly.value.data["reason_code"] == "mcp_read_only"
+    assert readonly.value.message == "外部助手仅获准读取此账套。"
     with pytest.raises(BusinessError) as foreign:
         tools.set_current_account({"account_id": another["id"], "ledger_uid": another["ledger_uid"],
                                    "instance_id": instance})

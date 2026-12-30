@@ -246,7 +246,7 @@ def authorize_ledger_on_connection(query_one, *, account_id: int,
                 account_id, authority.ledger_uid, authority.lifecycle_revision):
             raise BusinessError(code=ErrorCode.ACCOUNT_ACCESS_DENIED)
         if user is not None and write and user[5] != "read_write":
-            raise BusinessError(code=ErrorCode.ACCOUNT_ACCESS_DENIED, message="外部助手仅获准读取此账套。")
+            raise BusinessError(code=ErrorCode.ACCOUNT_ACCESS_DENIED, data={"reason_code":"mcp_read_only"})
     elif authority.session_kind == "browser":
         user = query_one(
             "SELECT u.id,u.role,u.must_change_password,t.session_uid," + _membership_generation_sql("?") +
@@ -267,7 +267,7 @@ def authorize_ledger_on_connection(query_one, *, account_id: int,
     if ((authority.membership_generation is not None and authority.membership_generation != user[4])
             or (authority.check_client_grant and header_required and authority.membership_generation is None)):
         raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH,
-                            message="该账套授权已改变，请重新选择并再次核对本次操作。")
+                            data={"reason_code":"membership_changed"})
     if write and user[2]:
         raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
     if write and authority.read_only:

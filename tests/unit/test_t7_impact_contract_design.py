@@ -103,8 +103,13 @@ def _sample():
     {"session_kind": "mcp_device"},
 ])
 def test_scope_rejects_missing_verified_session_authority(identity):
-    with pytest.raises(ValueError, match="missing real session kind or membership generation|device must have its real parent authority"):
+    from errors import BusinessError, ErrorCode
+    with pytest.raises(BusinessError) as caught:
         replace(SCOPE, **identity)
+    assert caught.value.code is ErrorCode.RULE_VIOLATION
+    assert caught.value.data["contract_reason"] in (
+        "missing real session kind or membership generation", "device must have its real parent authority")
+    assert caught.value.data["details"]
 
 
 def test_exact_effect_and_result():

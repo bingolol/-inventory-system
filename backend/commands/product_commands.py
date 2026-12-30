@@ -337,8 +337,7 @@ class DeleteProductHandler(CommandHandler):
                for model in source_models):
             raise BusinessError(
                 code=ErrorCode.PRODUCT_HAS_TRANSACTIONS,
-                message="该商品存在库存流水、发票、退货、暂估或凭证等历史业务引用，无法删除",
-                data={"purchase_count": purchase_count, "sale_count": sale_count,
+                data={"reason_code":"product_history_references", "purchase_count": purchase_count, "sale_count": sale_count,
                       "details": "必须保留原商品和历史业务来源；当前库存为零也不代表从未使用。"},
             )
 
@@ -353,8 +352,7 @@ class DeleteProductHandler(CommandHandler):
                for inv in inventories):
             raise BusinessError(
                 code=ErrorCode.PRODUCT_HAS_TRANSACTIONS,
-                message="该商品仍有库存、库存价值或未核实的库存归属，无法删除",
-                data={"purchase_count": purchase_count, "sale_count": sale_count,
+                data={"reason_code":"product_inventory_unverified", "purchase_count": purchase_count, "sale_count": sale_count,
                       "details": "先核对库存流水及总账，不能通过删除商品消除库存价值。"},
             )
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 from decimal import Decimal
@@ -379,7 +380,23 @@ class ErrorCode(str, Enum):
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
-ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
+@dataclass(frozen=True)
+class ContextMessage:
+    """One error-code default plus fixed, registered reason-specific templates.
+
+    Caller data may identify an existing reason; arbitrary caller-provided
+    prose cannot replace authentication/permission/internal-error messages.
+    """
+    default: str
+    reasons: tuple[tuple[str, str], ...]
+
+    def format(self, **data: Any) -> str:
+        reason = data.get("reason_code")
+        chosen = dict(self.reasons).get(reason, self.default) if isinstance(reason, str) else self.default
+        return chosen.format(**data)
+
+
+ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str | ContextMessage, str]] = {
     ErrorCode.TODO_INPUT_INVALID: (422, ActionType.USER_INPUT, '待办输入或期限依据不完整，请核对事项、税种、属期及历史身份', 'STOP_RETRYING. 补齐明确依据，不猜截止日，不修改账务余额。'),
     ErrorCode.TODO_STALE: (409, ActionType.USER_INPUT, '待办事实或处理决定已变化，请刷新后重新核对', 'STOP_RETRYING. 重新读取事项，不替换指纹自动重试。'),
     ErrorCode.TODO_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此项未完成待办，请刷新业务状态', 'STOP_RETRYING. 不跨账本引用，不人为恢复已完成业务。'),
@@ -399,12 +416,16 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         'STOP_RETRYING. 请读取连接信息，请用户核对实例并选择现有账本，不要创建订单或自动切换账本。'
     ),
     ErrorCode.INSTANCE_MISMATCH: (
-        409, ActionType.USER_SELECT, '实例身份缺失或与目标不一致，请核对连接后重试。',
+        409, ActionType.USER_SELECT, ContextMessage('实例身份缺失或与目标不一致，请核对连接后重试。', (
+            ('attempt_authority_unverified', '原次所属账套、恢复代或者成员身份无法核实，请只读核对原单'),
+        )),
         'STOP_RETRYING. 请重新读取连接信息，核对实例及账本；用户确认前不得继续写入。'
     ),
     ErrorCode.LEDGER_IDENTITY_MISMATCH: (
         409, ActionType.USER_SELECT,
-        '账本身份缺失或已变更，本次没有执行。请刷新或升级客户端，重新选择账本并核对原业务；不要直接重提旧表单。',
+        ContextMessage('账本身份缺失或已变更，本次没有执行。请刷新或升级客户端，重新选择账本并核对原业务；不要直接重提旧表单。', (
+            ('membership_changed', '该账套授权已改变，请重新选择并再次核对本次操作。'),
+        )),
         'STOP_RETRYING. 核对实例和账本身份，保留旧请求供核查；不得自动补代际或改投另一账本。'
     ),
     ErrorCode.ACCOUNT_SELECTION_REQUIRED: (
@@ -847,7 +868,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.PRODUCT_HAS_TRANSACTIONS: (
         409, ActionType.USER_CONFIRM,
-        "该商品存在 {purchase_count} 条采购记录和 {sale_count} 条销售记录，无法删除",
+        ContextMessage("该商品存在 {purchase_count} 条采购记录和 {sale_count} 条销售记录，无法删除", (
+            ('product_history_references', '该商品存在库存流水、发票、退货、暂估或凭证等历史业务引用，无法删除'),
+            ('product_inventory_unverified', '该商品仍有库存、库存价值或未核实的库存归属，无法删除'),
+        )),
         "STOP_RETRYING. 商品有业务记录，无法删除。请向用户说明情况，询问是否停用而非删除。"
     ),
     ErrorCode.PRODUCT_SKU_DUPLICATE: (
@@ -1389,7 +1413,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.INTERNAL_ERROR: (
         500, ActionType.CONTACT_ADMIN,
-        "服务器内部错误",
+        ContextMessage("服务器内部错误", (
+            ('confirmation_storage_unverified', '待确认存储尚未通过迁移验证'),
+            ('backup_source_unverified', '热备份失败'),
+        )),
         "STOP_RETRYING. 系统异常，请向用户说明情况，建议稍后重试或联系管理员。"
     ),
     ErrorCode.ENDPOINT_NOT_ALLOWED_FOR_AI: (
@@ -1428,17 +1455,24 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.AUTH_REQUIRED: (
         401, ActionType.LOGIN,
-        "未登录或登录已过期，请重新登录。",
+        ContextMessage("未登录或登录已过期，请重新登录。", (
+            ('mcp_secure_storage_unavailable', '当前系统没有安全的外部助手凭据存储。'),
+            ('mcp_secure_storage_failed', '本机未能安全保存外部助手凭据。'),
+        )),
         "STOP_RETRYING. 先完成登录获取令牌，再携带 Authorization: Bearer <token> 重试。"
     ),
     ErrorCode.AUTH_TOKEN_INVALID: (
         401, ActionType.LOGIN,
-        "登录令牌无效或已过期，请重新登录。",
+        ContextMessage("登录令牌无效或已过期，请重新登录。", (
+            ('mcp_grant_invalid', '外部助手授权未生效或已失效，请在桌面核对。'),
+        )),
         "STOP_RETRYING. 不重用、不伪造令牌；重新登录获取新令牌后再试。"
     ),
     ErrorCode.ACCOUNT_ACCESS_DENIED: (
         403, ActionType.USER_SELECT,
-        "当前账号无权访问该账本，请选择自己有权限的账本。",
+        ContextMessage("当前账号无权访问该账本，请选择自己有权限的账本。", (
+            ('mcp_read_only', '外部助手仅获准读取此账套。'),
+        )),
         "STOP_RETRYING. 不跨账本读写；请从 GET /api/accounts 返回的账本中选择。"
     ),
     ErrorCode.ADMIN_REQUIRED: (
@@ -1565,7 +1599,7 @@ class BusinessError(Exception):
             try:
                 self.message = template.format(**(data or {}))
             except (KeyError, IndexError):
-                self.message = template
+                self.message = template.default if isinstance(template, ContextMessage) else template
         else:
             self.message = message
         self.action = action or ERROR_ACTION_MAP.get(code, ActionType.NONE)

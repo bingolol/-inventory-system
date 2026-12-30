@@ -1,7 +1,7 @@
 """Bank originals are evidence, never permission to modify a closed ledger."""
 from collections import Counter
 
-from commands.impact_contract import (ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation,
+from commands.impact_contract import (ImpactContractError, ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation,
     ObservedWrite, Operation, ResultProof, RowRef, WritePermit, WriteRole)
 from models_bank import BankStatement, BankStatementLine, BankReconciliation
 from lineage import reads
@@ -188,7 +188,7 @@ def _reconciliation_plan(cmd, db, scope):
         permits.append(WritePermit("confirm","bank_reconciliations",Operation.UPDATE,WriteRole.EVIDENCE,
             row_refs=frozenset({root_ref}),relation_refs=frozenset({stmt_ref}),fields=frozenset({"status","confirmed_at","confirmed_by"}),
             expected_attrs=(("status","confirmed"),),min_count=1,max_count=1))
-    else: raise ValueError("unexpected bank evidence command")
+    else: raise ImpactContractError("unexpected bank evidence command", "银行原件影响声明调用了未识别的命令")
     permits.append(audit())
     return ImpactPlan(name,scope,ImpactKind.EVIDENCE,frozenset(),tuple(permits),slots,no_financial_effect_reason=RECON_REASON)
 

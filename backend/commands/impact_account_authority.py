@@ -3,7 +3,7 @@ import json
 
 import models
 from commands.impact_contract import (
-    ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
+    ImpactContractError, ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
 )
 from errors import BusinessError, ErrorCode
@@ -169,7 +169,7 @@ def _membership_observe(db, records, scope):
             continue
         try:
             row = RowRef(table, identity)
-        except ValueError:
+        except ImpactContractError:
             errors.append(ImpactViolation("UNOBSERVED_WRITE", table or ""))
             continue
         role, valid, target, attrs = WriteRole.MASTER, False, None, ()
@@ -255,7 +255,7 @@ def _retirement_observe(db, records, scope):
         table, operation, identity = rec.get("table"), rec.get("operation"), rec.get("row_id")
         try:
             row = RowRef(table, identity)
-        except ValueError:
+        except ImpactContractError:
             errors.append(ImpactViolation("UNOBSERVED_WRITE", table or ""))
             continue
         role, attrs, valid = WriteRole.MASTER, (), False

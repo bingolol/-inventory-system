@@ -12,6 +12,19 @@ from enum import Enum
 import re
 from typing import Any, Callable
 
+from errors import BusinessError, ErrorCode
+
+
+class ImpactContractError(BusinessError):
+    """Actual-effect contract is inconsistent; never authorize a write on it."""
+
+    def __init__(self, reason: str, details: str):
+        super().__init__(code=ErrorCode.RULE_VIOLATION, data={
+            "details": f"业务实际影响契约未通过：{details}，请核对原次及已授权操作，不会按不明范围入账。",
+            "stage": "impact_contract",
+            "contract_reason": reason,
+        })
+
 
 class ImpactKind(str, Enum):
     POSTING = "posting"
@@ -58,11 +71,13 @@ class RowRef:
         # Only the pre-existing durable operation-attempt table has an opaque
         # UUID primary key. All financial/business row references remain exact
         # positive integers; no caller-provided string can impersonate them.
+        if not isinstance(self.table,str) or not self.table:
+            raise ImpactContractError("invalid row reference", "真实数据行的表名无效")
         if self.table in {"pending_no_invoice_attempts", "mcp_device_grants", "user_view_contexts", "deleted_ledger_identities", "business_pdf_originals"}:
             if not isinstance(self.id, str) or re.fullmatch(r"[0-9a-f]{32}", self.id) is None:
-                raise ValueError("invalid opaque control reference")
+                raise ImpactContractError("invalid opaque control reference", "控制记录的实际标识格式无效")
         elif not self.table or type(self.id) is not int or self.id <= 0:
-            raise ValueError("invalid row reference")
+            raise ImpactContractError("invalid row reference", "真实数据行的表名或正整数标识无效")
 
 
 @dataclass(frozen=True)
@@ -84,15 +99,15 @@ class LedgerScope:
 
     def __post_init__(self):
         if type(self.account_id) is not int or self.account_id <= 0:
-            raise ValueError("invalid account scope")
+            raise ImpactContractError("invalid account scope", "实际账套标识无效")
         if self.session_kind not in ("browser", "mcp_device") or not self.membership_generation:
-            raise ValueError("missing real session kind or membership generation")
+            raise ImpactContractError("missing real session kind or membership generation", "缺少真实会话类型或成员授权代际")
         if self.session_kind == "mcp_device" and not self.parent_session_uid:
-            raise ValueError("device must have its real parent authority")
+            raise ImpactContractError("device must have its real parent authority", "外部助手缺少真实上级授权会话")
         if type(self.lifecycle_revision) is not int or self.lifecycle_revision <= 0:
-            raise ValueError("missing verified ledger lifecycle revision")
+            raise ImpactContractError("missing verified ledger lifecycle revision", "账套实际状态版本未核实")
         if self.gl_ledger_id is not None and (type(self.gl_ledger_id) is not int or self.gl_ledger_id <= 0):
-            raise ValueError("invalid GL owner identity")
+            raise ImpactContractError("invalid GL owner identity", "总账所属标识无效")
         if any(
             not item
             for item in (
@@ -104,7 +119,7 @@ class LedgerScope:
                 self.session_uid,
             )
         ):
-            raise ValueError("missing authenticated scope")
+            raise ImpactContractError("missing authenticated scope", "实际工作区、实例、恢复代、账号或会话身份缺失")
 
 
 @dataclass(frozen=True)
@@ -120,7 +135,7 @@ class WorkspaceScope:
     def __post_init__(self):
         if not all((self.workspace_id, self.instance_id, self.restore_epoch,
                     self.authenticated_user_id, self.session_uid)) or self.role != "admin":
-            raise ValueError("missing authenticated workspace administrator")
+            raise ImpactContractError("missing authenticated workspace administrator", "未核实实际工作区管理员身份")
 
 
 @dataclass(frozen=True)
@@ -130,9 +145,12 @@ class PeriodTransition:
     after_state: str
 
     def __post_init__(self):
-        if len(self.period) != 7 or self.before_state == self.after_state:
-            raise ValueError("invalid period transition")
-        date.fromisoformat(self.period + "-01")
+        if not isinstance(self.period, str) or len(self.period) != 7 or self.before_state == self.after_state:
+            raise ImpactContractError("invalid period transition", "实际会计期间或前后状态无效")
+        try:
+            date.fromisoformat(self.period + "-01")
+        except ValueError as exc:
+            raise ImpactContractError("invalid period transition", "实际会计期间不存在") from exc
 
 
 @dataclass(frozen=True)
@@ -164,19 +182,19 @@ class WritePermit:
 
     def __post_init__(self):
         if not self.name or not self.table or self.min_count < 0:
-            raise ValueError("invalid write permit")
+            raise ImpactContractError("invalid write permit", "写入许可名称、数据表或最小作用数量无效")
         if self.max_count is not None and self.max_count < self.min_count:
-            raise ValueError("contradictory effect cardinality")
+            raise ImpactContractError("contradictory effect cardinality", "实际作用数量的上下限互相矛盾")
         if not (self.row_refs or self.relation_refs or self.result_slot or self.row_slot or self.relation_slots):
-            raise ValueError("write permit needs exact identity or relationship evidence")
+            raise ImpactContractError("write permit needs exact identity or relationship evidence", "写入许可缺明确实际原行或来源关联")
         if self.operation is Operation.UPDATE and not self.fields:
-            raise ValueError("updates must declare the columns they are allowed to change")
+            raise ImpactContractError("updates must declare the columns they are allowed to change", "更新许可未声明可以改变的实际字段")
         if len(dict(self.expected_attrs)) != len(self.expected_attrs):
-            raise ValueError("duplicate expected factual attribute")
+            raise ImpactContractError("duplicate expected factual attribute", "实际字段核对出现重复声明")
         if self.result_slot and self.operation is not Operation.INSERT:
-            raise ValueError("new result slot only applies to inserts")
+            raise ImpactContractError("new result slot only applies to inserts", "新增回执仅可绑定实际插入")
         if self.row_slot and self.operation is Operation.INSERT:
-            raise ValueError("existing row slot only applies to observed mutations")
+            raise ImpactContractError("existing row slot only applies to observed mutations", "既有行引用不能冒充新插入结果")
 
 
 @dataclass(frozen=True)
@@ -201,79 +219,79 @@ class ImpactPlan:
 
     def __post_init__(self):
         if not self.required_children <= self.children:
-            raise ValueError("required child must be declared")
+            raise ImpactContractError("required child must be declared", "必需子操作尚未登记许可")
         required_counts = dict(self.required_child_counts)
         if (len(required_counts) != len(self.required_child_counts)
                 or not set(required_counts) <= self.children
                 or any(type(count) is not int or count <= 0 for count in required_counts.values())):
-            raise ValueError("invalid required actual child cardinality")
+            raise ImpactContractError("invalid required actual child cardinality", "必需子操作的实际数量无效")
         if any(name not in self.children for name, ref in self.required_child_sources):
-            raise ValueError("required child source must belong to a declared child")
+            raise ImpactContractError("required child source must belong to a declared child", "必需来源未绑定已声明子操作")
         if len(set(self.required_child_sources)) != len(self.required_child_sources):
-            raise ValueError("duplicate required child source")
+            raise ImpactContractError("duplicate required child source", "必需子操作的实际来源重复")
         if (len(set(self.required_child_source_slots)) != len(self.required_child_source_slots)
                 or any(name not in self.children or slot not in self.result_slots or slot in self.absent_slots
                        for name, slot in self.required_child_source_slots)):
-            raise ValueError("required actual child source slot must name a real present parent result")
+            raise ImpactContractError("required actual child source slot must name a real present parent result", "子操作来源未绑定本事务真实存在的父回执")
         explicit_sources = frozenset(ref for permit in self.permits for ref in (permit.row_refs | permit.relation_refs))
         explicit_sources |= frozenset(ref for _, ref in self.proven_replay_refs)
         explicit_sources |= frozenset(ref for _, ref in self.required_child_sources)
         if self.source_refs and not self.source_refs <= explicit_sources:
-            raise ValueError("declared child source lacks actual plan relation or proven replay")
+            raise ImpactContractError("declared child source lacks actual plan relation or proven replay", "子操作缺实际来源关系或已核实原次回执")
         if isinstance(self.scope, WorkspaceScope) and self.kind not in (ImpactKind.MASTER_DATA, ImpactKind.EVIDENCE, ImpactKind.READ_ONLY):
-            raise ValueError("workspace authorization is not an authority for financial posting")
+            raise ImpactContractError("workspace authorization is not an authority for financial posting", "工作区管理权限不能替代账套财务写入授权")
         if not self.command_name:
-            raise ValueError("impact command name required")
+            raise ImpactContractError("impact command name required", "缺少实际影响命令名称")
         if self.kind in (ImpactKind.POSTING, ImpactKind.REVERSAL):
             if not self.fact_dates:
-                raise ValueError("financial posting requires actual fact dates")
+                raise ImpactContractError("financial posting requires actual fact dates", "财务写入缺少实际业务日期")
             if self.no_financial_effect_reason or self.period_transition:
-                raise ValueError("posting cannot waive financial scope")
+                raise ImpactContractError("posting cannot waive financial scope", "财务写入不能以非财务理由或期间状态免查")
         elif self.kind is ImpactKind.AUXILIARY:
             if not self.fact_dates or not self.no_financial_effect_reason.strip() or self.period_transition or self.children:
-                raise ValueError("auxiliary action requires its actual dates, explicit isolated non-company reason, and no child posting")
+                raise ImpactContractError("auxiliary action requires its actual dates, explicit isolated non-company reason, and no child posting", "独立辅助业务缺实际日期、隔离原因，或错误包含子过账")
             if any(p.role not in (WriteRole.AUXILIARY, WriteRole.AUDIT, WriteRole.RECEIPT) for p in self.permits):
-                raise ValueError("auxiliary action cannot permit company ledger effects")
+                raise ImpactContractError("auxiliary action cannot permit company ledger effects", "独立辅助业务不能产生企业账务影响")
             if any(p.role is WriteRole.AUXILIARY and p.table != "personal_transactions" for p in self.permits):
-                raise ValueError("auxiliary role is only permitted on the explicitly isolated personal fact table")
+                raise ImpactContractError("auxiliary role is only permitted on the explicitly isolated personal fact table", "个人辅助作用仅允许已声明的独立个人事实表")
         elif self.kind is ImpactKind.SOURCE_RECONSTRUCTION:
             if (self.command_name != "CreatePersonalAdvance" or not self.fact_dates or not self.source_refs
                     or not self.no_financial_effect_reason.strip() or self.period_transition or self.children):
-                raise ValueError("only verified personal advance original reconstruction may use this scope")
+                raise ImpactContractError("only verified personal advance original reconstruction may use this scope", "仅已核实原始个人垫付资料可采用原次补建范围")
             for p in self.permits:
                 if p.role is WriteRole.AUDIT and p.table in {"audit_logs", "operation_logs"} and p.operation is Operation.INSERT:
                     continue
                 if p.role is not WriteRole.RECONSTRUCTED:
-                    raise ValueError("source reconstruction cannot post financial effects")
+                    raise ImpactContractError("source reconstruction cannot post financial effects", "补建原次不能产生新的财务影响")
                 if ((p.table == "personal_advances" and p.operation is Operation.INSERT)
                         or (p.table == "document_sequences" and p.operation in (Operation.INSERT, Operation.UPDATE))):
                     continue
                 caches = {"purchase_orders": {"payment_status", "updated_at"}, "expenses": {"payment_status", "payment_id", "updated_at"}}
                 if p.operation is Operation.UPDATE and p.table in caches and p.fields and p.fields <= caches[p.table] and p.row_refs:
                     continue
-                raise ValueError("source reconstruction cannot change original vouchers, bank or source facts")
+                raise ImpactContractError("source reconstruction cannot change original vouchers, bank or source facts", "补建原次不能修改原凭证、银行或业务事实")
         elif self.kind is ImpactKind.PERIOD_CONTROL:
             if self.period_transition is None or self.fact_dates:
-                raise ValueError("period control declares exactly one actual transition")
+                raise ImpactContractError("period control declares exactly one actual transition", "期间控制必须声明唯一实际状态转移")
         else:
             if not self.no_financial_effect_reason.strip() or self.fact_dates or self.period_transition:
-                raise ValueError("non-financial action needs an explicit reason, not posting dates")
+                raise ImpactContractError("non-financial action needs an explicit reason, not posting dates", "非财务命令缺明确原因或包含过账日期")
             if any(p.role in (WriteRole.FACT, WriteRole.DERIVED, WriteRole.CONTROL, WriteRole.SETTLEMENT) for p in self.permits):
-                raise ValueError("non-financial action cannot permit financial writes")
+                raise ImpactContractError("non-financial action cannot permit financial writes", "非财务命令不能授权账务写入")
             if self.kind is not ImpactKind.MASTER_DATA and any(p.role is WriteRole.MASTER for p in self.permits):
-                raise ValueError("master data effects require explicit master-data classification")
+                raise ImpactContractError("master data effects require explicit master-data classification", "主数据影响必须有明确主数据类别")
         if self.kind is not ImpactKind.AUXILIARY and any(p.role is WriteRole.AUXILIARY for p in self.permits):
-            raise ValueError("auxiliary facts need their own isolated scope")
+            raise ImpactContractError("auxiliary facts need their own isolated scope", "个人辅助事实必须有独立隔离范围")
         if self.kind is not ImpactKind.SOURCE_RECONSTRUCTION and any(p.role is WriteRole.RECONSTRUCTED for p in self.permits):
-            raise ValueError("reconstruction role requires explicit source reconstruction scope")
+            raise ImpactContractError("reconstruction role requires explicit source reconstruction scope", "原次补建作用必须有已声明的补建范围")
         if len({p.name for p in self.permits}) != len(self.permits):
-            raise ValueError("duplicate write permit name")
+            raise ImpactContractError("duplicate write permit name", "写入许可名称重复")
         if self.kind is ImpactKind.READ_ONLY and self.permits:
-            raise ValueError("read-only plans cannot permit writes")
+            raise ImpactContractError("read-only plans cannot permit writes", "只读计划不能授权任何写入")
         if not self.absent_slots <= self.result_slots:
-            raise ValueError("unplanned absent result proof")
+            raise ImpactContractError("unplanned absent result proof", "不存在的回执未纳入明确计划")
         if len(dict(self.proven_replay_refs)) != len(self.proven_replay_refs) or not set(dict(self.proven_replay_refs)) <= self.result_slots:
-            raise ValueError("invalid prior result references")
+            raise ImpactContractError("invalid prior result references", "历史原次回执关联无效")
         for permit in self.permits:
             slots = set(permit.relation_slots)
             if permit.result_slot:
@@ -281,7 +299,7 @@ class ImpactPlan:
             if permit.row_slot:
                 slots.add(permit.row_slot)
             if not slots <= self.result_slots:
-                raise ValueError("unknown result slot")
+                raise ImpactContractError("unknown result slot", "实际结果引用未在契约声明")
 
 
 @dataclass(frozen=True)
@@ -340,7 +358,7 @@ class ImpactDecl:
 
     def __post_init__(self):
         if not callable(self.resolve) or not callable(self.read_result) or not callable(self.observe):
-            raise ValueError("impact declaration requires callable plan, receipt, and observation resolvers")
+            raise ImpactContractError("impact declaration requires callable plan, receipt, and observation resolvers", "实际影响声明缺可执行的计划、回执或观察解析器")
 
 
 def check_actual_impact(

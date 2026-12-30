@@ -612,7 +612,7 @@ def require_bank_source_status(db, tx, allowed_statuses):
     if status == "unknown":
         raise BusinessError(
             code=ErrorCode.DATA_INTEGRITY_ERROR,
-            message="银行流水来源待核，不能证明其未被业务单据认领；请先核对原始单据及凭证。",
-            data={"bank_transaction_id": tx.id, "source_status": status, "details": "银行流水来源待核"},
+            data={"bank_transaction_id": tx.id, "source_status": status,
+                  "details": "银行流水来源待核，不能证明其未被业务单据认领；请先核对原始单据及凭证。"},
         )
     reject_linked(tx)

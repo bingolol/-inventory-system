@@ -28,7 +28,7 @@ def _code_hash(pairing_id, code):
 
 
 def _denied():
-    return BusinessError(code=ErrorCode.AUTH_TOKEN_INVALID, message="外部助手授权未生效或已失效，请在桌面核对。")
+    return BusinessError(code=ErrorCode.AUTH_TOKEN_INVALID, data={"reason_code":"mcp_grant_invalid"})
 
 
 def _public(row):
@@ -44,7 +44,7 @@ def _vault():
         from mcp_credential_store import (McpCredentialStoreError, delete_device_secret,
                                           load_device_secret, save_device_secret)
     except ImportError:
-        raise BusinessError(code=ErrorCode.AUTH_REQUIRED, message="当前系统没有安全的外部助手凭据存储。") from None
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED, data={"reason_code":"mcp_secure_storage_unavailable"}) from None
     return McpCredentialStoreError, save_device_secret, load_device_secret, delete_device_secret
 
 
@@ -62,7 +62,7 @@ def begin_pairing(db, scope, *, client_name, mode):
     try:
         save(scope.workspace_id, pairing_id, device_secret)
     except error:
-        raise BusinessError(code=ErrorCode.AUTH_REQUIRED, message="本机未能安全保存外部助手凭据。") from None
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED, data={"reason_code":"mcp_secure_storage_failed"}) from None
     row = McpDeviceGrant(id=pairing_id, user_id=scope.authenticated_user_id, parent_session_uid=scope.session_uid,
         workspace_id=scope.workspace_id, restore_epoch=scope.restore_epoch, scoped_account_id=scope.account_id,
         ledger_uid=scope.ledger_uid, lifecycle_revision=scope.lifecycle_revision, client_name=client_name,
