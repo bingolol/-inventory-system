@@ -222,7 +222,7 @@ def test_report_06_revise_concurrent_requests():
             with closing(sqlite3.connect(uri,uri=True)) as db:
                 versions=db.execute("SELECT id,supersedes_id,superseded_by_id,statement_id "
                     "FROM bank_reconciliations WHERE account_id=? AND bank_account_id=? AND period=? ORDER BY id",
-                    (int(scope["X-Account-ID"]),b,"2026-08")).fetchall()
+                    (int(c.headers["X-Account-ID"]),b,"2026-08")).fetchall()
             assert versions==[(rid,None,successor,sid),(successor,rid,None,sid)],versions
             # A completed original must be read back rather than create another version.
             winner=next(r for r in responses if r.status_code==200)
