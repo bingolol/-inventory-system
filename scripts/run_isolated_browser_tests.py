@@ -103,12 +103,22 @@ def start_child(arguments, cwd, environment, log):
 
 
 def stop_child(process):
-    if process.poll() is None:
-        if os.name == 'nt':
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], capture_output=True)
-        else:
-            process.terminate()
+    if process.poll() is not None:
+        return
+    if os.name == 'nt':
+        try:
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)],
+                           capture_output=True, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            # Only this runner's child handle may be terminated below.
+            pass
+    else:
+        process.terminate()
+    try:
         process.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
 
 
 def main():
@@ -216,14 +226,26 @@ def main():
         agent = subprocess.run([sys.executable, '-c', '''
 import json, os
 from mcp_server import tools
+from mcp_server.server import _init_database
+from database import SessionLocal
+from models import AuditLog
 manifest = json.load(open(os.environ['INVENTORY_E2E_MANIFEST'], encoding='utf-8'))
+# Match the real stdio entry point: audit listeners are process-local, even
+# if the HTTP service has already initialized this same isolated database.
+_init_database()
 assert tools.get_connection_context({})['identity'] == manifest['identity']
 tools.set_current_account({'account_id': manifest['account_id'], 'instance_id': manifest['identity']['instance_id'],
                            'ledger_uid': manifest['ledger_uid']})
 tools.setup_basic_data({'products': [
     {'name': '助手隔离样例', 'sku': 'ISOLATION-AGENT', 'category': '商品', 'unit': '个',
      'track_inventory': True}]})
-assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_products({})['products'])
+products = [p for p in tools.list_products({})['products'] if p['sku'] == 'ISOLATION-AGENT']
+assert len(products) == 1, '独立助手样品必须恰好一件'
+with SessionLocal() as db:
+    snapshots = db.query(AuditLog).filter_by(account_id=manifest['account_id'], entity_type='products',
+        entity_id=products[0]['id'], action='create').all()
+    assert len(snapshots) == 1 and snapshots[0].operator == 'ai', '独立助手必须留下同账唯一真实创建快照'
+
 '''], cwd=ROOT, env={**environment, 'PYTHONPATH': str(ROOT / 'backend'),
             # Only this assistant subprocess receives the real isolated administrator access token.
             # Never persist it in the shared manifest or inheritable environment.
@@ -285,12 +307,18 @@ assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_product
         success = True
         return 0
     finally:
+        stop_errors = []
         for process in reversed(processes):
-            stop_child(process)
-        if success and not options.keep:
+            try:
+                stop_child(process)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                stop_errors.append(f'{process.pid}: {error}')
+        if success and not options.keep and not stop_errors:
             runtime.close()
         else:
             print('临时测试资料保留于：' + str(runtime.root), flush=True)
+        if stop_errors:
+            raise RuntimeError('独立测试子进程未能确认退出：' + '；'.join(stop_errors))
 
 
 if __name__ == '__main__':

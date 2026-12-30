@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
+import { ElMessageBox } from 'element-plus'
 
 const fetchNoInvoiceAttempt = vi.fn()
 const reserveNoInvoiceAttempt = vi.fn()
@@ -34,6 +35,12 @@ beforeEach(() => {
   useEnumsStore().enums = { values: {
     payment_status: ['unpaid', 'pending', 'partial', 'paid'],
     no_invoice_sale_initial_payment_statuses: ['unpaid', 'pending'],
+    payment_method: ['company', 'private_advance'],
+    purchase_purpose: ['resale'],
+  }, labels: {
+    payment_status: {unpaid: '未支付', paid: '已支付'},
+    payment_method: {company: '公司', private_advance: '个人垫付'},
+    purchase_purpose: {resale: '购入转售'},
   } }
   sessionStorage.clear()
   const accounts = useAccountStore()
@@ -163,13 +170,17 @@ describe('列表来源形态文案', () => {
 })
 
 describe('无票单据初始收款状态', () => {
-  it('销售选项只取专用后端枚举，采购仍展示完整付款状态', async () => {
+  it('销售只用专用枚举；公司采购仅未付款，个人垫付采购仅实际全额付清', async () => {
     const sale = mountDialog()
     const purchase = mountDialog({ orderType: 'purchase' })
     await flushPromises()
     const options = wrapper => wrapper.findAll('[data-option]').map(node => node.attributes('data-option'))
     expect(options(sale).filter(value => ['unpaid', 'pending', 'partial', 'paid'].includes(value))).toEqual(['unpaid', 'pending'])
-    expect(options(purchase)).toEqual(['unpaid', 'pending', 'partial', 'paid'])
+    const paymentValues=wrapper=>options(wrapper).filter(value=>['unpaid','pending','partial','paid'].includes(value))
+    expect(paymentValues(purchase)).toEqual(['unpaid'])
+    purchase.vm.form.payment_method='private_advance'
+    await flushPromises()
+    expect(paymentValues(purchase)).toEqual(['paid'])
     expect(sale.text()).toContain('明确选择收款账户')
   })
 
@@ -206,9 +217,67 @@ describe('服务端控制的无票原次', () => {
     expect(executeNoInvoiceAttempt).toHaveBeenCalledTimes(1)
     executeNoInvoiceAttempt.mockResolvedValueOnce({ replay: true, attempt: receipt() })
     await b.vm.retryOriginal()
-    expect(executeNoInvoiceAttempt.mock.calls[1]).toEqual(executeNoInvoiceAttempt.mock.calls[0])
+    expect(executeNoInvoiceAttempt.mock.calls[1].slice(0,3)).toEqual(executeNoInvoiceAttempt.mock.calls[0].slice(0,3))
+    expect(executeNoInvoiceAttempt.mock.calls[0][3]).toBeUndefined()
+    expect(executeNoInvoiceAttempt.mock.calls[1][3]).toEqual({})
     expect(b.text()).toContain('沿用原单')
     expect(b.text()).toContain('4.48')
+  })
+
+  const privateAdvanceAttempt = (fields = {}) => ({
+    ...reserve('private-advance-original'),
+    scope_state:'session_changed', requires_reauthorization:true, review_fingerprint:'verified-original',
+    review:{ business_date:'2026-08-01', partner_id:9, payment_method:'private_advance',
+      purpose:'resale', payment_status:'paid', advancer_name:'测试甲', advance_date:'2026-08-06',
+      items:[{product_id:7,quantity:2,unit_price:'66.00'}], ...fields },
+  })
+
+  it('恢复垫付采购时先逐条核对原实际垫付人、实际日期与供应商已全额收款；旧批准不可继承', async () => {
+    fetchNoInvoiceAttempt.mockResolvedValueOnce({attempt:privateAdvanceAttempt()})
+    const wrapper=mountDialog({orderType:'purchase',partners:[{id:9,name:'独立供应商'}],products:[{id:7,name:'合成墨盒'}]})
+    const confirm=vi.spyOn(ElMessageBox,'confirm').mockRejectedValueOnce('cancel')
+    try {
+      await flushPromises()
+      const recovery=wrapper.get('[data-testid="no-invoice-recovery"]')
+      for(const detail of ['原业务日期：2026-08-01','实际垫付人：测试甲','实际垫付日期：2026-08-06','供应商实际收款状态：已全额付清供应商']){
+        expect(recovery.text()).toContain(detail)
+      }
+      expect(wrapper.find('form').exists()).toBe(false)
+      expect(executeNoInvoiceAttempt).not.toHaveBeenCalled()
+      await wrapper.vm.retryOriginal()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      const message=confirm.mock.calls[0][0]
+      for(const detail of ['原业务日期：2026-08-01','实际垫付人：测试甲','实际垫付日期：2026-08-06','供应商实际收款状态：已全额付清供应商']){
+        expect(message).toContain(detail)
+      }
+      expect(executeNoInvoiceAttempt).not.toHaveBeenCalled()
+
+      confirm.mockResolvedValueOnce('confirm')
+      executeNoInvoiceAttempt.mockResolvedValueOnce({replay:true,attempt:receipt('private-advance-original')})
+      await wrapper.vm.retryOriginal()
+      expect(executeNoInvoiceAttempt).toHaveBeenCalledWith('purchase','private-advance-original',
+        expect.objectContaining({_boundLedgerUid:'a'.repeat(32)}),
+        {reconfirm_original:true,review_fingerprint:'verified-original'})
+      expect(reserveNoInvoiceAttempt).not.toHaveBeenCalled()
+    }finally{confirm.mockRestore();wrapper.unmount()}
+  })
+
+  it.each([{advancer_name:null},{advance_date:null},{payment_status:'unpaid'}])('缺真实垫付事实时不凭空填写，不弹确认，不执行 %j',async(fields)=>{
+    fetchNoInvoiceAttempt.mockResolvedValueOnce({attempt:privateAdvanceAttempt(fields)})
+    const wrapper=mountDialog({orderType:'purchase'})
+    const confirm=vi.spyOn(ElMessageBox,'confirm')
+    try{
+      await flushPromises()
+      const summary=wrapper.get('[data-testid="no-invoice-recovery"]').text()
+      if(fields.advancer_name===null)expect(summary).toContain('实际垫付人：未核实')
+      if(fields.advance_date===null)expect(summary).toContain('实际垫付日期：未核实')
+      if(fields.payment_status==='unpaid')expect(summary).not.toContain('供应商实际收款状态：已全额付清供应商')
+      await wrapper.vm.retryOriginal()
+      expect(wrapper.text()).toContain('旧原次实际垫付事实未核实')
+      expect(confirm).not.toHaveBeenCalled()
+      expect(executeNoInvoiceAttempt).not.toHaveBeenCalled()
+      expect(reserveNoInvoiceAttempt).not.toHaveBeenCalled()
+    }finally{confirm.mockRestore();wrapper.unmount()}
   })
 
   it('另一标签已经保留的表单不自动执行', async () => {

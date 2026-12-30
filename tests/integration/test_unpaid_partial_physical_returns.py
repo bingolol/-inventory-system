@@ -50,8 +50,10 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
 
     async def task():
         async with fresh(db, tmp_path) as call:
-            instance = (await call("get_connection_context"))["identity"]["instance_id"]
-            assert (await call("set_current_account", dict(account_id=aid, instance_id=instance)))["current_account_id"] == aid
+            context = await call("get_connection_context")
+            instance = context["identity"]["instance_id"]
+            uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == aid)
+            assert (await call("set_current_account", dict(account_id=aid, instance_id=instance, ledger_uid=uid)))["current_account_id"] == aid
 
             async def good(tool, **args):
                 res = await call(tool, args)

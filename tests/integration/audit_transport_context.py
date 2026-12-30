@@ -5,11 +5,12 @@ import asyncio
 from contextlib import asynccontextmanager
 from decimal import Decimal
 import json
-from pathlib import Path
-import sys
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
+from instance_identity import get_runtime_identity
+from test_support.auth import test_auth_headers as authenticated_test_headers
+from test_support.mcp_stdio import isolated_mcp_parameters
 from tests.integration.test_atomic_no_invoice_receipt import (
     _approve, _sizes, _TOOL, api_create_product, get_account_id, models, setup,
 )
@@ -17,17 +18,9 @@ from tests.integration.test_atomic_no_invoice_receipt import (
 
 @asynccontextmanager
 async def fresh(db, tmp_path):
-    boot = (
-        "import asyncio, sys; sys.path.insert(0, 'backend'); import workspace; "
-        "workspace.get_db_path = lambda: sys.argv[1]; "
-        "from mcp_server import server; asyncio.run(server.main())"
-    )
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-B", "-c", boot, db.get_bind().url.database],
-        cwd=str(Path(__file__).resolve().parents[2]),
-        env={"INVENTORY_WORKSPACE": str(tmp_path), "PYTHONUTF8": "1"},
-    )
+    assert not (db.new or db.dirty or db.deleted), "助手连接前合成样本必须已明确提交"
+    auth = authenticated_test_headers(account_id=get_account_id(), db=db)
+    params = isolated_mcp_parameters(db, auth, tmp_path)
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
@@ -39,9 +32,13 @@ async def fresh(db, tmp_path):
             assert "receipt_summary" in catalog["get_sale_order"].description
             assert "不另问口头确认" in catalog[_TOOL].description
             context = await call("get_connection_context")
-            identity = context["identity"]["instance_id"]
-            bound = await call("set_current_account", {"account_id":get_account_id(), "instance_id":identity})
-            assert "error" not in bound, bound
+            assert context["identity"] == get_runtime_identity()
+            assert context["current_account"] is None
+            aid = get_account_id()
+            book = next(item for item in context["accounts"] if item["id"] == aid)
+            bound = await call("set_current_account", {"account_id": aid,
+                "instance_id": context["identity"]["instance_id"], "ledger_uid": book["ledger_uid"]})
+            assert bound["current_account"]["ledger_uid"] == book["ledger_uid"], bound
             yield call
 
 

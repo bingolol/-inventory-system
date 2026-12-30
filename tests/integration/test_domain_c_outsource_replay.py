@@ -42,8 +42,10 @@ def test_unpaid_outsource_replay(client, db, fresh_tables, tmp_path):
         return move.id
 
     async def bind(c):
-        idn = (await c("get_connection_context"))["identity"]["instance_id"]
-        assert (await c("set_current_account", dict(instance_id=idn, account_id=aid)))["current_account_id"] == aid
+        context = await c("get_connection_context")
+        idn = context["identity"]["instance_id"]
+        uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == aid)
+        assert (await c("set_current_account", dict(instance_id=idn, account_id=aid, ledger_uid=uid)))["current_account_id"] == aid
 
     async def exercise():
         async with fresh(db, tmp_path) as c:

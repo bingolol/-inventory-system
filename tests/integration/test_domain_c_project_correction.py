@@ -32,7 +32,8 @@ def test_project_issue_correction(client, db, fresh_tables, tmp_path):
         return result
     async def bind(c):
         ctx = await c("get_connection_context")
-        choice = await c("set_current_account",dict(account_id=aid,instance_id=ctx["identity"]["instance_id"]))
+        uid = next(book["ledger_uid"] for book in ctx["accounts"] if book["id"] == aid)
+        choice = await c("set_current_account",dict(account_id=aid,instance_id=ctx["identity"]["instance_id"],ledger_uid=uid))
         assert choice["current_account"]["id"]==aid
     async def task():
         async with fresh(db,tmp_path) as c:

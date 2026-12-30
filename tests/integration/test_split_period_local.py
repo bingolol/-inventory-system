@@ -32,8 +32,10 @@ def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,tmp_p
                 x=await stdio_call(name,kw)
                 assert x.get('ok') or (name=='get_connection_context' and x.get('identity')),x
                 return x
-            identity=(await call('get_connection_context'))['identity']['instance_id']
-            await call('set_current_account',account_id=aid,instance_id=identity)
+            context=await call('get_connection_context')
+            identity=context['identity']['instance_id']
+            uid=next(book['ledger_uid'] for book in context['accounts'] if book['id']==aid)
+            await call('set_current_account',account_id=aid,instance_id=identity,ledger_uid=uid)
             ids=[]
             for n in (1,2):
                 details={**base['sale'],'idempotency_key':f'fixture-split-old-sale-{n}',

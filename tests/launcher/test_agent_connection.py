@@ -21,8 +21,8 @@ from main import app
 import database
 from tests.factories import ensure_default_account
 from test_support.auth import ensure_test_admin, login_test_mcp_host
+database.init_db()
 database.set_maintenance_mode(True)
-database.Base.metadata.create_all(database.get_engine())
 try:
     db = database.SessionLocal()
     ensure_default_account(db, account_id=1, name='sample-a', code='sample-a')
@@ -126,6 +126,56 @@ sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
         self.assertNotEqual(result["first_id"], result["second_id"])
         self.assertEqual(result["selected_count"], 1)
         self.assertEqual(result["first_count"], 0)
+
+    def test_mcp_process_requires_initialization_for_master_audit_snapshot(self):
+        """共享的磁盘库并不代替每个助手进程安装自己的审计监听。"""
+        with OwnedTestWorkspace() as runtime:
+            root = Path(__file__).resolve().parents[2]
+            environment = {**runtime.environment(), "PYTHONPATH": str(root / "backend")}
+            first = subprocess.run([sys.executable, "-c", SETUP], cwd=root, env=environment,
+                                   capture_output=True, text=True, encoding="utf-8", timeout=120)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            probe = """
+from fastapi.testclient import TestClient
+from main import app
+from mcp_server import tools
+from mcp_server.server import _init_database
+from test_support.auth import login_test_mcp_host
+from errors import BusinessError
+from models import AuditLog
+from database import SessionLocal
+client = TestClient(app)
+identity = client.get('/api/health').json()['identity']
+login_test_mcp_host(client, identity['instance_id'])
+book = tools.get_connection_context({})['accounts'][0]
+tools.set_current_account({'account_id': book['id'], 'instance_id': identity['instance_id'],
+                           'ledger_uid': book['ledger_uid']})
+args = {'products': [{'name': '独立初始化对照', 'sku': 'INIT-TEST',
+                      'category': '商品', 'unit': '个', 'track_inventory': True}]}
+try:
+    tools.setup_basic_data(args)
+except BusinessError as error:
+    assert error.code.value == 'RULE_VIOLATION', error
+    assert any(item['rule_id'] == 'EFFECT_CARDINALITY' and
+               item['field'] == 'audit_logs' and item['detail'] == 'automatic_snapshot'
+               for item in error.data['violations']), error.data
+else:
+    raise AssertionError('未初始化进程缺审计快照仍提交了商品')
+assert not tools.list_products({})['products']
+# Calling the real initializer, even twice, must install exactly one listener.
+_init_database()
+_init_database()
+tools.setup_basic_data(args)
+products = tools.list_products({})['products']
+assert len(products) == 1 and products[0]['sku'] == 'INIT-TEST', products
+with SessionLocal() as db:
+    snapshots = db.query(AuditLog).filter_by(account_id=book['id'],
+        entity_type='products', entity_id=products[0]['id'], action='create').all()
+    assert len(snapshots) == 1 and snapshots[0].operator == 'ai'
+"""
+            second = subprocess.run([sys.executable, "-c", probe], cwd=root, env=environment,
+                                    capture_output=True, text=True, encoding="utf-8", timeout=120)
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
 
     def test_missing_account_returns_structured_business_error(self):
         result = self.run_scenario("""

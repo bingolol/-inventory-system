@@ -100,12 +100,13 @@ def test_web_replays_and_mcp_readback_is_scoped_to_selected_ledger(client, db, f
         async with fresh(db, tmp_path) as call:
             exact = await call("create_expense", dict(facts, dry_run=True))
             assert exact["status"] == "already_recorded" and exact["expense_id"] == eid
-            context = (await call("get_connection_context"))["identity"]
+            context = await call("get_connection_context")
+            other_uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == other)
             for dry in (True, False):
                 mismatch = await call("create_expense", dict(facts, amount="251.24", dry_run=dry))
                 assert mismatch["error"]["code"] == "DUPLICATE_ENTRY"
                 assert mismatch["error"]["data"]["expense_id"] == eid
-            switched = await call("set_current_account", {"account_id":other, "instance_id":context["instance_id"]})
+            switched = await call("set_current_account", {"account_id":other, "instance_id":context["identity"]["instance_id"], "ledger_uid":other_uid})
             assert switched["ok"] and switched["current_account_id"] == other
             assert (await call("list_expenses"))["expenses"] == []
             other_preview = await call("create_expense", dict(facts, dry_run=True))

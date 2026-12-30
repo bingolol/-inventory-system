@@ -14,7 +14,8 @@
       <details>
         <summary>查看原次单据</summary>
         <p>{{ partnerLabel }}：{{ pendingPartnerName }}</p>
-        <p>{{ paymentStatusLabel }}：{{ optionLabel(paymentStatusOptions, pendingAttempt.review.payment_status) }}</p>
+        <p>{{ pendingPaymentLine }}</p>
+        <p v-for="line in pendingAdvanceLines" :key="line">{{ line }}</p>
         <p v-if="orderType === 'purchase'">采购用途：{{ optionLabel(enumsStore.purchasePurposeOptions, pendingAttempt.review.purpose) }}；支付方式：{{ optionLabel(enumsStore.paymentMethodOptions, pendingAttempt.review.payment_method) }}</p>
         <p v-if="orderType === 'sale'">税率：{{ pendingAttempt.review.tax_rate == null ? '由系统按账套身份确定' : optionLabel(TAX_RATE_OPTIONS, Number(pendingAttempt.review.tax_rate)) }}</p>
         <p v-if="pendingAttempt.review.has_notes || pendingAttempt.review.has_evidence">原次还包含{{ pendingAttempt.review.has_notes ? '备注' : '' }}{{ pendingAttempt.review.has_evidence && pendingAttempt.review.has_notes ? '、' : '' }}{{ pendingAttempt.review.has_evidence ? '凭据说明' : '' }}<span v-if="pendingAttempt.scope_state!=='lifecycle_changed'">，将按原内容登记</span>。</p>
@@ -270,6 +271,25 @@ const pendingPartnerName = computed(() => {
 })
 const pendingProductName = id => props.products.find(product => product.id === id)?.name ?? `商品编号 ${id}`
 const optionLabel = (options, value) => options.find(option => String(option.value) === String(value))?.label ?? '待核对'
+// The review reflects the server-held original, not the reset input form.
+const pendingPrivateAdvance = computed(() => props.orderType === 'purchase' &&
+  pendingAttempt.value?.review?.payment_method === 'private_advance')
+const pendingPaymentLine = computed(() => {
+  const status = pendingAttempt.value?.review?.payment_status
+  const label = isSale.value ? '收款状态' : pendingPrivateAdvance.value ? '供应商实际收款状态' : '付款状态'
+  const value = pendingPrivateAdvance.value && status === 'paid'
+    ? '已全额付清供应商'
+    : optionLabel(enumsStore.paymentStatusOptions, status)
+  return label + '：' + value
+})
+const pendingAdvanceLines = computed(() => {
+  if (!pendingPrivateAdvance.value) return []
+  const review = pendingAttempt.value.review
+  return [
+    '实际垫付人：' + (review.advancer_name || '未核实'),
+    '实际垫付日期：' + (review.advance_date || '未核实'),
+  ]
+})
 const retryLookupText = '无法查询原次登记；在确认前不要重新录入同一笔。'
 
 function resetForm() {
@@ -420,7 +440,8 @@ async function retryOriginal() {
   if(!review||attempt.scope_state==='lifecycle_changed')return
   if(binding.orderType==='purchase'&&review.payment_method==='private_advance'&&(!review.advancer_name||!review.advance_date||review.payment_status!=='paid')){lookupError.value='旧原次实际垫付事实未核实，只能查原单，不能另记或替补人/日期。';return}
   const params=await attemptReviewParameters(attempt,()=>request===viewRequest&&sameScope(binding)&&pendingAttempt.value===attempt,
-    ['原日期 '+review.business_date,partnerLabel.value+' '+pendingPartnerName.value,
+    ['原业务日期：'+review.business_date,partnerLabel.value+'：'+pendingPartnerName.value,
+      pendingPaymentLine.value,...pendingAdvanceLines.value,
       ...review.items.map(row=>pendingProductName(row.product_id)+' × '+row.quantity+'，原单价 '+(row.gross_unit_price??row.unit_price))])
   if(params===null||!sameScope(binding)||pendingAttempt.value!==attempt||submitting.value)return
   submitting.value = true

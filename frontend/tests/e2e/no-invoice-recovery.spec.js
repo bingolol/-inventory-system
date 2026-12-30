@@ -263,3 +263,116 @@ for (const sale of [true, false]) {
     }
   })
 }
+
+test('重新登录恢复个人垫付采购，核对原业务日期与实际垫付日后只执行原次一次', async ({ page }) => {
+  test.setTimeout(60_000)
+  const api = await createIsolatedApi(runtime, '垫付恢复独立合成账')
+  const tag = randomUUID().slice(0,8)
+  const purchasePath = '/api/purchases/no-invoice/attempt'
+  const businessDate = '2026-08-01', advanceDate = '2026-08-06'
+  const advancerName = '测试实际垫付人-' + tag
+  try {
+    const book = await payload(await api.post('/api/accounts',{data:{
+      name:'垫付恢复测试账 '+tag, code:'QA-ADV-RECOVERY-'+tag, type:'company',
+      taxpayer_type:'small_scale',urban_tax_rate_tier:'city',initial_effective_date:'2026-01-01',
+    }}))
+    const ledgerHeaders={'X-Account-ID':String(book.id),'X-Ledger-UID':book.ledger_uid}
+    const supplier=await payload(await api.post('/api/suppliers',{headers:ledgerHeaders,data:{
+      name:'合成采购供应商 '+tag,confirm_duplicate_name:false,
+    }}))
+    const product=await payload(await api.post('/api/products',{headers:ledgerHeaders,data:{
+      sku:'QA-ADV-RECOVERY-'+tag,name:'合成墨盒 '+tag,category:'商品',unit:'件',
+      track_inventory:true,purchase_price:66,sale_price:90,initial_stock:0,min_stock:0,
+    }}))
+    const selectBook = async () => {
+      await page.locator('.side-acct .el-select').click()
+      await page.getByRole('option',{name:book.name,exact:true}).click()
+      await expect(page.locator('.side-acct')).toContainText(book.name)
+    }
+    const headersForPage=async()=>{
+      const access=await page.evaluate(()=>localStorage.getItem('auth_access_token'))
+      expect(access).toBeTruthy()
+      return {...ledgerHeaders,Authorization:'Bearer '+access,'X-Operator':'user',
+        'X-Instance-ID':runtime.identity.instance_id}
+    }
+    await page.goto('/supply-chain')
+    await selectBook()
+    const originalHeaders=await headersForPage()
+    const staged=await payload(await page.request.post(runtime.backend_url+purchasePath,{
+      headers:originalHeaders,data:{
+        supplier_id:id(supplier),business_date:businessDate,advance_date:advanceDate,
+        advancer_name:advancerName,purpose:'resale',payment_method:'private_advance',payment_status:'paid',
+        items:[{product_id:id(product),quantity:2,unit_price:'66.00'}],idempotency_key:'original-'+tag,
+      },
+    }))
+    expect(staged.attempt.state).toBe('reserved')
+    expect(staged.attempt.review).toMatchObject({business_date:businessDate,advancer_name:advancerName,
+      advance_date:advanceDate,payment_status:'paid'})
+    const executePath=purchasePath+'/'+staged.attempt.attempt_id+'/execute'
+
+    await page.locator('.user-dropdown-trigger').click()
+    const loggedOut=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/logout'&&r.request().method()==='POST')
+    await page.getByText('🚪 退出登录',{exact:true}).click()
+    expect((await loggedOut).ok()).toBe(true)
+    await page.getByPlaceholder('用户名',{exact:true}).fill(runtime.username)
+    await page.getByPlaceholder('密码',{exact:true}).fill(runtime.password)
+    const login=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST')
+    await page.getByRole('button',{name:'登 录',exact:true}).click()
+    expect((await login).ok()).toBe(true)
+    await expect(page.locator('.user-dropdown-trigger')).toContainText(runtime.username)
+    await page.goto('/supply-chain')
+    await selectBook()
+    const currentHeaders=await headersForPage()
+    expect(currentHeaders.Authorization).not.toBe(originalHeaders.Authorization)
+    const recovered=await payload(await page.request.get(runtime.backend_url+purchasePath,{headers:currentHeaders}))
+    expect(recovered.attempt.scope_state).toBe('session_changed')
+    expect(recovered.attempt.attempt_id).toBe(staged.attempt.attempt_id)
+    expect(recovered.attempt.review_fingerprint).toBe(staged.attempt.review_fingerprint)
+
+    const requests=[]
+    page.on('request',request=>{
+      if(new URL(request.url()).pathname===executePath&&request.method()==='POST')requests.push(request.url())
+    })
+    const reads=async path=>payload(await page.request.get(runtime.backend_url+path,{headers:currentHeaders}))
+    const purchases=()=>reads('/api/purchases')
+    const advances=()=>reads('/api/personal-advances')
+    expect((await purchases()).items).toEqual([])
+    expect((await advances()).items).toEqual([])
+    await page.getByRole('tabpanel',{name:'采购',exact:true})
+      .getByRole('button',{name:'新建无票采购',exact:true}).click()
+    const dialog=page.getByRole('dialog',{name:'新建无票采购',exact:true})
+    const recovery=dialog.getByTestId('no-invoice-recovery')
+    await recovery.getByText('查看原次单据',{exact:true}).click()
+    const lines=['原业务日期：'+businessDate,'实际垫付人：'+advancerName,
+      '实际垫付日期：'+advanceDate,'供应商实际收款状态：已全额付清供应商']
+    for(const line of lines)await expect(recovery).toContainText(line)
+    const retry=dialog.getByRole('button',{name:'核对原次或重试原单',exact:true})
+    const box=page.locator('.el-message-box')
+    await retry.click()
+    await expect(box).toBeVisible()
+    for(const line of lines)await expect(box).toContainText(line)
+    await box.getByRole('button',{name:'取消',exact:true}).click()
+    expect(requests).toHaveLength(0)
+    expect((await purchases()).items).toEqual([])
+    expect((await advances()).items).toEqual([])
+
+    await retry.click()
+    await expect(box).toBeVisible()
+    const confirmed=page.waitForResponse(r=>new URL(r.url()).pathname===executePath&&r.request().method()==='POST')
+    await box.getByRole('button',{name:'重新确认原次',exact:true}).click()
+    const result=await payload(await confirmed)
+    expect(result.attempt.state).toBe('committed')
+    expect(requests).toHaveLength(1)
+    const params=new URL(requests[0]).searchParams
+    expect(params.get('reconfirm_original')).toBe('true')
+    expect(params.get('review_fingerprint')).toBe(staged.attempt.review_fingerprint)
+    const order=result.attempt.receipt
+    expect(order.personal_advance).toMatchObject({advancer_name:advancerName,advance_date:advanceDate,amount:'132.00'})
+    expect((await purchases()).items.map(item=>item.id)).toEqual([order.order_id])
+    const actualAdvance=(await advances()).items
+    expect(actualAdvance.map(item=>item.id)).toEqual([order.personal_advance.advance_id])
+    expect(actualAdvance[0].advancer_name).toBe(advancerName)
+    expect(actualAdvance[0].advance_date.slice(0,10)).toBe(advanceDate)
+    await expect(dialog.getByTestId('no-invoice-result-status')).toContainText(order.order_no)
+  }finally{await api.dispose()}
+})

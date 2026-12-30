@@ -17,8 +17,8 @@ from main import app
 import database
 from tests.factories import ensure_default_account
 from test_support.auth import ensure_test_admin, login_test_mcp_host
+database.init_db()
 database.set_maintenance_mode(True)
-database.Base.metadata.create_all(database.get_engine())
 try:
     db = database.SessionLocal()
     ensure_default_account(db, account_id=1, name='虚构重启测试', code='restart')
@@ -42,8 +42,10 @@ assert response.status_code == 200, response.text
             second = '''
 from fastapi.testclient import TestClient
 from main import app
+from mcp_server.server import _init_database
 from mcp_server import tools
 from test_support.auth import login_test_mcp_host
+_init_database()
 client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
 authorization = login_test_mcp_host(client, identity['instance_id'])

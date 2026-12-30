@@ -16,8 +16,8 @@ from main import app
 import database
 from tests.factories import ensure_default_account
 from test_support.auth import ensure_test_admin, login_test_mcp_host
+database.init_db()
 database.set_maintenance_mode(True)
-database.Base.metadata.create_all(database.get_engine())
 try:
     db = database.SessionLocal()
     ensure_default_account(db, account_id=1, name='tool-contract', code='tool-contract')

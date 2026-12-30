@@ -40,6 +40,19 @@ class TestIsolationTests(unittest.TestCase):
             created = re.search(r'独立测试工作区：([^\r\n]+)', result.stdout).group(1)
             self.assertFalse(Path(created).exists(), '成功测试的自有工作区未清理')
 
+    def test_owned_child_cleanup_escalates_after_exit_timeout(self):
+        from unittest.mock import Mock, patch, call
+        from scripts.run_isolated_browser_tests import stop_child
+
+        process = Mock(pid=12345)
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("owned-child", 15), 0]
+        with patch("scripts.run_isolated_browser_tests.os.name", "posix"):
+            stop_child(process)
+        process.terminate.assert_called_once_with()
+        process.kill.assert_called_once_with()
+        self.assertEqual(process.wait.call_args_list, [call(timeout=15), call(timeout=5)])
+
     def test_unidentified_service_receives_no_browser_login(self):
         with OwnedTestWorkspace() as runtime:
             writes = []

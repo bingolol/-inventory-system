@@ -3,6 +3,8 @@
 from dataclasses import replace
 from datetime import date
 
+import pytest
+
 from commands.impact_contract import (
     RowRef,
     ImpactKind,
@@ -16,7 +18,10 @@ from commands.impact_contract import (
     check_actual_impact,
 )
 
-SCOPE = LedgerScope(11, "ledger-A", "work-A", "instance-A", "restore-1", "user-A", "session-A", lifecycle_revision=1)
+SCOPE = LedgerScope(
+    11, "ledger-A", "work-A", "instance-A", "restore-1", "user-A", "session-A",
+    lifecycle_revision=1, session_kind="browser", membership_generation="workspace_admin",
+)
 DAY = date(2026, 8, 4)
 BANK = RowRef("bank_accounts", 9)
 FLOW = RowRef("bank_transactions", 31)
@@ -90,6 +95,16 @@ def _sample():
     )
     results = (ResultProof("flow", FLOW, SCOPE, True), ResultProof("voucher", MOVE, SCOPE, True))
     return plan, writes, results
+
+
+@pytest.mark.parametrize("identity", [
+    {"session_kind": None},
+    {"membership_generation": None},
+    {"session_kind": "mcp_device"},
+])
+def test_scope_rejects_missing_verified_session_authority(identity):
+    with pytest.raises(ValueError, match="missing real session kind or membership generation|device must have its real parent authority"):
+        replace(SCOPE, **identity)
 
 
 def test_exact_effect_and_result():

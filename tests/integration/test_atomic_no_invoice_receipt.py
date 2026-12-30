@@ -12,6 +12,7 @@ from factories import api_create_customer, api_create_product
 from helpers import get_account_id, make_headers, uniq
 from mcp_server import account_context, server, tools
 from models_finance import AccountMove
+from test_support.auth import test_auth_headers as authenticated_test_headers
 
 
 _ROUTE = "/api/sales/no-invoice/with-company-receipt"
@@ -20,11 +21,16 @@ _LEDGER_MODELS = (models.SaleOrder, models.Receipt, models.BankTransaction, Acco
 
 
 @pytest.fixture
-def setup(client, monkeypatch):
-    headers = make_headers(account_id=get_account_id())
-    monkeypatch.setattr(account_context, "_current_account_id", 0)
-    ctx = tools.get_connection_context({})
+def setup(client, db, monkeypatch):
     aid = get_account_id()
+    # Both entry points use the same real, isolated browser session. The MCP
+    # test host still verifies its token and account generation on every call.
+    headers = {**make_headers(account_id=aid), **authenticated_test_headers(account_id=aid, db=db)}
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", headers["Authorization"].removeprefix("Bearer "))
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    ctx = tools.get_connection_context({})
     uid = next(book["ledger_uid"] for book in ctx["accounts"] if book["id"] == aid)
     tools.set_current_account({"account_id": aid, "instance_id": ctx["identity"]["instance_id"], "ledger_uid": uid})
     product_id, _ = api_create_product(client, headers, track_inventory=False, category="服务")
@@ -372,24 +378,14 @@ def test_early_receipt_rejected_before_approval_or_posting(client, db, setup, va
 
 def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client, db, setup, tmp_path):
     """真正子进程 JSON-RPC；模拟业务已提交但主调方丢弃正式回执。"""
-    import sys
-    from pathlib import Path
-    from mcp import ClientSession, StdioServerParameters
+    from mcp import ClientSession
     from mcp.client.stdio import stdio_client
+    from instance_identity import get_runtime_identity
+    from test_support.mcp_stdio import isolated_mcp_parameters
 
     payload, headers, _ = setup
     before = _sizes(db)
-    boot = (
-        "import asyncio, sys; sys.path.insert(0, 'backend'); import workspace; "
-        "workspace.get_db_path = lambda: sys.argv[1]; "
-        "from mcp_server import server; asyncio.run(server.main())"
-    )
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-c", boot, db.get_bind().url.database],
-        cwd=str(Path(__file__).resolve().parents[2]),
-        env={"INVENTORY_WORKSPACE": str(tmp_path), "PYTHONUTF8": "1"},
-    )
+    params = isolated_mcp_parameters(db, headers, tmp_path)
 
     async def bind_and_call(call):
         async with stdio_client(params) as (reader, writer):
@@ -404,6 +400,8 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
                 assert "公司到账必须带本账本的 bank_account_id" in contracts["create_receipt"].description
                 context = await session.call_tool("get_connection_context", {})
                 context = json.loads(context.content[0].text)
+                assert context["identity"] == get_runtime_identity()
+                assert context["current_account"] is None
                 aid = get_account_id()
                 ledger_uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == aid)
                 bound = await session.call_tool("set_current_account", {
@@ -420,8 +418,9 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
         assert _sizes(db) == before
         _approve(client, headers, pending["confirm_token"])
         assert _sizes(db) == before
-        await session.call_tool(_TOOL, {**payload, "confirm_token": pending["confirm_token"]})
-        # 不读取响应主体；下一会话仅拥有业务原始事实。
+        envelope = await session.call_tool(_TOOL, {**payload, "confirm_token": pending["confirm_token"]})
+        assert not envelope.isError, json.loads(envelope.content[0].text)
+        # 不向后续会话保留响应主体；下一会话仅拥有业务原始事实。
 
     asyncio.run(bind_and_call(post_and_discard))
     after = _sizes(db)

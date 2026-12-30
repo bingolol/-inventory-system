@@ -12,7 +12,9 @@ class TodoRestartTests(unittest.TestCase):
         common = '''
 from fastapi.testclient import TestClient
 from main import app
+from mcp_server.server import _init_database
 from mcp_server import tools
+_init_database()
 client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
 headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user'}
@@ -22,7 +24,6 @@ import database
 from tests.factories import ensure_default_account
 from test_support.auth import ensure_test_admin, login_test_mcp_host
 database.set_maintenance_mode(True)
-database.Base.metadata.create_all(database.get_engine())
 try:
     db = database.SessionLocal()
     ensure_default_account(db, account_id=1, name='虚构暂缓重启', code='todo-restart')
