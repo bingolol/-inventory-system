@@ -395,13 +395,19 @@ class InventoryEngine:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"商品 {product.name} 无库存记录"})
         current_qty, book_value, unit_cost = self.current_cost_basis(account_id, product_id)
-        if current_qty < quantity:
+        requested = Decimal(str(quantity))
+        if (not requested.is_finite() or requested<=0 or requested!=requested.to_integral_value()
+                or not current_qty.is_finite() or current_qty!=current_qty.to_integral_value()):
+            raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                data={"details": f"商品 {product.name} 实际库存和出库数量必须为可核实整数，不截断数量"})
+        if current_qty < requested:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"库存不足: {product.name} 当前库存{current_qty}, 需要出库{quantity}"})
-        out_qty = Decimal(str(quantity))
+        out_qty = requested
         computed_cost = line_amount_from(out_qty, unit_cost)
         book_value = book_value.quantize(Q2, rounding=ROUND_HALF_UP)
-        remaining_qty = current_qty - quantity
+        # The inventory cache's real model column is SQLite INTEGER.
+        remaining_qty = int(current_qty - out_qty)
         # 清空库存时按剩余可结转成本结转，消除分批出库累计的舍入尾差；
         # 未清空但按均价计算的金额已超过账面余值时，以账面余值为上限，库存余值不为负。
         if remaining_qty == 0:
