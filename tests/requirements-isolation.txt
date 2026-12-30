@@ -1,5 +1,7 @@
 -r ../backend/requirements.txt
 pytest
+# 性质测试（金额与摊销不变量）使用 Hypothesis；由 pip 按解释器选择兼容 6.x。
+hypothesis>=6,<7
 # 历史操作模板的 HTTP 测试会导入其 requests 客户端；只为测试补依赖。
 requests
 # 分层脚本靠 xdist 并行（quick 默认 load、full 用 loadscope 按类分组）。
