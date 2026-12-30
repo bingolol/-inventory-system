@@ -6,14 +6,31 @@
     destroy-on-close
     @update:model-value="$emit('update:visible', $event)"
   >
-    <el-alert v-if="!resultSummary" type="info" :closable="false" show-icon style="margin-bottom:12px">
+    <el-alert v-if="storageError" :title="storageError" type="error" :closable="false" show-icon />
+    <el-alert v-else-if="pendingAttempt" type="warning" :closable="false" show-icon data-testid="no-invoice-recovery">
+      <template #title>这笔无票单还没有明确结果，请先核对原次</template>
+      <p>原业务日期：{{ pendingAttempt.business_date }}。账本可能已经生成原单及凭证；不要另录同一笔。</p>
+      <details>
+        <summary>查看原次单据</summary>
+        <p>{{ partnerLabel }}：{{ pendingPartnerName }}</p>
+        <ul>
+          <li v-for="(row, index) in pendingAttempt.items" :key="index">
+            {{ pendingProductName(row.product_id) }}，数量 {{ row.quantity }}，原单价 {{ row.gross_unit_price ?? row.unit_price }}
+          </li>
+        </ul>
+      </details>
+      <p>核对沿用原来填写的单据与凭据。若已登记，返回原单；若没有成功提交，会按原内容登记一次。</p>
+      <p>仅在当前标签页内保留；关页或换设备后，请先查原单再重录。</p>
+    </el-alert>
+
+    <el-alert v-if="!resultSummary && !pendingAttempt && !storageError" type="info" :closable="false" show-icon style="margin-bottom:12px">
       <template #title>
         <span v-if="orderType === 'sale'">无票销售不开发票：单价填<b>含税成交单价</b>（顾客实付），不含税收入与销项税由系统按身份征收率分离。先保存销售单；已实际收款的，请关联该销售单另行登记收款，并明确选择收款账户。</span>
         <span v-else>无票采购不取得发票：单价填<b>实际成交单价</b>（直接进存货成本），不产生进项税。</span>
       </template>
     </el-alert>
 
-    <el-form v-if="!resultSummary" label-width="100px">
+    <el-form v-if="!resultSummary && !pendingAttempt && !storageError" label-width="100px">
       <el-form-item :label="partnerLabel" :required="orderType === 'purchase'">
         <el-select v-model="form.partner_id" filterable clearable style="width:100%" :placeholder="partnerPlaceholder">
           <el-option v-for="p in partners" :key="p.id" :label="p.name" :value="p.id" />
@@ -67,7 +84,7 @@
       </el-form-item>
     </el-form>
 
-    <div v-if="!resultSummary" class="items-block">
+    <div v-if="!resultSummary && !pendingAttempt && !storageError" class="items-block">
       <div class="items-title">明细（{{ priceColumnLabel }}）</div>
       <el-table :data="form.items" size="small" border style="width:100%">
         <el-table-column label="商品" min-width="180">
@@ -121,12 +138,13 @@
     </el-alert>
 
     <template #footer>
-      <div v-if="desktopVisuals && !resultSummary" class="order-review" data-testid="no-invoice-review">
+      <div v-if="desktopVisuals && !resultSummary && !pendingAttempt && !storageError" class="order-review" data-testid="no-invoice-review">
         <span><strong>提交前核对</strong> · {{ subtotalLabel }} <strong>¥{{ formatMoney(itemsTotal) }}</strong></span>
         <span class="page-action-hint">核对业务日期、单据金额和{{ paymentStatusLabel }}；提交成功即入账，不是草稿。</span>
       </div>
       <el-button @click="$emit('update:visible', false)">关闭</el-button>
-      <el-button v-if="!resultSummary" type="primary" :loading="submitting" @click="submit">提交</el-button>
+      <el-button v-if="pendingAttempt && !storageError" type="primary" :loading="submitting" @click="retryOriginal">核对原次或重试原单</el-button>
+      <el-button v-else-if="!resultSummary && !storageError" type="primary" :loading="submitting" @click="submit">提交</el-button>
     </template>
   </el-dialog>
 </template>
@@ -136,6 +154,14 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountStore } from '../stores/account'
+import { useAuthStore } from '../stores/auth'
+import {
+  noInvoiceAttemptScope,
+  readNoInvoiceAttempt,
+  saveNoInvoiceAttempt,
+  clearNoInvoiceAttempt,
+  isRejectedNoInvoiceAttempt,
+} from '../utils/noInvoiceAttempt'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 import { formatMoney } from '../utils/format'
 import NumberInput from './NumberInput.vue'
@@ -163,6 +189,10 @@ const emit = defineEmits(['update:visible', 'saved'])
 
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
+const authStore = useAuthStore()
+const scope = computed(() => noInvoiceAttemptScope(
+  accountStore.instanceId, accountStore.currentAccountId, props.orderType, authStore.username,
+))
 
 const isSale = computed(() => props.orderType === 'sale')
 const dialogTitle = computed(() => (isSale.value ? '新建无票销售' : '新建无票采购'))
@@ -199,6 +229,15 @@ const form = reactive({
 const idempotencyKey = ref(createIdempotencyKey())
 const submitting = ref(false)
 const resultSummary = ref(null)
+const pendingAttempt = ref(null)
+const storageError = ref('')
+const pendingPartnerName = computed(() => {
+  const id = pendingAttempt.value?.customer_id ?? pendingAttempt.value?.supplier_id
+  if (id == null) return '散客'
+  return props.partners.find(partner => partner.id === id)?.name ?? `编号 ${id}`
+})
+const pendingProductName = id => props.products.find(product => product.id === id)?.name ?? `商品编号 ${id}`
+const recoveryStorageError = '无法安全保存或恢复原次登记，本次未发送新请求。请先在本账本核对原单。'
 
 function resetForm() {
   form.partner_id = null
@@ -213,12 +252,40 @@ function resetForm() {
   resultSummary.value = null
 }
 
-watch(() => props.visible, (open) => {
-  if (open) {
-    resetForm()
-    idempotencyKey.value = createIdempotencyKey()
+watch([() => props.visible, () => scope.value?.key], ([open]) => {
+  pendingAttempt.value = null
+  storageError.value = ''
+  if (!open) return
+  resetForm()
+  idempotencyKey.value = createIdempotencyKey()
+  if (scope.value) loadPending(scope.value)
+}, { immediate: true, flush: 'sync' })
+
+function loadPending(binding) {
+  try {
+    pendingAttempt.value = readNoInvoiceAttempt(binding)
+    if (pendingAttempt.value) idempotencyKey.value = pendingAttempt.value.idempotency_key
+    return true
+  } catch {
+    storageError.value = recoveryStorageError
+    return false
   }
-})
+}
+
+function sameScope(binding) {
+  return props.visible && scope.value?.key === binding.key
+}
+
+function clearPending(binding, payload) {
+  try {
+    clearNoInvoiceAttempt(binding, payload.idempotency_key)
+    if (sameScope(binding)) pendingAttempt.value = null
+    return true
+  } catch {
+    if (sameScope(binding)) storageError.value = '原单已经收到明确结果，但原次记录未能清除；请勿重新登记。'
+    return false
+  }
+}
 
 const productLabel = (p) => (p.sku ? `${p.name} (${p.sku})` : p.name)
 const lineSubtotal = (row) => Number(row.quantity || 0) * Number(row.price || 0)
@@ -244,7 +311,13 @@ function validItems() {
 }
 
 async function submit() {
-  if (submitting.value || resultSummary.value) return
+  if (submitting.value || pendingAttempt.value || resultSummary.value || storageError.value) return
+  const binding = scope.value
+  if (!binding) {
+    ElMessage.warning('账本或服务身份还没有核对，暂不能登记无票单')
+    return
+  }
+  if (!loadPending(binding) || pendingAttempt.value) return
   if (isSale.value) {
     if (!paymentStatusOptions.value.length) {
       ElMessage.warning('无票销售收款状态暂不可用，请刷新后重试')
@@ -272,38 +345,70 @@ async function submit() {
     return
   }
 
-  submitting.value = true
+  const items = rows.map(row => ({
+    product_id: row.product_id,
+    quantity: Number(row.quantity),
+    ...(isSale.value ? { gross_unit_price: Number(row.price) } : { unit_price: Number(row.price) }),
+  }))
+  const payload = isSale.value
+    ? buildNoInvoiceSalePayload({ form, items, idempotencyKey: idempotencyKey.value })
+    : buildNoInvoicePurchasePayload({ form, items, idempotencyKey: idempotencyKey.value })
   try {
-    const items = rows.map(row => ({
-      product_id: row.product_id,
-      quantity: Number(row.quantity),
-      ...(isSale.value ? { gross_unit_price: Number(row.price) } : { unit_price: Number(row.price) }),
-    }))
-    const payload = isSale.value
-      ? buildNoInvoiceSalePayload({ form, items, idempotencyKey: idempotencyKey.value })
-      : buildNoInvoicePurchasePayload({ form, items, idempotencyKey: idempotencyKey.value })
-    const response = isSale.value
-      ? await ordersApi.createNoInvoiceSale(payload)
-      : await ordersApi.createNoInvoicePurchase(payload)
-    const summary = summarizeNoInvoiceResult({ orderType: props.orderType, response })
+    saveNoInvoiceAttempt(binding, payload)
+  } catch {
+    storageError.value = recoveryStorageError
+    return
+  }
+  await sendOriginal(binding, payload)
+}
+
+async function retryOriginal() {
+  const binding = scope.value
+  if (!binding || submitting.value || storageError.value || !loadPending(binding) || !pendingAttempt.value) return
+  await sendOriginal(binding, pendingAttempt.value, true)
+}
+
+async function sendOriginal(binding, payload, wasUncertain = false) {
+  submitting.value = true
+  const sale = binding.orderType === 'sale'
+  try {
+    const requestBinding = {
+      _boundInstanceId: binding.instanceId,
+      _boundAccountId: binding.accountId,
+      _boundNoInvoiceUsername: binding.username,
+    }
+    const response = sale
+      ? await ordersApi.createNoInvoiceSale(payload, requestBinding)
+      : await ordersApi.createNoInvoicePurchase(payload, requestBinding)
+    if (response?.success !== true || !response.data?.order_no) {
+      if (sameScope(binding)) loadPending(binding)
+      return
+    }
+    clearPending(binding, payload)
+    if (!sameScope(binding)) return
+    const summary = summarizeNoInvoiceResult({ orderType: binding.orderType, response })
     resultSummary.value = summary
     if (summary.idempotentReplay) {
-      // 幂等命中只显示原单回执，重开表单后才能录入下一笔。
       ElMessage.warning('该单已存在，沿用原单')
     } else {
-      ElMessage.success(isSale.value ? '无票销售已入账' : '无票采购已入账')
-      // 真入账后才换新键：这张单已经落账，重开表单再提交不该沿用旧键。
+      ElMessage.success(sale ? '无票销售已入账' : '无票采购已入账')
       idempotencyKey.value = createIdempotencyKey()
     }
     emit('saved', summary)
-  } catch (e) {
-    handleError(e, { defaultMsg: isSale.value ? '无票销售提交失败，请检查输入数据' : '无票采购提交失败，请检查输入数据' })
+  } catch (error) {
+    // 曾经丢过回执时，新的拒绝只说明本次请求失败，不证明原请求未登记。
+    if (!wasUncertain && isRejectedNoInvoiceAttempt(error)) clearPending(binding, payload)
+    else if (sameScope(binding)) loadPending(binding)
+    if (sameScope(binding)) {
+      if (pendingAttempt.value) ElMessage.warning('没有收到明确的登记回执，请核对原次，不要重新录入。')
+      else handleError(error, { defaultMsg: sale ? '无票销售提交失败，请检查输入数据' : '无票采购提交失败，请检查输入数据' })
+    }
   } finally {
     submitting.value = false
   }
 }
 
-defineExpose({ form, idempotencyKey, submit, addItem, removeItem, showTaxRate, taxRateRequired })
+defineExpose({ form, idempotencyKey, submit, addItem, removeItem, showTaxRate, taxRateRequired, retryOriginal })
 </script>
 
 <style scoped>
