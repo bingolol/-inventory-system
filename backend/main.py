@@ -20,7 +20,6 @@ from instance_identity import get_runtime_identity
 from database import get_db, init_db, SchemaMismatchError
 from account_dep import get_operator
 from dependencies import get_user_from_token
-from uow import unit_of_work
 import models, schemas, crud
 from enums import ALL_ENUMS, ENUM_LABELS, FIELD_ENUM_ALIASES, UNIT_PRICE_VALID_VALUES_TEXT
 from errors import (

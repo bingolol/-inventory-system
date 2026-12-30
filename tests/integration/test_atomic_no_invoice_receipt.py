@@ -383,11 +383,11 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
     from instance_identity import get_runtime_identity
     from test_support.mcp_stdio import isolated_mcp_parameters
 
-    payload, headers, _ = setup
+    payload, headers, other_bank = setup
     before = _sizes(db)
     params = isolated_mcp_parameters(db, headers, tmp_path)
 
-    async def bind_and_call(call):
+    async def bind_and_call(call, *, verify_unbound=False):
         async with stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
@@ -402,6 +402,11 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
                 context = json.loads(context.content[0].text)
                 assert context["identity"] == get_runtime_identity()
                 assert context["current_account"] is None
+                if verify_unbound:
+                    denied = await session.call_tool(_TOOL, payload)
+                    assert denied.isError
+                    assert json.loads(denied.content[0].text)["error"]["code"] == "ACCOUNT_SELECTION_REQUIRED"
+                    assert _sizes(db) == before
                 aid = get_account_id()
                 ledger_uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == aid)
                 bound = await session.call_tool("set_current_account", {
@@ -418,13 +423,36 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
         assert _sizes(db) == before
         _approve(client, headers, pending["confirm_token"])
         assert _sizes(db) == before
+        wrong = await session.call_tool(_TOOL, {**payload, "bank_account_id": other_bank,
+                                              "confirm_token": pending["confirm_token"]})
+        assert wrong.isError
+        assert json.loads(wrong.content[0].text)["error"]["code"] == "CONFIRMATION_CARD_MISMATCH"
+        assert _sizes(db) == before
         envelope = await session.call_tool(_TOOL, {**payload, "confirm_token": pending["confirm_token"]})
-        assert not envelope.isError, json.loads(envelope.content[0].text)
+        if envelope.isError:
+            assert _sizes(db) == before, "failed formal submission must not leave a partial business"
+        assert not envelope.isError, envelope.content[0].text
         # 不向后续会话保留响应主体；下一会话仅拥有业务原始事实。
 
-    asyncio.run(bind_and_call(post_and_discard))
+    asyncio.run(bind_and_call(post_and_discard, verify_unbound=True))
     after = _sizes(db)
     assert after[:3] == tuple(n + 1 for n in before[:3])
+    aid = get_account_id()
+    order = db.query(models.SaleOrder).one()
+    receipt = db.query(models.Receipt).one()
+    bank = db.query(models.BankTransaction).one()
+    assert order.total_price_l1 == receipt.amount_l1 == bank.amount_l1 == Decimal("226.00")
+    assert order.payment_status == "paid" and receipt.settled_entity_id == order.id
+    assert receipt.bank_transaction_id == bank.id and bank.bank_account_id == payload["bank_account_id"]
+    def creation_logs():
+        db.expire_all()
+        sale_log = db.query(models.OperationLog).filter_by(
+            account_id=aid, entity_type="sale_order", entity_id=order.id, operation="create").one()
+        receipt_log = db.query(models.OperationLog).filter_by(
+            account_id=aid, entity_type="receipt", entity_id=receipt.id, operation="create").one()
+        assert sale_log.operator == receipt_log.operator == "ai"
+        return sale_log.id, receipt_log.id
+    audit_ids = creation_logs()
 
     async def recover(session):
         return await session.call_tool(_TOOL, payload)
@@ -435,6 +463,7 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
     assert data["idempotent_replay"] is True
     assert db.query(models.Receipt).one().id == data["receipt_id"]
     assert _sizes(db) == after
+    assert creation_logs() == audit_ids
 
 
 def test_posting_failure_after_receipt_and_bank_flush_leaves_no_half_sale(client, db, setup, monkeypatch):
