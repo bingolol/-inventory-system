@@ -11,36 +11,33 @@ import pytest
 
 import database
 import models
-from database import Base, get_db, init_db
+from database import get_db, init_db
 from main import app
 from test_support.db_builder import make_temp_file_db
 from test_support.http_client import IsolatedTestClient as TestClient
 from tests.helpers import get_entity_id
 
-_fixture_engine, _, _db_cleanup = make_temp_file_db("boot310_")
-_engine = database._make_engine(str(_fixture_engine.url))
-_SessionLocal = database.sessionmaker(bind=_engine, class_=database.SecureSession, autoflush=False)
-
 
 @pytest.fixture(autouse=True)
 def setup_db(monkeypatch):
-    """每个用例一块空库：bootstrap 只在账本数量为零时才真正建账。"""
-    monkeypatch.setattr(database, '_engine', _engine)
-    monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
-    Base.metadata.create_all(bind=_fixture_engine)
-    init_db()
+    """每例一个独立空库。只在执行用例时建立会话，避免干扰其他测试模块。"""
+    fixture_engine, _, cleanup = make_temp_file_db("boot310_")
+    engine = database._make_engine(str(fixture_engine.url))
+    try:
+        sessions = database.sessionmaker(bind=engine, class_=database.SecureSession, autoflush=False)
+        monkeypatch.setattr(database, "_engine", engine)
+        monkeypatch.setattr(database, "SessionLocal", sessions)
+        init_db()
 
-    def _get_db():
-        db = _SessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
+        def _get_db():
+            with sessions() as session:
+                yield session
 
-    app.dependency_overrides[get_db] = _get_db
-    yield
-    Base.metadata.drop_all(bind=_fixture_engine)
-    app.dependency_overrides.clear()
+        monkeypatch.setitem(app.dependency_overrides, get_db, _get_db)
+        yield
+    finally:
+        engine.dispose()
+        cleanup()
 
 
 @pytest.fixture
@@ -87,7 +84,7 @@ def test_bootstrap_identity_record_uses_fixed_baseline(client):
     """建账身份记录生效日 = 2025-12-01（不是建账当天）"""
     account_id = _bootstrap(client)
 
-    db = _SessionLocal()
+    db = database.SessionLocal()
     try:
         rows = db.query(models.TaxpayerTypeHistory).filter(
             models.TaxpayerTypeHistory.account_id == account_id).all()
@@ -136,7 +133,7 @@ def test_purchase_before_account_creation_date_resolves_identity(client):
     assert data["related_order_type"] == "purchase_order"
     assert data["related_order_id"] is not None
 
-    db = _SessionLocal()
+    db = database.SessionLocal()
     try:
         order = db.query(models.PurchaseOrder).filter(
             models.PurchaseOrder.id == data["related_order_id"]).first()
