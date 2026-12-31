@@ -45,7 +45,6 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
     与既有月结执行口径一致；展示层不得把"未开始"说成"已完成"。
     """
     import models
-    import models_bank
     from enums import BankReconciliationState
     from commands.bank_reconcile import assert_reconciliation_source_current
     from engine_bank_reconcile import active_reconciliations

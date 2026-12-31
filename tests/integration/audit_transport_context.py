@@ -12,7 +12,7 @@ from instance_identity import get_runtime_identity
 from test_support.auth import test_auth_headers as authenticated_test_headers
 from test_support.mcp_stdio import isolated_mcp_parameters
 from tests.integration.test_atomic_no_invoice_receipt import (
-    _approve, _sizes, _TOOL, api_create_product, get_account_id, models, setup,
+    _approve, _sizes, _TOOL, api_create_product, get_account_id, models, setup as setup,
 )
 
 
