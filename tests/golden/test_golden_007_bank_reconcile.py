@@ -9,13 +9,13 @@ from decimal import Decimal
 pytestmark = pytest.mark.golden
 
 from main import app
-from database import get_db, Base, init_db
-import database, models
-from golden_helpers import make_engine, _get_id
+from database import get_db, init_db
+import database
+import secrets
+from golden_helpers import _get_id
+from sqlalchemy.orm import sessionmaker
 from independent_accounting_engine import calculate, Facts
 
-_engine, _SessionLocal = make_engine()
-H = {"X-Account-ID": "1", "X-Operator": "user"}
 
 # ═══ L1 业务事实（硬编码）═══
 BANK_OPEN = Decimal("10000")
@@ -24,37 +24,47 @@ BANK_FEE = Decimal("150")
 
 class TestGolden007:
     @pytest.fixture(autouse=True)
-    def setup(self, monkeypatch):
+    def setup(self, monkeypatch, tmp_path):
+        # Keep independent expected totals, but observe actual DML on the production engine.
+        _engine = database._make_engine(f"sqlite:///{tmp_path / 'bank.db'}")
+        _SessionLocal = sessionmaker(autoflush=False, bind=_engine)
         monkeypatch.setattr(database, '_engine', _engine)
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
-        Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import add_confirmed_identity_baseline, ensure_default_account
-        db = _SessionLocal()
-        try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            acc.taxpayer_type_l3 = "general"; acc.enable_vat_deduction = True
-            add_confirmed_identity_baseline(db, acc.id, "general")
-            db.commit()
-        finally: db.close()
         def _g():
             db = _SessionLocal()
             try: yield db
             finally: db.close()
         app.dependency_overrides[get_db] = _g
-        yield
-        Base.metadata.drop_all(bind=_engine)
-        app.dependency_overrides.clear()
+        try:
+            yield
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+            _engine.dispose()
 
     def test_bank_reconciliation_flow(self, client):
-        c = client; s = {}
+        c = client
+        s = {}
+        registered = c.post("/api/auth/register", json={
+            "username": "golden007", "password": "T6-" + secrets.token_urlsafe(18),
+            "taxpayer_type": "general", "urban_tax_rate_tier": "city",
+        })
+        assert registered.status_code == 200, registered.text
+        H = {"X-Operator": "user", "Authorization": "Bearer " + registered.json()["access_token"]}
+        company = c.post("/api/accounts", headers=H, json={
+            "name": "银行核算测试", "code": "GOLDEN007", "type": "company",
+            "taxpayer_type": "general", "urban_tax_rate_tier": "city",
+            "initial_effective_date": "2025-01-01",
+        })
+        assert company.status_code == 200, company.text
+        H["X-Account-ID"] = str(company.json()["id"])
 
         # ── 期初建账 §84 ──
         r = c.post("/api/bank-accounts", json={
             "bank_name": "测试银行", "account_number": "62220200001", "balance": 0,
         }, headers=H)
-        assert r.status_code == 200; s["bank_id"] = _get_id(r, "bank_account")
+        assert r.status_code == 200, r.text
+        s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
             "force": False,
@@ -66,7 +76,7 @@ class TestGolden007:
             "tax_payable": 0, "long_term_borrowings": 0,
             "paid_in_capital": float(BANK_OPEN), "retained_earnings": 0,
         }, headers=H)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # Step 1: 导入银行对账单
         r = c.post("/api/bank/statement", json={
@@ -113,7 +123,14 @@ class TestGolden007:
         assert r.status_code == 200, r.text
 
         # Step 5: 月结
-        r = c.post("/api/finance/month-close", json={"period": "2026-01"}, headers=H)
+        evidence = c.post("/api/accounts/" + H["X-Account-ID"] + "/qualification-facts", headers=H, json={
+            "caliber": "prepayment", "year": 2026, "quarter": 1, "employee_count": 1,
+            "asset_input_value": "10000", "asset_input_unit": "元", "industry_restricted": False,
+            "industry_source": "Golden 007 合成资料", "small_micro_declared": True,
+            "source_file": "合成季度表", "source_location": "第 1 页", "verify_status": "qualified",
+        })
+        assert evidence.status_code == 200, evidence.text
+        r = c.post("/api/finance/month-close", json={"period": "2026-01", "require_confirm": True}, headers=H)
         assert r.status_code == 200, r.text
 
         # ═══ L2 独立计算期望值 ═══

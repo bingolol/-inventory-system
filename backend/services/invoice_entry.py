@@ -41,13 +41,13 @@ def derive_certification(direction: str, invoice_type: str,
 
 def build_invoice_command(payload: InvoiceCreate, *, account_id: int, operator: str,
                           items: Optional[list] = None,
-                          pdf_path: Optional[str] = None,
-                          payment_method: str = "company") -> CreateInvoice:
-    """普通建票（HTTP /invoices 与 /invoices/upload）的命令构造。
-
-    `items`/`pdf_path`/`payment_method` 由入口显式给：上传入口没有明细行、
-    也不驱动订单，普通建票入口同样不驱动，只有快捷入口才传它们。
-    """
+                          pdf_path: Optional[str] = None) -> CreateInvoice:
+    """普通建票也支持自动建单，保留调用方确认的用途及付款事实。"""
+    if payload.sale_order_action == "auto_create" or payload.purchase_order_action == "auto_create":
+        validate_invoice_order_entry(
+            payload.business_date, payload.payment_method,
+            require_payment_method=payload.direction == "in",
+        )
     return CreateInvoice(
         account_id=account_id,
         operator=operator,
@@ -80,7 +80,10 @@ def build_invoice_command(payload: InvoiceCreate, *, account_id: int, operator: 
         review_reason=payload.review_reason,
         notes=payload.notes,
         items=items if items is not None else [],
-        payment_method=payment_method,
+        payment_method=payload.payment_method or "company",
+        purpose=payload.purpose,
+        advancer_name=payload.advancer_name,
+        advance_date=payload.advance_date,
     )
 
 

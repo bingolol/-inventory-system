@@ -42,12 +42,14 @@ class TestIsolationTests(unittest.TestCase):
 
     def test_owned_child_cleanup_escalates_after_exit_timeout(self):
         from unittest.mock import Mock, patch, call
-        from scripts.run_isolated_browser_tests import stop_child
+        import runpy
+        launcher = runpy.run_path(str(ROOT / "scripts" / "run_isolated_browser_tests.py"))
+        stop_child = launcher["stop_child"]
 
         process = Mock(pid=12345)
         process.poll.return_value = None
         process.wait.side_effect = [subprocess.TimeoutExpired("owned-child", 15), 0]
-        with patch("scripts.run_isolated_browser_tests.os.name", "posix"):
+        with patch.object(launcher["os"], "name", "posix"):
             stop_child(process)
         process.terminate.assert_called_once_with()
         process.kill.assert_called_once_with()

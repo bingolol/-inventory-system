@@ -59,7 +59,7 @@ class BankReconciliation(Base):
     correction_reason = Column(Text, nullable=True)
     correction_operator = Column(String(50), nullable=True)
     archived_matches = Column(JSON, nullable=True, comment="冻结原版本逐行匹配证据")
-    seed_payload = Column(JSON, nullable=True, comment="原次明确未达种子完整请求；历史NULL未知")
+    seed_payload = Column(JSON, nullable=True, comment="调节输入版本、原次未达种子和当月账载明细摘要")
     seed_fingerprint = Column(String(64), nullable=True, comment="原次未达种子请求事实摘要；历史NULL未知")
     period = Column(String(7), nullable=False)  # YYYY-MM
     book_balance_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"derived"},

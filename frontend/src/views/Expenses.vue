@@ -209,7 +209,8 @@ import DraftAttachmentPicker from '../components/DraftAttachmentPicker.vue'
 import {useAttachmentScope} from '../composables/useLedgerBoundBlob'
 import {createLedgerScope} from '../utils/ledgerScope'
 import {bindDraftAfterSave} from '../utils/draftAttachment'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { expenseAttempt } from '../utils/expenseAttempt'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import expensesApi from '../api/expenses'
@@ -238,7 +239,15 @@ import RecurringExpenseGaps from '../components/RecurringExpenseGaps.vue'
 
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
-const expenseFormScope=createLedgerScope().capture().api
+const expenseAuthority = createLedgerScope()
+let expenseOpen = 0
+let currentAttempt = null
+function invalidateExpense() {
+  expenseOpen++
+  currentAttempt = null
+}
+watch(expenseAuthority.key, invalidateExpense, { flush: 'sync' })
+onBeforeUnmount(invalidateExpense)
 // 枚举未就绪时不渲染原始 payment_status（unpaid 等英文），避免列表先返回时闪一下
 const enumsReady = computed(() => enumsStore.loaded && !!enumsStore.enums)
 const years = ref([])
@@ -395,18 +404,59 @@ const getExpenses = async () => {
   pagination.setTotal(listResource.data.value.total ?? 0)
   const total = Number(listResource.data.value.raw.amount_total)
   filteredTotal.value = Number.isFinite(total) ? total : null
+  return true
 }
 
 const searchExpenses = () => { pagination.resetPage(); getExpenses() }
 const reloadAll = () => { getExpenses(); loadMonthExpense() }
 const resetFilter = () => { filterForm.value = { year: '' }; pagination.resetPage(); getExpenses() }
 
-async function createExpenseWithConfirm(data) {
+async function openCreateDialog() {
+  if (expenseSubmitting.value || dialogVisible.value) return
+  const run = ++expenseOpen
+  const scope = expenseAuthority.capture()
+  const valid = () => run === expenseOpen && expenseAuthority.same(scope)
   try {
-    return await expensesApi.createExpense(data, expenseFormScope)
+    let attempt = expenseAttempt(scope, expenseAuthority.auth.username)
+    if (attempt.id) {
+      const result = await expensesApi.getExpenses({ request_id: attempt.id }, scope.api)
+      if (!valid()) return
+      if (!Array.isArray(result?.items) || result.total !== result.items.length || result.total > 1) {
+        throw new Error('原费用回执不完整，请先核对费用列表')
+      }
+      const prior = result.items[0]
+      if (prior) {
+        await getExpenses()
+        if (!valid()) return
+        const status = prior.is_reversed ? '已冲红' : '已登记'
+        await ElMessageBox.confirm(
+          '费用 #' + prior.id + '（' + formatDate(prior.expense_date) + '，' + prior.category +
+          '，¥' + formatMoney(prior.amount) + '）' + status + '。无需重复保存。请在列表核对原单及附件。',
+          '上次费用已有回执', { confirmButtonText: '已核对，另记新费用', cancelButtonText: '返回列表核对' })
+        if (!valid()) return
+        attempt.acknowledge()
+        attempt = expenseAttempt(scope, expenseAuthority.auth.username)
+        if (attempt.id) throw new Error('待核费用已变化，请重新核对')
+      } else {
+        ElMessage.info('上次费用暂未查到回执。请核对后按原内容重试，系统会沿用原请求编号。')
+      }
+    }
+    if (!valid()) return
+    currentAttempt = attempt
+    startExpenseDialog()
+  } catch (e) {
+    if (valid() && e !== 'cancel' && e !== 'close') {
+      ElMessage.warning('未能核实上次费用，暂不新增。请检查本地存储和网络后重试。')
+    }
+  }
+}
+
+async function createExpenseWithConfirm(data, scope, valid) {
+  try {
+    return await expensesApi.createExpense(data, scope)
   } catch (e) {
     const error = e?.response?.data?.error
-    if (error?.code !== 'EXPENSE_DUPLICATE_SUSPECTED') throw e
+    if (!valid() || error?.code !== 'EXPENSE_DUPLICATE_SUSPECTED') throw e
     const duplicateId = error.data?.expense_id
     try {
       await ElMessageBox.confirm(
@@ -424,22 +474,29 @@ async function createExpenseWithConfirm(data) {
       if (reason === 'cancel' || reason === 'close') throw Object.assign(new Error('用户取消新增'), { cancelled: true })
       throw reason
     }
+    if (!valid()) throw Object.assign(new Error('账套或窗口已变化'), { cancelled: true })
     return expensesApi.createExpense({
       ...data,
-      request_id: newRequestId(),
       confirm_duplicate_expense_id: duplicateId,
-    }, expenseFormScope)
+    }, scope)
   }
 }
 
 const expenseDraftAttachment=ref(null)
 const expenseDraftBusy=ref(false)
 const attachmentScope=useAttachmentScope()
-async function createExpenseWithAttachment(payload){
+async function createExpenseWithAttachment(payload, apiScope, scope){
+  const attempt = currentAttempt
+  const valid = () => expenseAuthority.same(scope) && attempt === currentAttempt && dialogVisible.value
+  if (!attempt || !valid()) throw new Error('请重新打开费用窗口')
   const attachment=expenseDraftAttachment.value,current=attachmentScope.capture()
-  const result=await createExpenseWithConfirm(payload)
+  const request_id = attempt.reserve()
+  const result = await createExpenseWithConfirm({ ...payload, request_id }, apiScope, valid)
   const id=result?.entity_type==='expense'?result.entity_id:null
+  if (!id || result.data?.request_id !== request_id) throw new Error('费用回执待核，请勿重复录入')
+  if (!valid()) return result
   if(attachment)await bindDraftAfterSave(attachment,'expense',id,attachmentScope,current)
+  if (valid()) attempt.acknowledge()
   if(attachmentScope.same(current))expenseDraftAttachment.value=null
   return result
 }
@@ -450,7 +507,7 @@ const {
   formRef: expenseFormRef,
   submitting: expenseSubmitting,
   rules: expenseRules,
-  openCreate: openCreateDialog,
+  openCreate: startExpenseDialog,
   save: saveExpense
 } = useCrudDialog({
   // 费用重复提交的确认出口：409 时让用户看过提示后带 confirm_duplicate_expense_id 重试
@@ -466,9 +523,6 @@ const {
   beforeSubmit: (f) => {
     const isAdvance = f.payment_method === 'private_advance'
     return {
-      // 新建时生成幂等键：每次提交一个 request_id，后端同键只建一单；
-      // 重复点击由 submitting 拦截，跨请求重试由 60 秒窗口与 409 确认出口兜底
-      request_id: newRequestId(),
       category: f.category,
       functional_category: f.functional_category,
       amount: f.amount,
@@ -497,8 +551,8 @@ const {
       trigger: 'blur'
     }]
   },
-  createText: '创建成功',
-  onSuccess: () => reloadAll()
+  createText: result => result?.changes?.replayed ? '已查到上次费用，未重复记账' : '创建成功',
+  onSuccess: () => { loadMonthExpense(); return getExpenses() }
 })
 
 const handleReverse = async (row) => {

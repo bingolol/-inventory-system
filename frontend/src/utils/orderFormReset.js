@@ -11,6 +11,7 @@ export function keepHeaderClearItems(form) {
     id: null,
     total_price: null,
     invoice_no: '',
+    ...('purpose' in form ? { purpose: null } : {}),
     items: [{ product_id: null, quantity: 1, unit_price: 0 }],
   }
 }

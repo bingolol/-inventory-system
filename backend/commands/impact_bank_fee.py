@@ -18,7 +18,7 @@ def _parent_plan(cmd,db,scope):
         return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),(),slots,
             no_financial_effect_reason="原真实手续费回执只读重放，无新的会计事实",proven_replay_refs=(("reconciliation",ref),))
     permits=(WritePermit("refresh_actual_bank_book",ref.table,Operation.UPDATE,WriteRole.EVIDENCE,
-        row_refs=frozenset({ref}),fields=frozenset({"book_balance_l4","adjusted_book_l4","adjusted_statement_l4","balanced","status"}),max_count=1),
+        row_refs=frozenset({ref}),fields=frozenset({"seed_payload","book_balance_l4","adjusted_book_l4","adjusted_statement_l4","balanced","status"}),max_count=1),
         WritePermit("fee_batch_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=("reconciliation",),min_count=1,max_count=1))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),permits,slots,
         no_financial_effect_reason="父只汇总真实调节事项；每个具体银行原件独立入账并逐日校验",children=frozenset({CHILD}),

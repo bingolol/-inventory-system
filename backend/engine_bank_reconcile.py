@@ -1,7 +1,6 @@
 """银行对账引擎 — 匹配、调节、确认"""
 import logging
-import hashlib
-import json
+from services.reconciliation_inputs import book_rows, digest, freeze_inputs
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import List, Dict
@@ -167,10 +166,7 @@ class BankReconcileEngine:
         self.statement_id = statement.id
         cutoff = datetime.combine(self.period_end, datetime.max.time())
         book_balance = self._read_book_balance(cutoff)
-        seed_fingerprint = hashlib.sha256(json.dumps(
-            seed, sort_keys=True, ensure_ascii=False, default=str,
-            separators=(",", ":"),
-        ).encode()).hexdigest()
+        seed_fingerprint = digest(seed)
         existing = active_reconciliations(self.db, self.account_id, self.bank_account_id, self.period)
         if replaces_id is not None:
             from services.accounting_periods import is_period_closed
@@ -215,7 +211,8 @@ class BankReconcileEngine:
             return prior
         rec = mb.BankReconciliation(
             bank_account_id=self.bank_account_id, account_id=self.account_id,
-            period=self.period, statement_id=statement.id, seed_fingerprint=seed_fingerprint, seed_payload=seed,
+            period=self.period, statement_id=statement.id, seed_fingerprint=seed_fingerprint,
+            seed_payload=freeze_inputs(seed, book_rows(self.db, self.account_id, self.bank_account_id, self.period)),
             supersedes_id=replaces_id, correction_reason=reason.strip() if replaces_id else None,
             correction_operator=operator if replaces_id else None,
             book_balance_l4=book_balance, statement_balance_l1=statement.closing_balance_l1,
@@ -254,12 +251,7 @@ class BankReconcileEngine:
     def run_matching(self):
         m = self._models; mb = self._models_bank
 
-        bank_txns = self.db.query(m.BankTransaction).filter(
-            m.BankTransaction.bank_account_id == self.bank_account_id,
-            m.BankTransaction.account_id == self.account_id,
-            m.BankTransaction.transaction_date_l1 >= datetime.combine(self.period_start, datetime.min.time()),
-            m.BankTransaction.transaction_date_l1 < datetime.combine(self.period_end + timedelta(days=1), datetime.min.time()),
-        ).all()
+        bank_txns = book_rows(self.db, self.account_id, self.bank_account_id, self.period)
 
         from services.bank_statement_source import require_statement
         stmt = require_statement(self.db, self.account_id, self.bank_account_id,

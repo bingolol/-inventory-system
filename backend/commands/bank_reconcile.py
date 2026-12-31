@@ -185,7 +185,8 @@ def assert_reconciliation_source_current(db, rec):
     statement = require_reconciliation_statement(db, rec)
     _start, cutoff = period_bounds(rec.period)
     current = require_bank_book_balance(db, rec.account_id, rec.bank_account_id, cutoff)
-    if rec.book_balance_l4 != current:
+    from services.reconciliation_inputs import current_inputs
+    if rec.book_balance_l4 != current or not current_inputs(db, rec):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
             "details": "原调节表登记后实际账载来源已经变化；核对并正式更正，不在旧表重复生成或确认",
             "reason_code": "bank_book_source_changed",
@@ -444,8 +445,13 @@ class GenerateReconciliationEntryHandler(CommandHandler):
             generated.append(dispatch(PostReconciliationFee(account_id=cmd.account_id,operator=cmd.operator,item_id=item.id),db))
         if generated:
             engine=BankReconcileEngine(db,cmd.account_id,rec.bank_account_id,rec.period,rec.statement_id)
-            rec.book_balance_l4=engine._read_book_balance(datetime.combine(engine.period_end,datetime.max.time()))
+            from services.reconciliation_inputs import book_rows, freeze_inputs, original_seed
+            # Finish all source reads before updating the single reconciliation row.
+            inputs = freeze_inputs(original_seed(rec), book_rows(db, rec.account_id, rec.bank_account_id, rec.period))
+            balance = engine._read_book_balance(datetime.combine(engine.period_end, datetime.max.time()))
             engine._recalc_balances(rec)
+            rec.book_balance_l4 = balance
+            rec.seed_payload = inputs
             rec.status="balanced" if rec.balanced else "matching"
             db.flush()
         return {"generated":len(generated),"entries":existing+generated}

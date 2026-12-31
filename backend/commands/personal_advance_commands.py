@@ -135,6 +135,8 @@ def sync_allocation_status(db: Any, repayment) -> None:
         repayment.allocation_status = RepaymentAllocationStatus.ALLOCATED
     else:
         repayment.allocation_status = RepaymentAllocationStatus.PENDING
+    # Persist derived totals and status in this transaction before callers refresh either row.
+    db.flush()
 
 
 def _derive_advances(db: Any, account_id: int, advance_ids) -> list:

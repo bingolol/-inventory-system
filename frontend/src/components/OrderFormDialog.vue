@@ -52,6 +52,11 @@
 
       <!-- 发票信息（销售创建走发票驱动，必填票号） -->
       <template v-if="showInvoiceFields">
+        <el-form-item v-if="orderType === 'purchase' && !isEdit" label="采购用途" required prop="purpose">
+          <el-select v-model="form.purpose" placeholder="请选择本次采购的实际用途" style="width:100%">
+            <el-option v-for="opt in enumsStore.purchasePurposeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="发票号码" required prop="invoice_no">
           <el-input v-model="form.invoice_no" placeholder="请输入发票号码" />
         </el-form-item>
@@ -228,6 +233,9 @@ const rules = computed(() => {
     r.tax_rate = [{ required: true, message: '请选择税率', trigger: 'change' }]
   }
   if (props.showInvoiceFields) {
+    if (props.orderType === 'purchase' && !props.isEdit) {
+      r.purpose = [{ required: true, message: '请选择本次采购的实际用途', trigger: 'change' }]
+    }
     r.invoice_no = [{ required: true, message: '请输入发票号码', trigger: 'blur' }]
     r.invoice_type = [{ required: true, message: '请选择发票类型', trigger: 'change' }]
   }

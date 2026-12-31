@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { fixtureLedger } from './ledgerScopeFixture'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import Expenses from '../../src/views/Expenses.vue'
 
@@ -66,7 +66,7 @@ const stubs = {
 }
 
 function createWrapper() {
-  const pinia = createPinia()
+  const { pinia } = fixtureLedger()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/expense-outlay', component: Expenses }]

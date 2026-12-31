@@ -5,6 +5,7 @@
     <el-alert v-if="loading" title="正在读取服务器保存的退货原次" type="info" :closable="false"/>
     <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon/>
     <template v-if="attempt">
+      <el-alert v-if="!unknown && attempt.scope_state==='lifecycle_changed'" title="账套已停用后重新启用。请核对原单，旧批准已失效，不能再次执行。" type="warning" :closable="false"/>
       <el-alert v-if="unknown" title="原次需要核实；当前无法证明授权或执行结果，只可重新查询。" type="warning" :closable="false"/>
       <template v-else-if="attempt.state==='committed' && receipt">
         <h3>已登记原退货单 {{ receipt.return_no || '#'+receipt.return_id }}</h3>
@@ -47,7 +48,7 @@
       <el-button v-if="!attempt&&order" type="primary" :loading="busy" :disabled="!canSubmit" @click="prepare">核对并登记实际退货</el-button>
       <template v-if="attempt&&!unknown">
         <el-button v-if="attempt.state==='reserved'" type="warning" :disabled="busy||!scope?.writable||!attempt.review" @click="finish('discard_not_recorded')">放弃确认未入账的原次</el-button>
-        <el-button v-if="attempt.state==='reserved'" type="primary" :loading="busy" :disabled="!scope?.writable||!attempt.review" @click="retry">核对或重试原次</el-button>
+        <el-button v-if="attempt.state==='reserved' && attempt.scope_state!=='lifecycle_changed'" type="primary" :loading="busy" :disabled="!scope?.writable||!attempt.review" @click="retry">核对或重试原次</el-button>
         <el-button v-if="attempt.state==='committed'&&receipt" type="primary" :loading="busy" :disabled="!scope?.writable" @click="finish('acknowledge_recorded')">已核对原退货，结束本次</el-button>
       </template>
     </template>
@@ -61,7 +62,7 @@ import orders from '../api/orders'
 import invoices from '../api/invoices'
 import attempts from '../api/businessAttempts'
 import {createLedgerScope} from '../utils/ledgerScope'
-import {attemptReviewParameters} from '../utils/attemptReview'
+import {attemptReviewParameters, canResolveAttempt} from '../utils/attemptReview'
 import FlowGuidance from './FlowGuidance.vue'
 import {formatMoney} from '../utils/format'
 const props=defineProps({visible:Boolean,orderType:{type:String,required:true},orderId:{type:Number,default:null}})
@@ -73,7 +74,7 @@ const itemGroups=ref([]),date=ref(''),reason=ref(''),redId=ref(null),redVerified
 let generation=0,alive=true
 onUnmounted(()=>{alive=false;generation++})
 const same=(snapshot,run=generation)=>alive&&props.visible&&run===generation&&authority.same(snapshot)&&scope.value?.key===snapshot?.key
-const unknown=computed(()=>Boolean(attempt.value&&(!['current','session_changed'].includes(attempt.value.scope_state)||attempt.value.state==='needs_review'||
+const unknown=computed(()=>Boolean(attempt.value&&(!canResolveAttempt(attempt.value, attempt.value.state==='reserved' ? 'discard_not_recorded' : 'acknowledge_recorded')||
   (attempt.value.state==='reserved'&&!attempt.value.review)||(attempt.value.state==='committed'&&!receipt.value))))
 const receipt=computed(()=>{
  const r=attempt.value?.receipt
@@ -111,7 +112,7 @@ async function reload(reset=false){
   if(!result||!('attempt' in result))throw new Error('服务器没有返回确切原次状态')
   if(result.attempt&&result.attempt.entry!==entry.value)throw new Error('原次入口不匹配')
   attempt.value=result.attempt
-  if(attempt.value&&['current','session_changed'].includes(attempt.value.scope_state)&&Number.isInteger(attempt.value.review?.order_id)){
+  if(attempt.value&&canResolveAttempt(attempt.value,'discard_not_recorded')&&Number.isInteger(attempt.value.review?.order_id)){
    try{const doc=await getOrder(attempt.value.review.order_id,snapshot);if(same(snapshot,run))reviewOrder.value=doc}catch{/* 原次服务保留真实ID；无法读原单就用待核，不造名称 */}
   }else if(!attempt.value&&Number.isInteger(props.orderId)){
    const doc=await getOrder(props.orderId,snapshot)
@@ -189,7 +190,7 @@ async function execute(snapshot,run,a,params){
 }
 async function retry(){
  const snapshot=scope.value,run=generation,a=attempt.value
- if(!same(snapshot,run)||!snapshot.writable||busy.value||unknown.value||a?.state!=='reserved')return
+ if(!same(snapshot,run)||!snapshot.writable||busy.value||unknown.value||a?.state!=='reserved'||a.scope_state==='lifecycle_changed')return
  const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新核对退货原次')
  if(params===null||!same(snapshot,run)||busy.value||attempt.value!==a)return
  busy.value=true
@@ -203,7 +204,7 @@ async function finish(disposition){
  if(disposition==='acknowledge_recorded'&&(!receipt.value||a.state!=='committed'))return
  if(disposition==='discard_not_recorded'&&a.state!=='reserved')return
  try{await ElMessageBox.confirm(disposition==='acknowledge_recorded'?'已核对原退货及原凭证，结束本次？':'请确认只放弃未入账的原次。若已经入账，服务将保留原次与回执。','核对原次',{confirmButtonText:'确认',cancelButtonText:'取消',type:'warning'})}catch{return}
- const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新确认退货原次')
+ const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新确认退货原次',disposition)
  if(params===null||!same(snapshot,run)||busy.value||attempt.value!==a)return
  busy.value=true
  try{await attempts.finishAttempt(entry.value,a.attempt_id,disposition,snapshot.api,params);if(same(snapshot,run))await reload(true)}

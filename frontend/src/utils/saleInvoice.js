@@ -123,6 +123,7 @@ export async function buildPurchaseInvoicePayload({ form, accountName, supplierN
     business_date: form.business_date,
     items: invoiceItems,
     purchase_order_action: 'auto_create',
+    purpose: form.purpose,
     payment_method: form.payment_method || 'company',
     is_red_invoice: false,
     notes: form.notes || '',

@@ -105,10 +105,9 @@ def reconciliation_source(cmd, db):
 
 
 def _reconciliation_plan(cmd, db, scope):
-    from datetime import datetime, timedelta
+    from services.reconciliation_inputs import book_rows, freeze_inputs
     from decimal import Decimal
     from engine_bank_reconcile import plan_statement_matches, plan_revision_matches, reconciliation_lines_snapshot, _seed_direction
-    from models import BankTransaction
     from models_bank import ReconciliationItem
     from errors import BusinessError, ErrorCode
 
@@ -125,14 +124,11 @@ def _reconciliation_plan(cmd, db, scope):
     lines = db.query(BankStatementLine).filter_by(statement_id=stmt.id).all()
     if name == "ReconcileBank":
         if rec is not None: return replay()
-        txs = db.query(BankTransaction).filter(BankTransaction.account_id==scope.account_id,
-            BankTransaction.bank_account_id==stmt.bank_account_id,
-            BankTransaction.transaction_date_l1>=datetime.combine(engine.period_start,datetime.min.time()),
-            BankTransaction.transaction_date_l1<datetime.combine(engine.period_end+timedelta(days=1),datetime.min.time())).all()
+        txs = book_rows(db, scope.account_id, stmt.bank_account_id, cmd.period)
         pairs = plan_revision_matches(txs, lines) if cmd.replaces_id else plan_statement_matches(txs, lines)
         if not cmd.replaces_id and any(line.matched_tx_ids or line.is_fee or line.match_group_id for line in lines):
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原件已有无可核实归属的匹配，等待正式核对"})
-        attrs=(("seed_payload",cmd.seed or []),)
+        attrs=(("seed_payload",freeze_inputs(cmd.seed or [], txs)),)
         if cmd.replaces_id:
             old_ref=RowRef("bank_reconciliations",cmd.replaces_id)
             attrs+=(("supersedes_id",cmd.replaces_id),("correction_reason",cmd.correction_reason.strip()),("correction_operator",cmd.operator))
@@ -205,7 +201,8 @@ def verify_actual_reconciliation_values(db,rec):
     engine=BankReconcileEngine(db,rec.account_id,rec.bank_account_id,rec.period,stmt.id)
     _start,cutoff=period_bounds(rec.period)
     ob,os,balanced=engine.calculate_balances(rec)
-    return (rec.statement_balance_l1==stmt.closing_balance_l1 and rec.book_balance_l4==require_bank_book_balance(db,rec.account_id,rec.bank_account_id,cutoff)
+    from services.reconciliation_inputs import current_inputs
+    return (current_inputs(db, rec) and rec.statement_balance_l1==stmt.closing_balance_l1 and rec.book_balance_l4==require_bank_book_balance(db,rec.account_id,rec.bank_account_id,cutoff)
             and rec.adjusted_book_l4==ob and rec.adjusted_statement_l4==os and rec.balanced==balanced)
 
 def _reconciliation_result(cmd,db,result,scope):

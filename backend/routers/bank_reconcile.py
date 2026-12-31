@@ -17,6 +17,7 @@ from commands.bank_reconcile import (
 )
 from errors import BusinessError, ErrorCode, semantic_details_error
 from commands.bank_commands import CreateBankEntry
+from services.reconciliation_inputs import current_inputs, original_seed
 from enums import BankEntryKind, EVIDENCE_SOURCE_TYPE_PATTERN
 from lineage import reads
 from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
@@ -166,7 +167,6 @@ def get_reconciliation(
 ):
     from services.bank_statement_source import resolve_bank_scope, list_statement_candidates
     from engine_bank_reconcile import fee_suggestion
-    import hashlib
     from services.bank_book_balance import read_bank_book_balances
     from services.accounting_periods import is_period_closed
 
@@ -228,7 +228,7 @@ def get_reconciliation(
         reason = "statement_selection_required" if len(eligible)>1 else "statement_source_required"
     elif current is None:
         reason = book["reason_code"]
-    elif rec is not None and rec.book_balance_l4 != current:
+    elif rec is not None and (rec.book_balance_l4 != current or not current_inputs(db, rec)):
         reason = "bank_book_source_changed"
     else:
         reason = None
@@ -264,7 +264,7 @@ def get_reconciliation(
         exists=True, id=rec.id, period=rec.period, status=rec.status if safe else "pending_review",
         legacy_pending=not safe, saved_statement_id=rec.statement_id, supersedes_id=rec.supersedes_id,
         correction_reason=rec.correction_reason,
-        can_revise=bool(not closed and rec.seed_fingerprint and (rec.seed_payload is not None or rec.seed_fingerprint==hashlib.sha256(b"[]").hexdigest()) and selected==rec.statement_id and current is not None
+        can_revise=bool(not closed and original_seed(rec) is not None and selected==rec.statement_id and current is not None
                         and selected in eligible and reason in (None,"bank_book_source_changed")),
         book_balance=float(rec.book_balance_l4) if safe else None,
         statement_balance=float(rec.statement_balance_l1) if safe else None,
@@ -286,15 +286,11 @@ class ReviseBankReconciliationBody(BaseModel):
 @router.post("/bank/reconciliation/{rec_id}/revise")
 def revise_reconciliation(rec_id:int, body:ReviseBankReconciliationBody,
     account_id:int=Depends(get_account_id), operator:str=Depends(get_operator), db:Session=Depends(get_db)):
-    import hashlib
     rec=get_or_404(db,BankReconciliation,rec_id,account_id)
     seed=body.seed
     if seed is None:
-        if rec.seed_payload is not None:
-            seed=rec.seed_payload
-        elif rec.seed_fingerprint==hashlib.sha256(b"[]").hexdigest():
-            seed=[]
-        else:
+        seed = original_seed(rec)
+        if seed is None:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"历史未达种子原请求未保存，请提供确切原次种子，不猜填"})
     return dispatch(ReconcileBank(account_id=account_id,operator=operator,period=rec.period,
         bank_account_id=rec.bank_account_id,statement_id=rec.statement_id,seed=seed,

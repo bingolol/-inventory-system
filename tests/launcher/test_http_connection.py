@@ -25,7 +25,9 @@ error = response.json()['error']
 assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}
 assert error['action'] == 'user_select'
 assert error['ai_instruction']
-assert identity['protocol_version'] == 1
+assert identity['protocol_version'] == 2
+assert identity['restore_epoch']
+assert identity['instance_id'] != identity['workspace_id']
 """],
                 cwd=Path(__file__).resolve().parents[2],
                 env={**runtime.environment(),

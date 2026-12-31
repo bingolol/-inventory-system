@@ -289,6 +289,11 @@ def browser_probe_report_05_06():
                 c.headers.update(fee_scope);assert float(snapshot(c,b)[0])==90
                 print("BROWSER_FEE_CONFIRMED_ONE_NO_COFFEE",flush=True)
                 select("合成网页利息更正")
+                expect(page.get_by_test_id("reconcile-legacy-pending")).to_be_visible()
+                page.get_by_test_id("reconcile-statement-select").click()
+                originals = page.locator(".el-select-dropdown__item:visible")
+                expect(originals).to_have_count(1)
+                originals.first.click()
                 revise=page.get_by_role("button",name="更正重算（保留原表）",exact=True)
                 expect(revise).to_be_enabled();revise.click()
                 box=page.locator(".el-message-box")

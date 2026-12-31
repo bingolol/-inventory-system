@@ -4,6 +4,7 @@
     <el-alert v-if="loading" title="正在读取同账本的服务器原次" type="info" :closable="false"/>
     <el-alert v-if="error" :title="error" type="warning" :closable="false"/>
     <template v-if="attempt">
+      <el-alert v-if="!unknown && attempt.scope_state==='lifecycle_changed'" title="账套已停用后重新启用。请核对原单，旧批准已失效，不能再次执行。" type="warning" :closable="false"/>
       <el-alert v-if="unknown" title="原次状态或授权未能核实，只能重新查询；不另建一笔。" type="warning" :closable="false"/>
       <div v-else-if="attempt.state==='reserved'">
         <p>原次商品 {{attempt.review.product_name||'#'+attempt.review.product_id}} · 盘点实际日期 {{attempt.review.adjust_date}}。</p>
@@ -56,7 +57,7 @@
       <el-button v-if="!attempt&&!detail&&row" type="primary" :loading="busy" :disabled="!canPrepare" @click="prepare">确认盘点并登记待审批原次</el-button>
       <template v-if="attempt&&!unknown">
         <el-button v-if="attempt.state==='reserved'" :disabled="busy||!scope?.writable" @click="finish('discard_not_recorded')">放弃确定未入账的原次</el-button>
-        <el-button v-if="attempt.state==='reserved'" type="primary" :disabled="busy||!scope?.writable" @click="retry">核对或重试此原次</el-button>
+        <el-button v-if="attempt.state==='reserved' && attempt.scope_state!=='lifecycle_changed'" type="primary" :disabled="busy||!scope?.writable" @click="retry">核对或重试此原次</el-button>
         <el-button v-if="attempt.state==='committed'&&detail" type="primary" :disabled="busy||!scope?.writable" @click="finish('acknowledge_recorded')">已核对原单，结束本次</el-button>
       </template>
     </template>
@@ -70,7 +71,7 @@ import attempts from '../api/businessAttempts'
 import products from '../api/products'
 import {createLedgerScope} from '../utils/ledgerScope'
 import {useEnumsStore} from '../stores/enums'
-import {attemptReviewParameters} from '../utils/attemptReview'
+import {attemptReviewParameters, canResolveAttempt} from '../utils/attemptReview'
 const enums=useEnumsStore()
 const props=defineProps({visible:Boolean,row:{type:Object,default:null}})
 const emit=defineEmits(['update:visible','saved'])
@@ -84,7 +85,7 @@ const positive=n=>Number.isInteger(n)&&n>0
 const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)
 const same=(snapshot,run=generation)=>alive&&props.visible&&generation===run&&authority.same(snapshot)&&scope.value?.key===snapshot?.key
 const valueText=v=>v==null?'待核':String(v)
-const unknown=computed(()=>!!attempt.value&&(!['current','session_changed'].includes(attempt.value.scope_state)||attempt.value.state==='needs_review'||(attempt.value.state==='reserved'&&!attempt.value.review)||(attempt.value.state==='committed'&&!detail.value)))
+const unknown=computed(()=>!!attempt.value&&(!canResolveAttempt(attempt.value, attempt.value.state==='reserved' ? 'discard_not_recorded' : 'acknowledge_recorded')||(attempt.value.state==='reserved'&&!attempt.value.review)||(attempt.value.state==='committed'&&!detail.value)))
 const canPrepare=computed(()=>ready.value&&!loading.value&&!busy.value&&!attempt.value&&!detail.value&&scope.value?.writable&&same(scope.value)&&positive(props.row?.product_id)&&Number.isInteger(quantity.value)&&quantity.value>=0&&props.row?.quantity!=null&&quantity.value!==Number(props.row.quantity)&&validDate(date.value)&&reason.value.trim()&&
  (unitCost.value==null||(quantity.value>Number(props.row.quantity)&&Number.isFinite(unitCost.value)&&unitCost.value>=0)))
 const dispositions=computed(()=>{const groups=enums.getValues('inventory_dispositions_by_direction'),n=Number(detail.value?.original_receipt?.delta),values=n>0?groups?.gain:n<0?groups?.loss:null;return Array.isArray(values)?values.map(value=>({value,label:enums.getLabel('inventory_disposition',value)})):[]})
@@ -112,7 +113,7 @@ async function reload(reset=false){
   if(!result||!('attempt' in result)||(result.attempt&&result.attempt.entry!==entry))throw Error('原次状态未核实')
   attempt.value=result.attempt
   const a=attempt.value,r=a?.receipt?.original_receipt
-  if(a?.state==='committed'&&['current','session_changed'].includes(a.scope_state)&&positive(r?.product_id)&&positive(r?.adjustment_id))await readDetail(r.product_id,r.adjustment_id,snapshot,run)
+  if(a?.state==='committed'&&canResolveAttempt(a,'acknowledge_recorded')&&positive(r?.product_id)&&positive(r?.adjustment_id))await readDetail(r.product_id,r.adjustment_id,snapshot,run)
   if(same(snapshot,run))ready.value=true
  }catch(e){if(same(snapshot,run))error.value=e?.response?.data?.error?.message||'原盘点事实未核实，不另记一笔。请重读原次。'}
  finally{if(same(snapshot,run))loading.value=false}
@@ -148,7 +149,7 @@ async function prepare(){
 }
 async function retry(){
  const snapshot=scope.value,run=generation,a=attempt.value
- if(!same(snapshot,run)||busy.value||!snapshot.writable||unknown.value||a?.state!=='reserved')return
+ if(!same(snapshot,run)||busy.value||!snapshot.writable||unknown.value||a?.state!=='reserved'||a.scope_state==='lifecycle_changed')return
  const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新核对盘点原次')
  if(params===null||!same(snapshot,run)||busy.value||attempt.value!==a)return
  busy.value=true;try{await execute(snapshot,run,a,params)}catch{if(same(snapshot,run)){await reload();if(same(snapshot)&&!detail.value)error.value='原次结果待核，不另记。'}}finally{if(alive)busy.value=false}
@@ -157,7 +158,7 @@ async function finish(dispositionValue){
  const snapshot=scope.value,run=generation,a=attempt.value
  if(!same(snapshot,run)||busy.value||!snapshot.writable||unknown.value||!a||(dispositionValue==='acknowledge_recorded'&&(!detail.value||a.state!=='committed'))||(dispositionValue==='discard_not_recorded'&&a.state!=='reserved'))return
  try{await ElMessageBox.confirm(dispositionValue==='acknowledge_recorded'?'确认已读回原盘点，结束原次（不删除盘点记录）？':'仅放弃确实未入账的原次，已经入账必须保留。','确认原次结束',{confirmButtonText:'确认',cancelButtonText:'取消',type:'warning'})}catch{return}
- const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新确认盘点原次')
+ const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新确认盘点原次',dispositionValue)
  if(params===null||!same(snapshot,run)||busy.value||attempt.value!==a)return
  busy.value=true;try{await attempts.finishAttempt(entry,a.attempt_id,dispositionValue,snapshot.api,params);if(same(snapshot,run))await reload(true)}catch{if(same(snapshot,run))await reload()}finally{if(alive)busy.value=false}
 }

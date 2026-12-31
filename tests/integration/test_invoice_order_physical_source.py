@@ -5,7 +5,8 @@ from uuid import uuid4
 import pytest
 
 import models
-from models_finance import AccountMove, Ledger
+from models_finance import AccountMove, Ledger, LedgerAccount
+from account_codes import INVENTORY_GOODS, RAW_MATERIALS
 from test_support.auth import ensure_test_user, issue_test_token
 
 pytestmark = pytest.mark.integration
@@ -64,10 +65,15 @@ def _rows(db, aid, sale):
     return invoice, orders, moves, stock
 
 
-@pytest.mark.parametrize("sale", [True, False])
-def test_real_invoice_actual_source_precision_and_posted_child(client, db, fresh_tables, sale):
+@pytest.mark.parametrize("endpoint", ["/api/invoices/quick", "/api/invoices"])
+@pytest.mark.parametrize("sale,purpose", [(True, None), (False, "resale"), (False, "materials")])
+def test_real_invoice_actual_source_precision_and_posted_child(client, db, fresh_tables, sale, purpose, endpoint):
     aid, headers, body = _setup(client, db, sale)
-    result = _ok(client.post("/api/invoices/quick", json=body, headers=headers))
+    if endpoint == "/api/invoices":
+        body["amount_without_tax"] = "1000.12"
+    if not sale:
+        body["purpose"] = purpose
+    result = _ok(client.post(endpoint, json=body, headers=headers))
     invoices, orders, moves, stock = _rows(db, aid, sale)
     assert len(invoices) == len(orders) == len(moves) == 1
     invoice, order, move = invoices[0], orders[0], moves[0]
@@ -94,6 +100,9 @@ def test_real_invoice_actual_source_precision_and_posted_child(client, db, fresh
     if sale:
         assert stock == []
     else:
+        expected = RAW_MATERIALS if purpose == "materials" else INVENTORY_GOODS
+        debits = [db.get(LedgerAccount, row.ledger_account_id).code for row in move.line_ids if row.debit_l2 > 0]
+        assert any(code.startswith(expected) for code in debits), debits
         assert line.tax_amount_l1 == face.tax_amount_l1 == Decimal("10.00")
         assert line.amount_with_tax_l1 == face.amount_with_tax_l1 == Decimal("1010.12")
         assert len(stock) == 1 and stock[0].source_id == order.id and stock[0].quantity_l1 == 1

@@ -30,6 +30,7 @@ _CREATE_ONLY_ECHO_FIELDS = ("payment_status", "advancer_name", "advance_date")
 async def get_expenses(
     category: Optional[str] = None,
     year: Optional[int] = None,
+    request_id: Optional[str] = None,
     pag: Pagination = Depends(),
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id)
@@ -37,6 +38,8 @@ async def get_expenses(
     """获取费用列表，支持筛选；合计与计数按整个筛选集算，不受分页影响"""
     filters = [Expense.account_id == account_id]
 
+    if request_id is not None:
+        filters.append(Expense.request_id == request_id)
     if category:
         filters.append(Expense.category == category)
     if year:

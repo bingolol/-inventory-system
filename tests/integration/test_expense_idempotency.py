@@ -31,6 +31,13 @@ def test_same_request_id_returns_first_expense(client, db):
     assert second.json()['data']['request_id'] == request_id
     assert second.json()['changes'].get('replayed') is True
 
+    # Reopening a lost response looks up the exact request, independently of list pagination.
+    for key, expected in ((request_id, [first_id]), (f"missing-{request_id}", [])):
+        found = client.get('/api/expenses', headers=H, params={'request_id': key})
+        assert found.status_code == 200, found.text
+        assert found.json()['total'] == len(expected)
+        assert [item['id'] for item in found.json()['items']] == expected
+
     # 同键不同事实不是第二笔、也不是修改原凭证，HTTP与MCP一致拒绝。
     for changed in ({"amount": "999.00"}, {"category": "办公用品"}):
         conflict = client.post('/api/expenses', headers=H,

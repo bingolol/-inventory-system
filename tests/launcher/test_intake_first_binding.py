@@ -1,5 +1,5 @@
 """Real HTTP and process restart for an intake's first evidence binding."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from io import BytesIO
 from pathlib import Path
 import json
@@ -98,7 +98,7 @@ def _error(response, code, status):
 
 def _facts_snapshot(runtime):
     # Only the known test-owned SQLite file, opened read-only after the server exits.
-    with sqlite3.connect((runtime.root / 'inventory.db').as_uri() + '?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect((runtime.root / 'inventory.db').as_uri() + '?mode=ro', uri=True)) as db:
         rows = db.execute('SELECT id, intake_id, revision, facts FROM intake_businesses ORDER BY id').fetchall()
         extractions = db.execute('SELECT id, intake_id FROM invoice_intake_extractions ORDER BY id').fetchall()
         audits = db.execute("SELECT entity_id, COUNT(*) FROM operation_logs WHERE operation='confirm_facts' "

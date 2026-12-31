@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
-import { createPinia, setActivePinia } from 'pinia'
+import { fixtureLedger } from './ledgerScopeFixture'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import BankReconcile from '../../src/views/BankReconcile.vue'
-import {useAccountStore} from '../../src/stores/account'
-import {useAuthStore} from '../../src/stores/auth'
 
 vi.mock('../../src/api/bankReconcile', () => ({
   default: { getReconciliation: vi.fn(), getBankStatement:vi.fn(), reconcileBank: vi.fn() },
@@ -47,13 +45,7 @@ async function open(getResponse) {
     history: createMemoryHistory(),
     routes: [{ path: '/bank', component: BankReconcile }],
   })
-  const pinia=createPinia()
-  setActivePinia(pinia)
-  const store=useAccountStore()
-  store.instanceId='synthetic-instance'
-  store.setAccounts([{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}])
-  store.setCurrentAccount('1')
-  useAuthStore().username='synthetic-admin'
+  const {pinia}=fixtureLedger()
   await router.push('/bank?period=2026-03')
   await router.isReady()
   page = mount(BankReconcile, { global: { plugins: [pinia, router, ElementPlus] } })

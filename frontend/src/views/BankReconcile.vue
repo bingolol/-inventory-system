@@ -56,7 +56,7 @@
     <el-alert v-else-if="bankAccounts.length > 1 && !selectedBank" title="有多个银行账户，请明确选择要对账的账户；系统不会默认第一户" type="info" :closable="false" />
     <el-alert v-if="queryId('item') && (!selectedBank || !selectedStatementId)" title="待办的调节项目需先明确真实银行账户和原件，系统不会自动在其他账户查找" type="info" :closable="false" />
     <el-alert v-if="originalStatements.length && !authorityReady" data-testid="reconcile-authority-pending" title="后端未核实原件资格及该户账载事实，先核对，不得执行或猜选" type="warning" :closable="false" />
-    <el-alert v-else-if="snapshot?.raw.legacy_pending" data-testid="reconcile-legacy-pending"  :title="snapshot.raw.reason_code === 'bank_book_source_changed' ? '账载已变化：请核对补录业务后明确更正重算，原调节表保留只读。' : '历史调节表缺确切的原件或该户账载依据，先核对，不能用全账余额冒充这一户'" type="warning" :closable="false" />
+    <el-alert v-else-if="snapshot?.raw.legacy_pending" data-testid="reconcile-legacy-pending"  :title="snapshot.raw.reason_code === 'bank_book_source_changed' ? '账载已变化或明细未核实。请先选择原银行对账单，核对后点击“更正重算（保留原表）”。' : '历史调节表缺确切的原件或该户账载依据，先核对，不能用全账余额冒充这一户'" type="warning" :closable="false" />
     <el-alert v-else-if="snapshot?.raw.requires_statement_selection && !selectedStatementId" data-testid="reconcile-choose-statement" title="有多个不同的合格原件，请明确选择本次对账依据；系统不会任取第一份" type="info" :closable="false" />
     <el-alert v-else-if="snapshot?.raw.book_balance_scope === 'unknown'" title="该银行账户的账载余额未核实，不能把总账1002或其他账户余额当作这户的余额" type="warning" :closable="false" />
     <el-alert v-else-if="snapshot?.raw.reason_code && !reconcileAllowed && !reconciliation?.id" :title="reasonLabel(snapshot.raw.reason_code)" type="warning" :closable="false" />
