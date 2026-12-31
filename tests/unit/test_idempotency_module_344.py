@@ -10,6 +10,7 @@
 命令集合从真实注册表派生（`contract.idempotency` 非空的命令），不手维护命令名
 清单：新命令声明幂等就自动进集合，改名的命令也不会留下过期名字。
 """
+from test_support import command_session as command_fixtures
 from dataclasses import dataclass
 from datetime import date
 
@@ -21,6 +22,9 @@ from commands.contract import (
 from commands.idempotency import (
     explicit_key, find_by_key, fingerprint, key_family, next_key, normalize_key,
 )
+
+
+db = command_fixtures.signed_db
 
 
 def _declared_idempotent_commands():

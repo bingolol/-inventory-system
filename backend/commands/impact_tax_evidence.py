@@ -1,4 +1,5 @@
 """Exact tax payment-registration and historical external-evidence actual effects."""
+from operation_result import EntityType
 from commands.impact_contract import (ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation,
     ObservedWrite, Operation, ResultProof, RowRef, WritePermit, WriteRole)
 from models_tax_evidence import HistoricalTaxEvidence
@@ -51,16 +52,16 @@ def _reg_resolve(cmd,db,scope):
         permits.append(_audit_permit('tax_payment_registration','update','registration'))
     elif name=='ConvertTaxPaymentRegistration':
         registration=service.load_registration(db,scope.account_id,cmd.registration_id)
-        ref=RowRef('tax_payment_registrations',registration.id);slots.add('payment')
+        ref=RowRef('tax_payment_registrations',registration.id);slots.add(EntityType.PAYMENT.value)
         if registration.status=='converted':
             result=cmd.replay_if_already_applied(db)
             return ImpactPlan(name,scope,ImpactKind.EVIDENCE,frozenset(),(),frozenset(slots),
-               no_financial_effect_reason='已有真实转正付款仅回读原凭证',proven_replay_refs=(('registration',ref),('payment',RowRef('payments',result['payment_id']))))
+               no_financial_effect_reason='已有真实转正付款仅回读原凭证',proven_replay_refs=(('registration',ref),(EntityType.PAYMENT.value,RowRef('payments',result['payment_id']))))
         service.validate_convert_registration(db,registration)
         source_ref=_target_ref(db,registration)
         if source_ref is not None: relation.add(source_ref)
         permits.append(WritePermit('conversion_link','tax_payment_registrations',Operation.UPDATE,WriteRole.EVIDENCE,row_refs=frozenset({ref}),
-            relation_refs=frozenset(relation),relation_slots=('payment',),fields=frozenset({'status','payment_id','updated_at'}),
+            relation_refs=frozenset(relation),relation_slots=(EntityType.PAYMENT.value,),fields=frozenset({'status','payment_id','updated_at'}),
             expected_attrs=(('status','converted'),),min_count=1,max_count=1))
         permits.append(_audit_permit('tax_payment_registration','update','registration'))
         posting=True;day=registration.tax_office_query_date_l1;children=frozenset({'CreatePayment'})
@@ -88,7 +89,7 @@ def _reg_result(cmd,db,result,scope):
         if valid and not result.get('idempotent_replay'):
             valid=payment.tax_declaration_id==row.declaration_id
         return (ResultProof('registration',RowRef('tax_payment_registrations',identity),scope,row is not None,verified=valid),
-                ResultProof('payment',RowRef('payments',payment_id),scope,payment is not None,verified=valid))
+                ResultProof(EntityType.PAYMENT.value,RowRef('payments',payment_id),scope,payment is not None,verified=valid))
     return (ResultProof('registration',RowRef('tax_payment_registrations',identity),scope,row is not None,verified=valid),)
 
 

@@ -17,7 +17,9 @@ from test_support.db_builder import make_temp_file_db
 from test_support.http_client import IsolatedTestClient as TestClient
 from tests.helpers import get_entity_id
 
-_engine, _SessionLocal, _db_cleanup = make_temp_file_db("boot310_")
+_fixture_engine, _, _db_cleanup = make_temp_file_db("boot310_")
+_engine = database._make_engine(str(_fixture_engine.url))
+_SessionLocal = database.sessionmaker(bind=_engine, class_=database.SecureSession, autoflush=False)
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +27,7 @@ def setup_db(monkeypatch):
     """每个用例一块空库：bootstrap 只在账本数量为零时才真正建账。"""
     monkeypatch.setattr(database, '_engine', _engine)
     monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
-    Base.metadata.create_all(bind=_engine)
+    Base.metadata.create_all(bind=_fixture_engine)
     init_db()
 
     def _get_db():
@@ -37,7 +39,7 @@ def setup_db(monkeypatch):
 
     app.dependency_overrides[get_db] = _get_db
     yield
-    Base.metadata.drop_all(bind=_engine)
+    Base.metadata.drop_all(bind=_fixture_engine)
     app.dependency_overrides.clear()
 
 
@@ -73,6 +75,7 @@ def _purchase_payload(product_id: int, business_date: str) -> dict:
         "is_red_invoice": False,
         "purchase_order_action": "auto_create",
         "payment_method": "company",
+        "purpose": "resale",
         "items": [
             {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"}
         ],
@@ -119,8 +122,14 @@ def test_purchase_before_account_creation_date_resolves_identity(client):
     assert product.status_code in (200, 201), product.text
     product_id = get_entity_id(product.json())
 
+    supplier = client.post("/api/suppliers", headers=headers, json={
+        "name": "虚构供应商", "confirm_duplicate_name": True,
+    })
+    assert supplier.status_code in (200, 201), supplier.text
+    payload = _purchase_payload(product_id, "2026-01-05")
+    payload["partner_id"] = get_entity_id(supplier.json())
     response = client.post("/api/invoices/quick",
-                           json=_purchase_payload(product_id, "2026-01-05"),
+                           json=payload,
                            headers=headers)
     assert response.status_code == 200, response.text
     data = response.json()["data"]

@@ -1,5 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import financeApi from '../../src/api/finance'
 import ordersApi from '../../src/api/orders'
 import productsApi from '../../src/api/products'
@@ -27,7 +28,7 @@ vi.mock('../../src/api/invoices', () => ({
 
 beforeEach(() => {
   // 取数资源按账本作废旧一代请求，构造它需要 active pinia
-  setActivePinia(createPinia())
+  setActivePinia(createLedgerPinia())
   useAccountStore().setCurrentAccount('1')
   vi.clearAllMocks()
 })

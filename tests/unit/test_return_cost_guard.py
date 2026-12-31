@@ -31,6 +31,8 @@ def _seed(db, unit_cost, total_cost=Decimal("500"), with_move=True):
     """已完成销售单 + 出库流水。unit_cost=None 会被列默认值落成 0"""
     db.add(models.Account(id=1, name="测试账本", type="company", code="test",
                           taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
+    from test_support.accounts import initialize_test_chart
+    initialize_test_chart(db, 1)
     db.add(models.TaxpayerTypeHistory(
         account_id=1, taxpayer_type_l3="small_scale",
         effective_period="2026-06", effective_date=date(2026, 6, 1),

@@ -1,6 +1,7 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { nextTick } from 'vue'
 
@@ -112,7 +113,7 @@ async function mountView(path = '/tax-payment-register', enumEnvelope = null) {
   })
   await currentRouter.push(path)
   await currentRouter.isReady()
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   setActivePinia(pinia)
   useEnumsStore(pinia).$patch({
     enums: enumEnvelope ?? {
@@ -140,7 +141,7 @@ beforeEach(() => {
 
 describe('缴款登记文案工具', () => {
   it('税种标签来自 /api/enums 的缴款域，未登记的取值回落原值', () => {
-    const pinia = createPinia()
+    const pinia = createLedgerPinia()
     setActivePinia(pinia)
     const store = useEnumsStore(pinia)
     store.$patch({
@@ -223,7 +224,7 @@ describe('税务缴款登记页', () => {
     })
     await currentRouter.push('/tax-payment-register')
     await currentRouter.isReady()
-    const pinia = createPinia()
+    const pinia = createLedgerPinia()
     setActivePinia(pinia)
     useEnumsStore(pinia).$patch({
       enums: {

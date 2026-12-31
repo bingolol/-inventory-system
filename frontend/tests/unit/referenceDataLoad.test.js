@@ -1,5 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import { ElMessage } from 'element-plus'
 
 vi.mock('../../src/api/bankAccounts', () => ({
@@ -50,7 +51,7 @@ describe('引用数据加载失败提示（#433 同类）', () => {
   })
 
   it('订单页下拉：产品/伙伴请求取消时不提示失败', async () => {
-    setActivePinia(createPinia())
+    setActivePinia(createLedgerPinia())
     commonApi.getEnums.mockResolvedValue({ values: {}, labels: {} })
     const ordersApi = { getList: vi.fn().mockResolvedValue({ items: [], total: 0 }) }
     productsApi.getProducts.mockRejectedValue(CANCEL)

@@ -4,6 +4,7 @@ The return allocation engine remains responsible for amounts. No choice of inven
 account or liability account is inferred from today's balance, a default company
 account, or arbitrary parameters to the journal template.
 """
+from utils.price import ROUND_HALF_UP
 from collections import defaultdict
 from decimal import Decimal
 
@@ -40,7 +41,7 @@ def resolve_original_purchase_accounts(db, account_id, order_id, *, as_of=None):
     if order is None or ledger is None or order.inventory_account_code_l3 not in INVENTORY_ACCOUNT_CODES:
         raise _invalid("原采购归属或已确认存货用途不明")
     cutoff=as_business_date(as_of) if as_of is not None else None
-    query=db.query(AccountMove).filter_by(ledger_id=ledger,source_type="purchase_order",
+    query=db.query(AccountMove).filter_by(ledger_id=ledger,source_type=EntityType.PURCHASE_ORDER.value,
                                          source_id=order.id,state="posted")
     if cutoff is not None:query=query.filter(AccountMove.date_l1<=cutoff)
     posted=query.all()
@@ -60,7 +61,7 @@ def resolve_original_purchase_accounts(db, account_id, order_id, *, as_of=None):
         if any(len(rows)!=1 for rows in grouped.values()):
             raise _invalid("原采购存在重复冲红凭证")
         originals=[m for m in originals if m.id not in grouped]
-    if len(originals) != 1 or originals[0].move_type != "purchase_order":
+    if len(originals) != 1 or originals[0].move_type != EntityType.PURCHASE_ORDER.value:
         raise _invalid("原采购当前有效原凭证非唯一")
     move = originals[0]
     lines = db.query(AccountMoveLine, LedgerAccount).join(
@@ -129,7 +130,7 @@ def resolve_purchase_return_layout(db, source, expected_cost, tax_return, enable
         return_type=kind, return_id=identity,
     ).all()
     if (any(item.return_date != actual_day for item in allocations)
-            or sum((item.current_cost for item in allocations), Decimal("0.00")).quantize(Q2) != expected_cost):
+            or sum((item.current_cost for item in allocations), Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP) != expected_cost):
         raise _invalid("本次退货成本没有完整原单分摊事实")
     grouped = defaultdict(lambda: Decimal("0.00"))
     ordered_items = {item.product_id: item for item in order.items}
@@ -139,7 +140,7 @@ def resolve_purchase_return_layout(db, source, expected_cost, tax_return, enable
         if product is None or pid not in ordered_items or allocation.current_cost < 0:
             raise _invalid("本次退货分摊商品不属于原采购")
         stock = db.query(StockMove).filter_by(account_id=account_id, product_id=pid,
-                                              source_type="purchase_order", source_id=order.id).all()
+                                              source_type=EntityType.PURCHASE_ORDER.value, source_id=order.id).all()
         if product.track_inventory_l3:
             if len(stock) != 1 or stock[0].quantity_l1 <= 0:
                 raise _invalid("原采购实际库存来源不明确，不按当前库存余额猜科目")
@@ -176,7 +177,7 @@ def verify_posted_purchase_return_layout(db, move):
         raise _invalid("已过账退货凭证没有可核实原采购")
     allocations = db.query(ReturnAllocation).filter_by(account_id=order.account_id, order_type="purchase_order",
         order_id=order.id, return_type=move.source_type, return_id=move.source_id).all()
-    cost = sum((a.current_cost for a in allocations), Decimal("0.00")).quantize(Q2)
+    cost = sum((a.current_cost for a in allocations), Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP)
     lines = db.query(AccountMoveLine, LedgerAccount).join(
         LedgerAccount, LedgerAccount.id==AccountMoveLine.ledger_account_id).filter(
             AccountMoveLine.move_id==move.id, LedgerAccount.ledger_id==move.ledger_id).all()

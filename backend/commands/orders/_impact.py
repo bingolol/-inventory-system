@@ -89,7 +89,7 @@ def _settlement_permits(db, scope, partner_id, sale, account_id, *, linked_keys=
     engine = ReceivableEngine(db)
     rows = engine.candidate_lines_for_identity(
         ledger_id=scope.gl_ledger_id, partner_id=partner_id,
-        partner_type="customer" if sale else "supplier",
+        partner_type=EntityType.CUSTOMER.value if sale else EntityType.SUPPLIER.value,
         account_type=account.account_type, is_debit=sale if is_debit is None else is_debit,
     )
     keysets = engine.linked_key_sets_for_moves({line.move_id for line, _ in rows})
@@ -217,9 +217,9 @@ def _resolve_order(cmd, db, scope):
         layout = []
         for code, account_id in zip(codes, ids):
             if code == ACCOUNTS_RECEIVABLE:
-                layout.append((account_id, partner or 0, "customer"))
+                layout.append((account_id, partner or 0, EntityType.CUSTOMER.value))
             elif code == ACCOUNTS_PAYABLE:
-                layout.append((account_id, partner or 0, "supplier"))
+                layout.append((account_id, partner or 0, EntityType.SUPPLIER.value))
             elif code == OTHER_PAYABLES:
                 layout.append((account_id, None, "advancer"))
             else:
@@ -275,7 +275,7 @@ def _read_order(cmd, db, result, scope):
         rows=db.query(PersonalAdvance).filter_by(account_id=scope.account_id,settled_entity_type="purchase_order",settled_entity_id=order.id).all()
         if len(rows)!=1:raise _error("无票采购实际个人垫付来源不唯一")
         pa=rows[0];amount=pa.amount_l2 if pa.amount_l2 is not None else pa.amount_l1
-        receipt=original.get("personal_advance") if original else None
+        receipt=original.get(EntityType.PERSONAL_ADVANCE.value) if original else None
         valid=bool(receipt and receipt["advance_id"]==pa.id and not pa.is_reversed and
             pa.advancer_name==(cmd.data.advancer_name or "").strip() and _day(pa.advance_date_l1)==_day(cmd.data.advance_date)
             and amount==order.total_price_l1 and receipt["amount"]==format(amount,"f"))
@@ -433,7 +433,7 @@ NO_INVOICE_PURCHASE_IMPACT = ImpactDecl(_resolve_order, _read_order, _observe_pu
 
 def _resolve_pair(cmd, db, scope):
     old = _previous(cmd, db)
-    slots = frozenset({"sale", "receipt", "bank_transaction"})
+    slots = frozenset({"sale", EntityType.RECEIPT.value, "bank_transaction"})
     dates = frozenset({_day(cmd.data.sale.business_date), _day(cmd.data.receipt_date)})
     if old is not None:
         proofs = _read_pair(cmd, db, old, scope)
@@ -442,8 +442,8 @@ def _resolve_pair(cmd, db, scope):
         return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, dates, (), slots,
                           proven_replay_refs=tuple((p.slot, p.ref) for p in proofs))
     permit = WritePermit("atomic_receipt_audit", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
-                        relation_slots=("sale", "receipt", "bank_transaction"),
-                        expected_attrs=(("operation", "record_atomic_receipt_request"), ("entity_type", "sale_order")),
+                        relation_slots=("sale", EntityType.RECEIPT.value, "bank_transaction"),
+                        expected_attrs=(("operation", "record_atomic_receipt_request"), ("entity_type", EntityType.SALE_ORDER.value)),
                         min_count=1, max_count=1)
     return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, dates, (permit,), slots,
                       children=frozenset({"CreateNoInvoiceSale", "CreateReceipt"}),
@@ -467,7 +467,7 @@ def _read_pair(cmd, db, result, scope):
     from models import OperationLog
     from ._no_invoice_receipt import _fingerprint, _KIND
     logs = db.query(OperationLog.business_source).filter_by(account_id=scope.account_id,
-                  entity_type="sale_order", entity_id=sale.id, operation="record_atomic_receipt_request").all()
+                  entity_type=EntityType.SALE_ORDER.value, entity_id=sale.id, operation="record_atomic_receipt_request").all()
     source = logs[0][0] if len(logs) == 1 else None
     exact = bool(isinstance(source, dict) and source.get("kind") == _KIND
         and source.get("fingerprint") == _fingerprint(cmd.data)
@@ -475,13 +475,13 @@ def _read_pair(cmd, db, result, scope):
         and sale.customer_id == cmd.data.sale.customer_id and sale.source_type == "no_invoice"
         and _day(sale.sale_date_l1) == _day(cmd.data.sale.business_date)
         and _day(receipt.receipt_date_l1) == _day(tx.transaction_date_l1) == _day(cmd.data.receipt_date)
-        and receipt.settled_entity_type == "sale_order" and receipt.settled_entity_id == sale.id
-        and receipt.bank_transaction_id == tx.id and tx.source_type == "receipt" and tx.source_id == receipt.id
+        and receipt.settled_entity_type == EntityType.SALE_ORDER.value and receipt.settled_entity_id == sale.id
+        and receipt.bank_transaction_id == tx.id and tx.source_type == EntityType.RECEIPT.value and tx.source_id == receipt.id
         and receipt.bank_account_id == tx.bank_account_id == cmd.data.bank_account_id
         and receipt.amount_l1 == tx.amount_l1 == cmd.data.amount and tx.transaction_type == "inflow")
     return (
         ResultProof("sale", RowRef("sale_orders", sale.id), scope, exact),
-        ResultProof("receipt", RowRef("receipts", receipt.id), scope, exact),
+        ResultProof(EntityType.RECEIPT.value, RowRef("receipts", receipt.id), scope, exact),
         ResultProof("bank_transaction", RowRef("bank_transactions", tx.id), scope, exact),
     )
 
@@ -495,7 +495,7 @@ def _observe_pair(db, records, scope):
         if table != "operation_logs" or op != "insert" or type(identity) is not int or identity <= 0:
             failures.append(ImpactViolation("UNOBSERVED_WRITE", table or "")); continue
         log = db.get(OperationLog, identity)
-        if log is None or log.account_id != scope.account_id or log.entity_type != "sale_order" or log.operation != "record_atomic_receipt_request":
+        if log is None or log.account_id != scope.account_id or log.entity_type != EntityType.SALE_ORDER.value or log.operation != "record_atomic_receipt_request":
             failures.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY", table)); continue
         source = log.business_source or {}
         result = source.get("original") or {}

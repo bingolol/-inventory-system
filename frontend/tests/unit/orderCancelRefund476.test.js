@@ -1,7 +1,8 @@
+import { testBinding, createLedgerPinia } from '../support/ledger-pinia'
+import { useAccountStore } from '../../src/stores/account'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
-import { createPinia } from 'pinia'
 import OrderListView from '../../src/components/OrderListView.vue'
 import ordersApi from '../../src/api/orders'
 import apiClient from '../../src/api/index'
@@ -52,7 +53,7 @@ function mountOrderList(rows, orderType = 'sale') {
   const wrapper = mount(OrderListView, {
     props: { title: '销售记录', orderType, api },
     global: {
-      plugins: [createPinia(), ElementPlus],
+      plugins: [createLedgerPinia(), ElementPlus],
       stubs: {
         OrderFormDialog: true, NoInvoiceOrderDialog: true, ...dropdownStubs,
         'el-dialog': {
@@ -119,7 +120,7 @@ describe('订单的可用操作', () => {
     await checkbox.setValue(true)
     await button(dialog, '删除此单').trigger('click')
     await flushPromises()
-    expect(api.cancel).toHaveBeenCalledWith(7, { cash_handling: 'refund' })
+    expect(api.cancel).toHaveBeenCalledWith(7, { cash_handling: 'refund' }, testBinding)
     expect(api.update).not.toHaveBeenCalled()
     expect(api.delete).not.toHaveBeenCalled()
     expect(api.getList).toHaveBeenCalledTimes(2)
@@ -135,7 +136,7 @@ describe('订单的可用操作', () => {
     await button(wrapper.get('.el-table__row'), '删除').trigger('click')
     await button(wrapper.get('.delete-dialog'), '删除此单').trigger('click')
     await flushPromises()
-    expect(api.cancel).toHaveBeenCalledWith(8, {})
+    expect(api.cancel).toHaveBeenCalledWith(8, {}, testBinding)
     expect(ElMessage.error).toHaveBeenCalledWith('2026-01 已月结，禁止取消')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(api.getList).toHaveBeenCalledTimes(1)
@@ -167,6 +168,25 @@ describe('订单的可用操作', () => {
     wrapper.unmount()
   })
 
+  it('挂起单确认期间切账会废弃原窗口，不能撤销旧账单据', async () => {
+    const { wrapper, api } = mountOrderList([
+      orderRow({ id: 3, status: 'suspended', payment_status: 'unpaid' }),
+    ])
+    await flushPromises()
+    await button(wrapper.get('.el-table__row'), '删除').trigger('click')
+    const dialog = wrapper.get('.delete-dialog')
+    expect(dialog.text()).toContain('这张挂起单不再入账')
+    expect(dialog.find('input[type="checkbox"]').exists()).toBe(false)
+    const submit = button(dialog, '删除此单')
+    useAccountStore(wrapper.vm.$pinia).setCurrentAccount(2)
+    await submit.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.delete-dialog').exists()).toBe(false)
+    expect(api.cancel).not.toHaveBeenCalled()
+    expect(api.delete).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('仅系统认定的空白草稿可以编辑和直接删除', async () => {
     const { wrapper, api } = mountOrderList([
       orderRow({ id: 1, status: 'pending', can_edit: true, payment_status: 'unpaid' }),
@@ -181,6 +201,8 @@ describe('订单的可用操作', () => {
     await button(draft, '删除').trigger('click')
     await flushPromises()
     await button(wrapper.findAll('.el-table__row')[2], '删除').trigger('click')
+    expect(api.cancel).not.toHaveBeenCalled()
+    await button(wrapper.get('.delete-dialog'), '删除此单').trigger('click')
     await flushPromises()
     await button(wrapper.findAll('.el-table__row')[1], '删除').trigger('click')
     const dialog = wrapper.get('.delete-dialog')
@@ -190,7 +212,7 @@ describe('订单的可用操作', () => {
     await flushPromises()
     expect(api.delete).toHaveBeenCalledTimes(1)
     expect(api.delete).toHaveBeenCalledWith(1)
-    expect(api.cancel.mock.calls).toEqual([[3, {}], [2, { cash_handling: 'refund' }]])
+    expect(api.cancel.mock.calls).toEqual([[3, {}, testBinding], [2, { cash_handling: 'refund' }, testBinding]])
     wrapper.unmount()
   })
 })

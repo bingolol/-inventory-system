@@ -113,7 +113,7 @@ def _initialize_empty_ledger_chart(db: Session, account: Account) -> int:
 
 def initialize_new_ledger(db: Session, account_id: int) -> int:
     """New-account command has real workspace authority and an actual effect frame."""
-    from commands.impact_contract import WorkspaceScope
+    from domain.workspace_scope import WorkspaceScope
     from domain.pre_commit_scope import IMPACT_FRAME_KEY
     from ledger_authority import require_authorized_workspace
     frame = db.info.get(IMPACT_FRAME_KEY)

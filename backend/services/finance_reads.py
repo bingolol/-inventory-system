@@ -2,6 +2,13 @@
 from models_finance import LedgerAccount
 
 
+def existing_ledger(db, account_id: int):
+    """按永久身份读取已核实的总账，不创建账簿。"""
+    from finance_integration import get_existing_ledger
+
+    return get_existing_ledger(db, account_id)
+
+
 def existing_ledger_id(db, account_id: int):
     from finance_integration import get_existing_ledger_id
 

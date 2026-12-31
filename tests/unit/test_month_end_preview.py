@@ -26,10 +26,12 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 import models_bank
 from account_codes import MAIN_BUSINESS_INCOME, PRODUCTION_COST
+from commands.base import dispatch
 from commands.month_end import collect_unclosed_project_costs
 from commands.month_end_preview import preview_month_close
 from enums import ProjectCostEntryType, ProjectStatus
@@ -44,10 +46,15 @@ from tests.unit.test_engine_period_close import post_manual_move
 PERIOD = "2026-06"
 
 
+db = command_fixtures.command_session
+
+
 @pytest.fixture
 def ledger(db):
     ensure_default_account(db, account_id=1)
-    return db.query(Ledger).filter(Ledger.code == "test").one()
+    from test_support.command_session import signed_in
+    with signed_in(db, 1):
+        yield db.query(Ledger).filter(Ledger.code == "test").one()
 
 
 def seed_unclosed_200(db, ledger):
@@ -139,10 +146,11 @@ class TestReadOnlyContract:
 
     def test_no_schema_database_degrades_to_blocker_package(self, db):
         """极端异常账态（连表都没有）：预检降级为阻断包，不抛异常、仍可读。"""
-        from database import Base
-        Base.metadata.drop_all(bind=db.get_bind())
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
 
-        result = preview_month_close(db, 1, PERIOD)
+        with Session(create_engine("sqlite:///:memory:")) as empty:
+            result = preview_month_close(empty, 1, PERIOD)
 
         assert result["readonly"] is True
         assert result["can_close"] is False
@@ -325,7 +333,7 @@ class TestBankReconciliationBlocker:
         「同一口径」要真调 handle 才能证：预检说阻断、月结命令也说阻断，
         才算两处一致。只断预检一侧时，handle 那侧的口径漂移看不出来。
         """
-        from commands.month_end import MonthEndClose, MonthEndCloseHandler
+        from commands.month_end import MonthEndClose
         from errors import BusinessError, ErrorCode
 
         ba = self._make_bank_account(db)
@@ -346,7 +354,7 @@ class TestBankReconciliationBlocker:
 
         # handle 侧对照：同一份数据下月结命令也必须以同一错误码拒绝
         with pytest.raises(BusinessError) as failure:
-            MonthEndCloseHandler().handle(
+            dispatch(
                 MonthEndClose(account_id=1, operator="user", period=PERIOD,
                               require_confirm=False), db)
         assert failure.value.code is ErrorCode.MONTH_END_PRECHECK_FAILED
@@ -355,12 +363,9 @@ class TestBankReconciliationBlocker:
     def test_no_reconciliation_row_is_not_started_not_confirmed(self, db, ledger):
         """未建调节表 = 未对账：all_confirmed=False、state=not_started，但不阻断执行。
 
-        「同一口径」靠真调 handle 来证：预检不阻断时，月结命令也不得因
-        「银行对账未完成」拒绝。handle 会真执行月结并写库，故整段调用
-        包在 SAVEPOINT 里回滚，不污染后续用例。
+        在独立合成账上同时验证预检和实际关账。
         """
-        from commands.month_end import MonthEndClose, MonthEndCloseHandler
-        from errors import BusinessError
+        from commands.month_end import MonthEndClose
         self._make_bank_account(db)
         db.commit()
 
@@ -381,27 +386,31 @@ class TestBankReconciliationBlocker:
         # 展示状态与执行权限分开：未对账不冒充已完成，也不新增硬阻断
         assert result["can_close"] is True
 
-        # handle 侧对照：无调节表时不得以「银行对账未完成」为由拒绝
-        # （月结可能因别的业务前置被拒，故只钉这一条原因）。
-        # handle 成功时会真月结写库，用 SAVEPOINT 包起来后整体回滚。
-        raised = None
-        savepoint = db.begin_nested()
-        try:
-            MonthEndCloseHandler().handle(
-                MonthEndClose(account_id=1, operator="user", period=PERIOD,
-                              require_confirm=False), db)
-        except BusinessError as failure:
-            raised = failure
-        finally:
-            savepoint.rollback()
-        detail = str(raised.data) if raised is not None else ""
-        assert "银行对账未完成" not in detail, (
-            f"无调节表时 handle 仍以银行对账为由拒绝：{detail}")
+        # 在独立测试库真关账，明确核实未建表不会阻断。
+        closed = dispatch(MonthEndClose(
+            account_id=1, operator="user", period=PERIOD, require_confirm=False,
+        ), db)
+        assert closed["status"] == "ok"
 
     def test_confirmed_reconciliation_does_not_block(self, db, ledger):
         ba = self._make_bank_account(db)
+        from services.reconciliation_inputs import digest, freeze_inputs
+        from utils.period import period_bounds
+
+        start, end = period_bounds(PERIOD)
+        statement = models_bank.BankStatement(
+            account_id=1, bank_account_id=ba.id, period_start=start, period_end=end,
+            opening_balance_l1=Decimal("0"), closing_balance_l1=Decimal("0"),
+            basis_source_type="screenshot", basis_source_detail="合成空户六月银行月结单",
+            basis_confirmed=True, operator="user",
+        )
+        db.add(statement)
+        db.flush()
         db.add(models_bank.BankReconciliation(
-            bank_account_id=ba.id, account_id=1, period=PERIOD, status="confirmed"))
+            bank_account_id=ba.id, account_id=1, period=PERIOD, status="confirmed",
+            book_balance_l4=Decimal("0"), statement_id=statement.id,
+            seed_fingerprint=digest([]), seed_payload=freeze_inputs([], []),
+        ))
         db.commit()
 
         result = preview_month_close(db, 1, PERIOD)

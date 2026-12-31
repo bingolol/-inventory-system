@@ -11,6 +11,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 from sqlalchemy import func
 
 import models
@@ -23,6 +24,9 @@ from finance_integration import post_journal
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from tests.factories import ensure_default_account
 from utils import _d, Q2
+
+
+db = command_fixtures.signed_db
 
 
 @pytest.fixture

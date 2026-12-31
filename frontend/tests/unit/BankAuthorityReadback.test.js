@@ -1,7 +1,7 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 vi.mock('../../src/api/bankAccounts', () => ({
   default: {getBankAccounts:vi.fn(),createBankAccount:vi.fn(),updateBankAccount:vi.fn(),deleteBankAccount:vi.fn()}
@@ -34,7 +34,7 @@ const stubs={
 }
 async function mountPage(){
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/:p(.*)*',component:BankAccounts}]})
-  const w=mount(BankAccounts,{global:{plugins:[createPinia(),router],stubs,directives:{loading:{}}}})
+  const w=mount(BankAccounts,{global:{plugins:[createLedgerPinia(),router],stubs,directives:{loading:{}}}})
   await flushPromises()
   return w
 }

@@ -54,13 +54,13 @@ def _resolve(cmd,db,scope,engine_type=FixedAssetEngine):
     if existing is None and amount <= 0:
         return ImpactPlan(type(cmd).__name__, scope, ImpactKind.READ_ONLY, frozenset(), (),
             frozenset({"asset"}), no_financial_effect_reason="现有资产状态、期间或剩余值无需计提")
-    slots = frozenset({"asset", "depreciation", "voucher"})
+    slots = frozenset({"asset", EntityType.DEPRECIATION.value, "voucher"})
     if existing is not None:
         if existing.account_id != scope.account_id:
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details":"原折旧记录账套不一致"})
         move = _original_voucher(db, scope, existing, day,engine_type)
         return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, frozenset({day}), (), slots,
-            proven_replay_refs=(("asset", target), ("depreciation", RowRef(DEP, existing.id)),
+            proven_replay_refs=(("asset", target), (EntityType.DEPRECIATION.value, RowRef(DEP, existing.id)),
                               ("voucher", RowRef("account_moves", move.id))),
             source_refs=frozenset({target}))
     before = Decimal(str(getattr(asset,accumulated) or 0))
@@ -70,14 +70,14 @@ def _resolve(cmd,db,scope,engine_type=FixedAssetEngine):
             relation_refs=frozenset({target}), expected_attrs=(("period", cmd.period), ("amount_l2", amount),
                 ("accumulated_before_l2", before), ("accumulated_after_l2", after)), min_count=1, max_count=1),
         WritePermit("asset_depreciation_cache", ASSET, Operation.UPDATE, WriteRole.DERIVED,
-            row_refs=frozenset({target}), relation_slots=("depreciation",),
+            row_refs=frozenset({target}), relation_slots=(EntityType.DEPRECIATION.value,),
             fields=frozenset({accumulated,"updated_at"}),
             expected_attrs=((accumulated,after),), min_count=1, max_count=1),
         WritePermit("asset_snapshot", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
             relation_slots=("asset",), expected_attrs=(("entity_type", ASSET), ("action", "update")),
             min_count=0, max_count=1),
         WritePermit("depreciation_audit", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
-            relation_slots=("depreciation",), expected_attrs=(("entity_type", EntityType.DEPRECIATION.value),
+            relation_slots=(EntityType.DEPRECIATION.value,), expected_attrs=(("entity_type", EntityType.DEPRECIATION.value),
             ("operation", "create")), min_count=1, max_count=1),
     ]
     permits.extend(_bank_journal_permits(db, scope, day, financial_type=EntityType.DEPRECIATION,
@@ -103,7 +103,7 @@ def _read_result(cmd,db,result,scope,engine_type=FixedAssetEngine):
     if row is None:
         return tuple(proofs)
     move = _original_voucher(db,scope,row,period_end_date(cmd.period),engine_type)
-    proofs.extend((ResultProof("depreciation", RowRef(DEP, row.id), scope, True,
+    proofs.extend((ResultProof(EntityType.DEPRECIATION.value, RowRef(DEP, row.id), scope, True,
                                Decimal(str(result["amount"])) == row.amount_l2),
                    ResultProof("voucher", RowRef("account_moves", move.id), scope, True)))
     return tuple(proofs)

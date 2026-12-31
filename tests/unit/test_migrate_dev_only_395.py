@@ -34,7 +34,9 @@ def pristine_engine():
     engine, _session, cleanup = make_temp_file_db("mig395ok_", models_modules=ALL_MODEL_MODULES)
     from migrations.immutable_triggers import run as install_guards
     from migrations.ledger_identity import run as install_ledger_identity
+    from migrations.pending_confirms import run as install_pending_confirmations
     install_ledger_identity(engine)
+    install_pending_confirmations(engine)
     install_guards(engine)
     yield engine
     cleanup()

@@ -8,6 +8,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from test_support import command_session as command_fixtures
 
 from commands.base import dispatch
 from commands.project_commands import CreateProjectCostEntry, _assert_pending_labor_shape
@@ -15,6 +16,9 @@ from enums import LaborEngagement, ProjectCostEntryType, ProjectStatus
 from errors import BusinessError, ErrorCode
 from models import Project, ProjectCostEntry
 from tests.factories import ensure_default_account
+
+
+db = command_fixtures.signed_db
 
 
 def _project(db):

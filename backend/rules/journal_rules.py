@@ -14,6 +14,7 @@
 - JournalRule 校验科目结构，补充 AS-01 的盲区
 - 例：销售凭证必须用 6001（营业收入），如果误用 6051（其他业务收入），AS-01 不报错，但 JournalRule 会报错
 """
+from operation_result import EntityType
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -203,7 +204,7 @@ def enforce_journal_rules(db, move_id: int) -> None:
 
     from models_finance import AccountMove
     move = db.get(AccountMove, move_id)
-    if move is not None and move.move_type == "purchase_return":
+    if move is not None and move.move_type == EntityType.PURCHASE_RETURN.value:
         # Unlike the generic prefix-pattern check, this binds the actual
         # posted lines to the exact original order/voucher and return allocation.
         from services.purchase_return_source import verify_posted_purchase_return_layout

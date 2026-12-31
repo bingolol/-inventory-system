@@ -290,7 +290,7 @@ class TestWarningDecisionReadback:
         first_row = db.query(ReportWarning).filter_by(id=first).one()
         report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
             warning_id=first, expected_revision=0,
-            expected_fingerprint=first_row.fingerprint,
+            expected_fingerprint=report_contract.warning_decision_fingerprint(first_row),
             decision='must_fix', reason='金额不符',
         ), 'test')
 
@@ -435,7 +435,7 @@ class TestExplanationTemplate:
         warning = db.query(ReportWarning).filter_by(id=warning_id).one()
         report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
             warning_id=warning_id, expected_revision=0,
-            expected_fingerprint=warning.fingerprint,
+            expected_fingerprint=report_contract.warning_decision_fingerprint(warning),
             decision='verify', reason='核对累计口径', rule_ids=['RULE-IS-001'],
         ), 'test')
         preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
@@ -450,7 +450,7 @@ class TestExplanationTemplate:
         warning = db.query(ReportWarning).filter_by(id=warning_id).one()
         report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
             warning_id=warning_id, expected_revision=0,
-            expected_fingerprint=warning.fingerprint,
+            expected_fingerprint=report_contract.warning_decision_fingerprint(warning),
             decision='verify', reason='核对累计口径', rule_ids=['ACC-IS-001'],
         ), 'test')
         preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
@@ -466,7 +466,7 @@ class TestExplanationTemplate:
         warning = db.query(ReportWarning).filter_by(id=warning_id).one()
         report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
             warning_id=warning_id, expected_revision=0,
-            expected_fingerprint=warning.fingerprint,
+            expected_fingerprint=report_contract.warning_decision_fingerprint(warning),
             decision='verify', reason='核对累计口径',
             rule_ids=['ACC-IS-001', 'RULE-IS-001'],
         ), 'test')

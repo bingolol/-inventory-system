@@ -149,7 +149,7 @@ def adjust_facts(db,cmd,ledger_id):
         raise invalid("库存盘点只允许当前账本实际追踪库存的商品，服务项目无库存盘点")
     if cmd.quantity is None:raise invalid("目标数量必须明确")
     target=Decimal(str(cmd.quantity))
-    if not target.is_finite() or target<0 or target!=target.to_integral_value():raise invalid("盘点数量必须为非负整数")
+    if not target.is_finite() or target<0 or target!=target.to_integral_value():raise invalid("盘点数量不能为负，必须为整数")
     if not cmd.reason or not cmd.reason.strip():raise invalid("盘点实际原因必填")
     try:day=datetime.strptime(cmd.adjust_date,"%Y-%m-%d").date()
     except (ValueError,TypeError):raise invalid("盘点实际日期必须为 YYYY-MM-DD") from None
@@ -160,9 +160,9 @@ def adjust_facts(db,cmd,ledger_id):
     delta=target-old
     if not delta:raise invalid("实际盘点与当前库存相同，无库存或凭证调整；未入账")
     if delta>0:
-        unit=Decimal(str(cmd.unit_cost)) if cmd.unit_cost is not None and cmd.unit_cost>0 else (
-             average if average>0 else product.purchase_price_l3)
-        if unit is None or unit<=0:raise invalid("实物商品盘盈须明确有效估值成本")
+        unit = Decimal(str(cmd.unit_cost)) if cmd.unit_cost is not None else average
+        if unit is None or not unit.is_finite() or unit <= 0:
+            raise invalid("实物商品盘盈须明确有效估值成本，无账面平均成本时请填写实际估值单价")
         amount=line_amount_from(delta,unit)
     else:
         if inv is None or average<=0:

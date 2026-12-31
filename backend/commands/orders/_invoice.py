@@ -249,7 +249,7 @@ class CreateInvoice(Command):
 
     contract=CommandContract(impact=CREATE_INVOICE_IMPACT,
         validation=(ValidationCheck("正式票面唯一来源及实际业务事实",validate_create_invoice),),
-        audit=lambda cmd,db,result:(AuditRecord(operation="create",entity_type="invoice",entity_id=result.id,
+        audit=lambda cmd,db,result:(AuditRecord(operation="create",entity_type=EntityType.INVOICE.value,entity_id=result.id,
             detail=(f"创建发票 {result.invoice_no} ({result.direction}/{result.invoice_type})" if not result.is_red_invoice else
                     f"登记红字发票 {result.invoice_no} 原票#{result.related_original_invoice_id}，复核 {result.review_status_l1}，未正式冲红")),))
 
@@ -574,7 +574,7 @@ def _invoice_edit_date(cmd,db):
 @dataclass
 class UpdateInvoice(Command):
     contract=CommandContract(impact=UPDATE_INVOICE_IMPACT,validation=(ValidationCheck("同账原票、真实变更和属期",validate_update_invoice),),
-        audit=lambda cmd,db,result:(AuditRecord(operation="update",entity_type="invoice",entity_id=result.id,detail=cmd.audit_detail),))
+        audit=lambda cmd,db,result:(AuditRecord(operation="update",entity_type=EntityType.INVOICE.value,entity_id=result.id,detail=cmd.audit_detail),))
     business_date_field = _invoice_edit_date
     period_closed_action = "修改发票"
     invoice_id: int = 0
@@ -894,7 +894,7 @@ class UpdateInvoiceHandler(CommandHandler):
 class CertifyInvoice(Command):
     contract=CommandContract(impact=CERTIFY_INVOICE_IMPACT,validation=(ValidationCheck("实际原进项专票及认证日期",validate_certify_invoice),),
         idempotency=IdempotencyDecl(key="invoice_id",source="同账原发票不可变已认证日期与真实状态，日期不同拒绝"),
-        audit=lambda cmd,db,result:(AuditRecord(operation="update",entity_type="invoice",entity_id=result.id,detail=f"认证发票 {result.invoice_no} 实际日期 {cmd.certification_date}"),))
+        audit=lambda cmd,db,result:(AuditRecord(operation="update",entity_type=EntityType.INVOICE.value,entity_id=result.id,detail=f"认证发票 {result.invoice_no} 实际日期 {cmd.certification_date}"),))
 
     def replay_if_already_applied(self,db):
         return certify_replay(self,db)
@@ -978,7 +978,7 @@ class PostInvoiceSupplement(Command):
     business_date_field=supplement_day
     invoice_id:int=0
     contract=CommandContract(impact=SUPPLEMENT_IMPACT,validation=(ValidationCheck("已确认原发票与实际采购来源",validate_supplement_child),),
-        audit=lambda cmd,db,result:(AuditRecord(operation="create",entity_type="purchase_invoice_supplement",entity_id=result["invoice_id"],
+        audit=lambda cmd,db,result:(AuditRecord(operation="create",entity_type=EntityType.PURCHASE_INVOICE_SUPPLEMENT.value,entity_id=result["invoice_id"],
           detail=f"实际原采购#{result['purchase_order_id']}补票#{result['invoice_id']}价税分离，凭证#{result['move_id']}，进项{result['vat_input']}，存货调整{result['inventory_total']}，应付差额{result['payable_adjustment']}"),))
 
 
@@ -1313,9 +1313,9 @@ class ReverseInvoice(Command):
     contract=CommandContract(impact=REVERSE_INVOICE_IMPACT,validation=(ValidationCheck("同账原蓝红票、实际红票日及明确业务原次",validate_reverse_invoice),),
         idempotency=IdempotencyDecl(key="red_invoice_id",source="同账实际红票首次冲红原蓝票ID及不可变原次摘要"),
         confirmation=ConfirmationDecl(summary="{approval_summary}"),
-        audit=lambda cmd,db,result:(AuditRecord(operation="reverse",entity_type="invoice",entity_id=result["original_invoice"].id,
+        audit=lambda cmd,db,result:(AuditRecord(operation="reverse",entity_type=EntityType.INVOICE.value,entity_id=result["original_invoice"].id,
             detail=f"正式红票#{result['red_invoice'].id}冲减原蓝票#{result['original_invoice'].id} 实际记账日{result['red_invoice'].booked_date_l1}；原因{cmd.reason}",
-            business_source={"model":"invoice","id":result["original_invoice"].id,"red_invoice_id":result["red_invoice"].id,
+            business_source={"model":EntityType.INVOICE.value,"id":result["original_invoice"].id,"red_invoice_id":result["red_invoice"].id,
                              "fingerprint":red_request_fingerprint(cmd)}),))
 
     def replay_if_already_applied(self,db):
@@ -1375,9 +1375,9 @@ class PostRedInvoiceAdjustment(Command):
     original_invoice_id:int=0
     red_invoice_id:int=0
     contract=CommandContract(impact=POST_RED_ADJUSTMENT_IMPACT,validation=(ValidationCheck("实际原蓝票原红票与原行来源",validate_red_adjustment),),
-        audit=lambda cmd,db,result:(AuditRecord(operation="post_red_adjustment",entity_type="invoice",entity_id=result["red_invoice_id"],
+        audit=lambda cmd,db,result:(AuditRecord(operation="post_red_adjustment",entity_type=EntityType.INVOICE.value,entity_id=result["red_invoice_id"],
             detail=f"红票#{result['red_invoice_id']}实际原蓝票#{result['original_invoice_id']}按行记账，凭证#{result['move_id']}",
-            business_source={"model":"invoice","id":result["red_invoice_id"],"original_invoice_id":result["original_invoice_id"],"voucher_id":result["move_id"]}),))
+            business_source={"model":EntityType.INVOICE.value,"id":result["red_invoice_id"],"original_invoice_id":result["original_invoice_id"],"voucher_id":result["move_id"]}),))
 
 
 @register(PostRedInvoiceAdjustment)
@@ -1388,8 +1388,8 @@ class PostRedInvoiceAdjustmentHandler(CommandHandler):
         scope=actual_auth_scope(db,cmd.account_id,write=False)
         old,red,order,*_=red_line_facts(db,scope,cmd)
         details=cascade_red_lines(db,cmd.account_id,cmd.operator,old,red,order)
-        move=db.query(models.AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type="invoice",
-            source_id=red.id,is_reversal=False,state="posted",move_type="sale_return" if old.related_order_type=="sale_order" else "purchase_return").one_or_none()
+        move=db.query(models.AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.INVOICE.value,
+            source_id=red.id,is_reversal=False,state="posted",move_type=EntityType.SALE_RETURN.value if old.related_order_type=="sale_order" else EntityType.PURCHASE_RETURN.value).one_or_none()
         if move is None:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"没有实际按行红票财务凭证"})
         return {"red_invoice_id":red.id,"original_invoice_id":old.id,"move_id":move.id,"details":details}
 

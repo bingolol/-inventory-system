@@ -26,7 +26,7 @@ def _receipt_result_rows(db, scope, receipt_id):
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "收款原次缺实际到账流水"})
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
     moves = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,
-        source_type="receipt", source_id=receipt.id, state="posted", is_reversal=False).all()
+        source_type=EntityType.RECEIPT.value, source_id=receipt.id, state="posted", is_reversal=False).all()
     if len(moves) != 1:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "收款原次实际凭证未唯一核实"})
     return receipt, tx, moves[0]
@@ -100,12 +100,12 @@ def _resolve_receipt(cmd, db, scope: LedgerScope):
     from commands.cash_commands import prepare_receipt
 
     prior = cmd.replay_if_already_applied(db)  # existing receipt replay is a read-only result lookup
-    slots = frozenset({"receipt", "bank_transaction", "voucher"})
+    slots = frozenset({EntityType.RECEIPT.value, "bank_transaction", "voucher"})
     if prior is not None:
         receipt, tx, move = _receipt_result_rows(db, scope, prior["entity_id"])
         return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING,
                           frozenset({_day(receipt.receipt_date_l1)}), (), slots,
-                          proven_replay_refs=(("receipt", RowRef("receipts", receipt.id)),
+                          proven_replay_refs=((EntityType.RECEIPT.value, RowRef("receipts", receipt.id)),
                                               ("bank_transaction", RowRef("bank_transactions", tx.id)),
                                               ("voucher", RowRef("account_moves", move.id))))
     data = cmd.data
@@ -114,7 +114,7 @@ def _resolve_receipt(cmd, db, scope: LedgerScope):
     day = _day(data.receipt_date)
     bank_ref = RowRef("bank_accounts", data.bank_account_id)
     permits = [
-        WritePermit("receipt", "receipts", Operation.INSERT, WriteRole.FACT,
+        WritePermit(EntityType.RECEIPT.value, "receipts", Operation.INSERT, WriteRole.FACT,
                     result_slot="receipt", relation_refs=sources | {bank_ref},
                     min_count=1, max_count=1),
         WritePermit("bind_bank", "receipts", Operation.UPDATE, WriteRole.FACT,
@@ -123,29 +123,29 @@ def _resolve_receipt(cmd, db, scope: LedgerScope):
                     min_count=1, max_count=1),
         WritePermit("bank_fact", "bank_transactions", Operation.INSERT, WriteRole.FACT,
                     result_slot="bank_transaction", relation_refs=frozenset({bank_ref}),
-                    relation_slots=("receipt",), min_count=1, max_count=1),
+                    relation_slots=(EntityType.RECEIPT.value,), min_count=1, max_count=1),
         WritePermit("bank_balance", "bank_accounts", Operation.UPDATE, WriteRole.DERIVED,
                     row_refs=frozenset({bank_ref}), relation_slots=("bank_transaction",),
                     fields=frozenset({"balance_l4"}), min_count=1, max_count=1),
         WritePermit("receipt_audit", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
-                    relation_slots=("receipt",), expected_attrs=(("entity_type", "receipt"), ("operation", "create")),
+                    relation_slots=(EntityType.RECEIPT.value,), expected_attrs=(("entity_type", EntityType.RECEIPT.value), ("operation", "create")),
                     min_count=1, max_count=1),
         WritePermit("receipt_snapshot_audit", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
-                    relation_slots=("receipt",), expected_attrs=(("entity_type", "receipts"),),
+                    relation_slots=(EntityType.RECEIPT.value,), expected_attrs=(("entity_type", "receipts"),),
                     min_count=1, max_count=2),
     ]
     if sale is not None:
         sale_ref = RowRef("sale_orders", sale.id)
         permits.extend((
             WritePermit("sale_payment_status", "sale_orders", Operation.UPDATE, WriteRole.SETTLEMENT,
-                        row_refs=frozenset({sale_ref}), relation_slots=("receipt",),
+                        row_refs=frozenset({sale_ref}), relation_slots=(EntityType.RECEIPT.value,),
                         fields=frozenset({"payment_status"}), max_count=1),
             WritePermit("sale_snapshot_audit", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
                         relation_refs=frozenset({sale_ref}), expected_attrs=(("entity_type", "sale_orders"),), max_count=1),
         ))
     permits.extend(_bank_journal_permits(
         db, scope, day, financial_type=EntityType.RECEIPT,
-        source_type="receipt", source_slot="receipt",
+        source_type=EntityType.RECEIPT.value, source_slot="receipt",
         source_payload={"amount": data.amount, "partner_id": sale.customer_id if sale else None,
                         "bank_account_id": data.bank_account_id},
     ))
@@ -158,17 +158,17 @@ def _read_receipt(cmd, db, result, scope: LedgerScope):
     # The already-verified exact replay matcher supports historical timezone
     # key families. For current new/replay results, durable current owner and
     # actual bank/GL chain must still be proven independently.
-    exact = (receipt.source_type == "bank_entry" and receipt.source_id == tx.id
-             and tx.source_type == "receipt" and tx.source_id == receipt.id
+    exact = (receipt.source_type == EntityType.BANK_ENTRY.value and receipt.source_id == tx.id
+             and tx.source_type == EntityType.RECEIPT.value and tx.source_id == receipt.id
              and tx.bank_account_id == receipt.bank_account_id == cmd.data.bank_account_id
              and tx.transaction_type == "inflow" and tx.amount_l1 == receipt.amount_l1 == cmd.data.amount
              and _day(tx.transaction_date_l1) == _day(receipt.receipt_date_l1)
              and receipt.settled_entity_type == cmd.data.related_entity_type
              and receipt.settled_entity_id == cmd.data.related_entity_id)
-    return (ResultProof("receipt", RowRef("receipts", receipt.id), scope, exact),
+    return (ResultProof(EntityType.RECEIPT.value, RowRef("receipts", receipt.id), scope, exact),
             ResultProof("bank_transaction", RowRef("bank_transactions", tx.id), scope, exact),
             ResultProof("voucher", RowRef("account_moves", move.id), scope,
-                        move.date_l1 == _day(receipt.receipt_date_l1) and move.move_type == "receipt"))
+                        move.date_l1 == _day(receipt.receipt_date_l1) and move.move_type == EntityType.RECEIPT.value))
 
 
 def observe_receipt(db, records, scope: LedgerScope):
@@ -197,15 +197,15 @@ def observe_receipt(db, records, scope: LedgerScope):
     if receipt.account_id != scope.account_id:
         return tuple(writes), (*failures, ImpactViolation("WRONG_LEDGER_OR_IDENTITY", "receipts"))
     tx = db.get(BankTransaction, receipt.bank_transaction_id) if receipt.bank_transaction_id else None
-    if tx is None or tx.account_id != scope.account_id or tx.source_type != "receipt" or tx.source_id != receipt.id:
+    if tx is None or tx.account_id != scope.account_id or tx.source_type != EntityType.RECEIPT.value or tx.source_id != receipt.id:
         return tuple(writes), (*failures, ImpactViolation("UNOBSERVED_WRITE", detail="actual bank link not verified"))
     receipt_ref, tx_ref, bank_ref = RowRef("receipts", receipt.id), RowRef("bank_transactions", tx.id), RowRef("bank_accounts", tx.bank_account_id)
     day = _day(receipt.receipt_date_l1)
     source_refs = set()
     sale = None
-    if receipt.settled_entity_type == "sale_order":
+    if receipt.settled_entity_type == EntityType.SALE_ORDER.value:
         sale = db.get(SaleOrder, receipt.settled_entity_id)
-    elif receipt.settled_entity_type == "invoice":
+    elif receipt.settled_entity_type == EntityType.INVOICE.value:
         invoice = db.get(Invoice, receipt.settled_entity_id)
         if invoice is not None and invoice.account_id == scope.account_id:
             source_refs.add(RowRef("invoices", invoice.id))

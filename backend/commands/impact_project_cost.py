@@ -76,7 +76,11 @@ def _actual(db,scope,entry):
 
 
 def _prior(cmd,db,scope):
-    from commands.project_commands import _find_idempotent_entry,_normalize_idempotency_key,_verify_unpaid_outsource_replay
+    from commands.project_commands import (
+        _assert_pending_labor_shape, _find_idempotent_entry,
+        _normalize_idempotency_key, _verify_unpaid_outsource_replay,
+    )
+    _assert_pending_labor_shape(cmd.data)
     entry=_find_idempotent_entry(db,scope.account_id,_normalize_idempotency_key(cmd.data.idempotency_key))
     if entry is not None:
         _verify_unpaid_outsource_replay(db,scope.account_id,cmd.data,entry)

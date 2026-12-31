@@ -1,6 +1,7 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import { useAccountStore } from '../../src/stores/account'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -146,9 +147,9 @@ const PREVIEW_BLOCKED = {
 
 async function mountTab(rows = [ROW]) {
   financeApi.getOpeningBalances.mockResolvedValue(rows)
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   setActivePinia(pinia)
-  const acct=useAccountStore();acct.setAccounts([{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);acct.setCurrentAccount(1)
+  const acct=useAccountStore();setTestAccounts(acct, [{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);acct.setCurrentAccount(1)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

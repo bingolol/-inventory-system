@@ -1,17 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import {setActivePinia,createPinia} from 'pinia'
 import {fixtureLedger} from './ledgerScopeFixture'
 vi.mock('vue-router',()=>({useRouter:()=>({push:vi.fn()})}))
 
 // 月结详情的 ElMessage 第二参数曾被误传为 6000（EP 2.9 第二参数是 appContext），
 // 会抛 TypeError 被错误映射成网络失败。这里锁死调用形状：只传 options 对象。
 
-const messageMock = vi.fn()
-messageMock.success = vi.fn()
-messageMock.warning = vi.fn()
-messageMock.error = vi.fn()
-messageMock.info = vi.fn()
+const messageMock = vi.hoisted(() => Object.assign(vi.fn(), {
+  success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn(),
+}))
 
 vi.mock('element-plus', () => ({
   ElMessage: messageMock,

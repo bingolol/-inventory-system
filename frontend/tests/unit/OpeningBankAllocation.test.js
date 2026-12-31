@@ -1,6 +1,7 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import {beforeEach,it,expect,vi} from 'vitest'
 import {mount,flushPromises} from '@vue/test-utils'
-import {createPinia,setActivePinia} from 'pinia'
+import {setActivePinia} from 'pinia'
 import {createRouter,createMemoryHistory} from 'vue-router'
 import ElementPlus,{ElMessageBox} from 'element-plus'
 import OpeningBalanceTab from '../../src/components/OpeningBalanceTab.vue'
@@ -30,8 +31,8 @@ beforeEach(()=>{
   financeApi.getOpeningBalanceById.mockResolvedValue(bound)
 })
 async function open(){
-  const pinia=createPinia();setActivePinia(pinia)
-  const account=useAccountStore();account.instanceId='isolated-real';account.setAccounts([{id:5,ledger_uid:'c'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);account.setCurrentAccount('5')
+  const pinia=createLedgerPinia();setActivePinia(pinia)
+  const account=useAccountStore();account.instanceId='isolated-real';setTestAccounts(account, [{id:5,ledger_uid:'c'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);account.setCurrentAccount('5')
   useAuthStore().username='synthetic-admin'
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/:p(.*)*',component:{template:'<div/>'}}]})
   await router.push('/')

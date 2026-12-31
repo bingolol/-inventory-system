@@ -32,6 +32,7 @@ def _db(tmp_path, *, include_retained=True, include_blocker=False):
                                     date_l1 text, state text, ref text,
                                     source_type text, source_id integer,
                                     purchase_order_ref integer,
+                                    tax_declaration_id integer, account_period_id integer,
                                     amount_total_l2 numeric default 113,
                                     amount_untaxed_l2 numeric default 0,
                                     amount_tax_l2 numeric default 0,

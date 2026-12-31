@@ -3,6 +3,7 @@
 The shared dispatcher supplies the authenticated scope. This draft is not
 enabled until the T1/T5 integration and actual impact verifier are in place.
 """
+from operation_result import EntityType
 from datetime import date, datetime
 
 from commands.impact_contract import (
@@ -153,10 +154,9 @@ BANK_REGISTRATION_IMPACT = ImpactDecl(
 # the journal against an existing exact fact. Both use the same journal
 # template and durable impact adapter rather than a second set of accounts.
 def _bank_journal_permits(db, scope, day, direction=None, amount=None, *, original=None,
-                          financial_type=None, source_type="bank_entry", source_slot="bank_transaction",
+                          financial_type=None, source_type=EntityType.BANK_ENTRY.value, source_slot="bank_transaction",
                           source_payload=None):
     from engine_journal import JournalEngine
-    from operation_result import EntityType
     from commands.impact_runtime import verify_gl_ownership
 
     ledger_id = scope.gl_ledger_id
@@ -275,13 +275,13 @@ def _resolve_bank_posting(cmd, db, scope: LedgerScope):
     if recognized:
         tx, bank, existing = RecognizeBankTransactionHandler.resolve(cmd, db, lock=True)
         day, amount, kind = _day(tx.transaction_date_l1), tx.amount_l1, cmd.data.entry_type
-        audit_type, audit_slot = "bank_fee_entry", "voucher"
+        audit_type, audit_slot = EntityType.BANK_FEE_ENTRY.value, "voucher"
     else:
         _validate_new_bank_entry(cmd, db)
         bank = BankEngine(db, scope.account_id).require_account(cmd.bank_account_id, lock=True)
         day, amount, kind = _day(cmd.transaction_date), cmd.amount, cmd.entry_type
         existing = None
-        audit_type, audit_slot = "bank_entry", "bank_transaction"
+        audit_type, audit_slot = EntityType.BANK_ENTRY.value, "bank_transaction"
     if kind not in (BankEntryKind.BANK_FEE, BankEntryKind.INTEREST_INCOME):
         raise BusinessError(code=ErrorCode.BANK_ENTRY_KIND_INVALID,
                             data={"entry_type": kind, "valid_values_text": "interest_income / bank_fee"})
@@ -333,13 +333,13 @@ def _read_bank_posting(cmd, db, result, scope: LedgerScope):
                            and _d(tx.amount_l1) == _d(cmd.amount))
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
     moves = db.query(AccountMove).filter_by(
-        ledger_id=scope.gl_ledger_id, source_type="bank_entry", source_id=tx.id,
+        ledger_id=scope.gl_ledger_id, source_type=EntityType.BANK_ENTRY.value, source_id=tx.id,
         is_reversal=False, state="posted",
     ).all()
     if len(moves) != 1:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "银行流水应有且仅有一张有效原凭证"})
     move = moves[0]
-    voucher_ok = (move.move_type == "bank_fee_entry" and move.date_l1 == _day(tx.transaction_date_l1)
+    voucher_ok = (move.move_type == EntityType.BANK_FEE_ENTRY.value and move.date_l1 == _day(tx.transaction_date_l1)
                   and (not recognized or result["data"]["move_id"] == move.id))
     return (
         ResultProof("bank_transaction", RowRef("bank_transactions", tx.id), scope, exact),
@@ -549,14 +549,14 @@ def _read_bank_reverse(cmd, db, result, scope: LedgerScope):
         ResultProof("bank_transaction", RowRef("bank_transactions", original.id), scope,
                     original.is_reversed and result["bank_transaction_id"] == original.id),
         ResultProof("mirror", RowRef("bank_transactions", mirror_id), scope,
-                    mirror is not None and mirror.source_id == original.id and mirror.source_type == "reversal"),
+                    mirror is not None and mirror.source_id == original.id and mirror.source_type == EntityType.REVERSAL.value),
     ]
     move = original_bank_move(db, original)
     if move is not None:
         verify_gl_ownership(db, scope, move.ledger_id)
         reverse = db.query(AccountMove).filter_by(
             ledger_id=scope.gl_ledger_id, reversed_entry_id=move.id, is_reversal=True, state="posted",
-            source_type="bank_entry", source_id=original.id,
+            source_type=EntityType.BANK_ENTRY.value, source_id=original.id,
         ).all()
         if len(reverse) != 1:
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "冲红原次实际反向凭证未唯一落库"})
@@ -576,7 +576,7 @@ def observe_bank_reverse(db, records, scope: LedgerScope):
     for record in records:
         if record.get("table") == "bank_transactions" and record.get("operation") == "insert":
             mirror = get_bank_transaction(db, scope.account_id, record.get("row_id"))
-            if mirror is not None and mirror.source_type == "reversal":
+            if mirror is not None and mirror.source_type == EntityType.REVERSAL.value:
                 mirrored[mirror.id] = mirror
     for record in records:
         table = record.get("table")

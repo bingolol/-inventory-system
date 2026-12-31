@@ -362,8 +362,8 @@ def list_project_transfers(
             "unclosed_amount": float(unclosed),
         })
 
-    from finance_integration import get_existing_ledger
-    ledger = get_existing_ledger(db, account_id)
+    from services.finance_reads import existing_ledger
+    ledger = existing_ledger(db, account_id)
     if ledger is None:
         production_cost_balance = None
     else:

@@ -1,6 +1,7 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import TaxPaymentDifferenceBlock from '../../src/components/TaxPaymentDifferenceBlock.vue'
 import {
   declaredSourceText, displayOrUnknown, registeredSourceText,
@@ -33,7 +34,7 @@ const TAX_TYPE_LABELS = {
 }
 
 function mountWithEnums(component, options = {}) {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   setActivePinia(pinia)
   useEnumsStore(pinia).$patch({
     enums: {

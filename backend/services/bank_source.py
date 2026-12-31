@@ -543,7 +543,7 @@ def resolve_bank_sources(db, account_id, transactions):
         elif unknown:
             status = "unknown"
         elif status == "unclaimed" and active_refs:
-            status = "bank_entry" if move is not None else "linked_document"
+            status = EntityType.BANK_ENTRY.value if move is not None else "linked_document"
 
         source_refs = [refs[key] for key in sorted(refs)]
         source_ref = source_refs[0] if len(source_refs) == 1 else None
@@ -559,11 +559,11 @@ def resolve_bank_sources(db, account_id, transactions):
                 reason = ErrorCode.DATA_INTEGRITY_ERROR.value
             elif status == "conflict":
                 reason = ErrorCode.BANK_TRANSACTION_ALREADY_LINKED.value
-            elif status in ("reversed", "reversal"):
+            elif status in ("reversed", EntityType.REVERSAL.value):
                 reason = ErrorCode.BANK_TRANSACTION_REVERSED.value
             elif closed:
                 reason = ErrorCode.PERIOD_CLOSED.value
-            elif action == "reverse" and status not in ("unclaimed", "bank_entry"):
+            elif action == "reverse" and status not in ("unclaimed", EntityType.BANK_ENTRY.value):
                 reason = ErrorCode.BANK_TRANSACTION_ALREADY_LINKED.value
             elif action in ("recognize_interest", "recognize_fee", "create_unallocated_repayment"):
                 if status != "unclaimed":
@@ -606,7 +606,7 @@ def require_bank_source_status(db, tx, allowed_statuses):
     status = authority["status"]
     if status in allowed_statuses:
         return authority
-    if status in ("reversed", "reversal"):
+    if status in ("reversed", EntityType.REVERSAL.value):
         raise BusinessError(code=ErrorCode.BANK_TRANSACTION_REVERSED,
                             data={"bank_transaction_id": tx.id})
     if status == "unknown":

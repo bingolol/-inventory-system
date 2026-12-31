@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 from commands.base import dispatch
 from commands.report_evidence_commands import DeclareReportSubmissionCommand, RecordReportArchive
@@ -16,13 +17,17 @@ from tests.factories import ensure_default_account
 PERIOD_START, PERIOD_END = '2026-07-01', '2026-09-30'
 
 
+db = command_fixtures.signed_db
+
+
 @pytest.fixture
 def version(db):
     ensure_default_account(db, account_id=1)
+    from services.report_identity import report_fingerprint
+    snapshot = {"taxpayer_name": "虚构主体", "taxpayer_id": None, "period_end": PERIOD_END}
     row = ReportVersion(account_id=1, report_type='quarterly', reference_date=PERIOD_END,
         period_start=PERIOD_START, period_end=PERIOD_END, basis_note='T6 六态测试',
-        snapshot={'taxpayer_name': '虚构主体', 'taxpayer_id': None, 'period_end': PERIOD_END},
-        snapshot_sha256='0' * 64)
+        snapshot=snapshot, snapshot_sha256=report_fingerprint(snapshot))
     db.add(row)
     db.flush()
     return row

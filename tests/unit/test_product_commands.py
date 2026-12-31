@@ -4,45 +4,16 @@ import pytest
 from decimal import Decimal
 
 import models
-from database import SessionLocal, init_db, set_maintenance_mode
 from commands.base import dispatch
 from commands.product_commands import CreateProduct, AdjustInventory
 from errors import BusinessError, ErrorCode
 
 
-@pytest.fixture(autouse=True)
-def _init():
-    set_maintenance_mode(True)
-    init_db()
-    set_maintenance_mode(False)
-
 @pytest.fixture
-def command_db():
-    """专用 fixture：需要 SessionLocal、写令牌与默认账本种子，不能复用共享内存 fixture。
-
-    「未提交视图」语义：整条用例共享一个 savepoint 事务，测试里的 commit() 只提交
-    savepoint，夹具末尾连同外层事务一起回滚，不向工作区库留下任何行。
-    要验证「落库后另一会话/API 可见」，必须另用真提交夹具（tests/integration 的 client）。
-    """
-    from sqlalchemy.orm import Session
-    from database import _request_write_perm
-    token = _request_write_perm.set(True)
-    engine = SessionLocal.kw["bind"]
-    conn = engine.connect()
-    trans = conn.begin()
-    s = Session(bind=conn, join_transaction_mode="create_savepoint")
-    try:
-        from tests.factories import ensure_default_account
-        ensure_default_account(s, account_id=1)
-        yield s
-    finally:
-        s.close()
-        trans.rollback()
-        conn.close()
-        _request_write_perm.reset(token)
+def command_db(signed_db):
+    return signed_db
 
 
-# 此账本由上面的 command_db 专用 fixture 显式建立。
 ACCOUNT_ID = 1
 OPERATOR = "test"
 
@@ -81,7 +52,8 @@ class TestProductCommands:
         with pytest.raises(BusinessError) as exc:
             dispatch(AdjustInventory(
                 account_id=ACCOUNT_ID, operator=OPERATOR,
-                product_id=product.id, quantity=-5,
+                product_id=product.id, quantity=-5, adjust_date="2026-01-15",
+                idempotency_key="negative-adjustment",
                 reason="测试负库存",
             gain_account_code='6601'), command_db)
         # 钉错误码：只断「库存」二字时，任何含该词的错误都能让这条绿
@@ -94,6 +66,24 @@ class TestProductCommands:
         assert inv is None or inv.quantity_l4 == 0, (
             f"负库存被拒后库存不应变化：{None if inv is None else inv.quantity_l4}")
 
+    @pytest.mark.parametrize("cost", [None, 0, -1])
+    def test_gain_requires_source_when_no_stock_cost(self, command_db, cost):
+        """没有账面成本时不以商品档案中的参考进价代替实际盘盈估值。"""
+        product = dispatch(CreateProduct(
+            account_id=ACCOUNT_ID, operator=OPERATOR, name="待估值商品",
+            sku="UNCOSTED", purchase_price=19, sale_price=21, track_inventory=True,
+        ), command_db)
+        product_id = product.id
+        with pytest.raises(BusinessError) as failed:
+            dispatch(AdjustInventory(
+                account_id=ACCOUNT_ID, operator=OPERATOR, product_id=product_id,
+                quantity=3, adjust_date="2026-01-15", reason="核对仓库实物",
+                unit_cost=cost, gain_account_code="6601", idempotency_key="count-unpriced",
+            ), command_db)
+        assert failed.value.code == ErrorCode.VALIDATION_ERROR
+        assert "估值" in failed.value.data["details"]
+        assert command_db.query(models.StockMove).filter_by(product_id=product_id).count() == 0
+
     def test_adjustment_positive_ok(self, command_db):
         """正向库存调整正常执行"""
         product = dispatch(CreateProduct(
@@ -105,7 +95,8 @@ class TestProductCommands:
 
         result = dispatch(AdjustInventory(
             account_id=ACCOUNT_ID, operator=OPERATOR,
-            product_id=product.id, quantity=100,
+            product_id=product.id, quantity=100, unit_cost=10,
+            idempotency_key="positive-adjustment",
             adjust_date="2026-01-15",
             reason="初始化",
         gain_account_code='6601'), command_db)
@@ -200,11 +191,13 @@ class TestProductCommands:
             name="账本1商品", sku="SHARED-SKU",
             purchase_price=10, sale_price=20,
             track_inventory=True), command_db)
-        second = dispatch(CreateProduct(
-            account_id=2, operator=OPERATOR,
-            name="账本2商品", sku="SHARED-SKU",
-            purchase_price=10, sale_price=20,
-            track_inventory=True), command_db)
+        from test_support.command_session import signed_in
+        with signed_in(command_db, 2):
+            second = dispatch(CreateProduct(
+                account_id=2, operator=OPERATOR,
+                name="账本2商品", sku="SHARED-SKU",
+                purchase_price=10, sale_price=20,
+                track_inventory=True), command_db)
         command_db.commit()
         assert second.account_id == 2
         # 跨账本唯一性的正向判据：两个账本各留一条、SKU 都是原值

@@ -5,7 +5,7 @@
 """
 
 from decimal import Decimal
-from typing import List
+from typing import Callable, Iterable, List
 
 from sqlalchemy.orm import Session
 
@@ -103,15 +103,13 @@ class FinanceOrchestrator:
                 )
         return self.finance.reverse_purchase(order.id, force=force)
 
-    def batch_depreciate(self, period: str, *, operator: str) -> List[models.FixedAssetDepreciation]:
-        """批量只编排同一正式资产子命令；每笔拥有独立实际源影响框。"""
-        from commands.base import dispatch
-        from commands.fixed_asset_commands import DepreciateFixedAsset
-        from commands.impact_asset_depreciation import batch_targets
+    def batch_depreciate(
+        self, period: str, *, targets: Iterable[int], post: Callable[[int], dict],
+    ) -> List[models.FixedAssetDepreciation]:
+        """依次执行调用方的正式折旧动作，按本账、资产和期间读回每笔流水。"""
         rows = []
-        for asset_id in batch_targets(self.db, self.account_id, period):
-            result = dispatch(DepreciateFixedAsset(account_id=self.account_id, operator=operator,
-                asset_id=asset_id, period=period), self.db)
+        for asset_id in targets:
+            result = post(asset_id)
             if result["depreciation_id"] is not None:
                 rows.append(self.db.query(models.FixedAssetDepreciation).filter_by(
                     id=result["depreciation_id"], account_id=self.account_id, asset_id=asset_id,

@@ -39,10 +39,11 @@ describe('外部助手明确配对与公开配置',()=>{
   w.vm.enteredCode='12345678';await nextTick();await w.vm.approve()
   expect(api.approvePairing).toHaveBeenCalledWith(record.pairing_id,'12345678',expect.objectContaining({_boundLedgerRevision:1}))
   expect(w.vm.pending).toBeNull();expect(w.vm.enteredCode).toBe('')
-  expect(w.vm.notice).toContain('已核实')
+  expect(w.vm.notice).toContain('已批准')
+  expect(w.vm.notice).toContain('没有核实可用的本机 MCP 程序路径')
   expect(w.vm.configText).not.toContain('12345678')
   expect(w.vm.configText).not.toContain('isolated-unit')
-  expect(w.vm.configText).toContain('INVENTORY_MCP_PAIRING_ID')
+  expect(w.vm.configText).toBe('')
   w.unmount()
  })
  it('可写必须另确认；切到另一代际后不能发送原次批准',async()=>{
@@ -73,11 +74,7 @@ describe('外部助手明确配对与公开配置',()=>{
   }finally{confirmation.mockRestore();w.unmount()}
  })
  it('公开配置不允许带动态命令、Web token、错配ID或待批准状态',()=>{
-  const cfg=publicMcpConfigs(approved)
-  expect(cfg).toBeTruthy()
-  const entry=Object.values(JSON.parse(cfg.json).mcpServers)[0]
-  expect(entry.env).toEqual(launch.env)
-  expect(cfg.toml).toContain('[mcp_servers.inventory_'+record.pairing_id+'.env]')
+  expect(publicMcpConfigs(approved)).toBeNull()
   for(const bad of [{...approved,status:'pending'},{...approved,launch_config:{...launch,command:'cmd.exe'}},
       {...approved,launch_config:{...launch,env:{...launch.env,INVENTORY_MCP_ACCESS_TOKEN:'not-allowed'}}},
       {...approved,launch_config:{...launch,env:{...launch.env,INVENTORY_MCP_PAIRING_ID:'2'.repeat(32)}}}]){

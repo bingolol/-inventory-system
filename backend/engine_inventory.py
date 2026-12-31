@@ -344,7 +344,7 @@ class InventoryEngine:
     def _adjustment_identity_fields(source_type,identity):
         if identity is None:
             return {}
-        if source_type!="inventory_adjustment":
+        if source_type!=EntityType.INVENTORY_ADJUSTMENT.value:
             raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"盘点原次不能绑定其他库存来源"})
         key,fingerprint,target,approved=identity
         return {"adjustment_request_key":key,"adjustment_request_fingerprint":fingerprint,

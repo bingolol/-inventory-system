@@ -17,7 +17,7 @@ describe('月结 API 的 require_confirm 显式化', () => {
     expect(api.post).toHaveBeenCalledWith('/finance/month-close', {
       period: '2026-06',
       require_confirm: true,
-    })
+    }, undefined)
   })
 
   it('只有针对项目成本确认后才传 false', async () => {
@@ -26,6 +26,6 @@ describe('月结 API 的 require_confirm 显式化', () => {
     expect(api.post).toHaveBeenCalledWith('/finance/month-close', {
       period: '2026-06',
       require_confirm: false,
-    })
+    }, undefined)
   })
 })

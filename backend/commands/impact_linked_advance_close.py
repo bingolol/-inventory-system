@@ -186,8 +186,8 @@ def _observe(db,records,scope):
         if len(fresh)==1 and reversal is not None:
             day=reversal.date_l1
         elif len(fresh)==0:
-            source_types={"expense_direct":("expense",),"purchase_order":("purchase_order",),
-                          "fixed_asset":("fixed_asset","fixed_asset_purchase")}[facts["settled_entity_type"]]
+            source_types={"expense_direct":(EntityType.EXPENSE.value,),"purchase_order":(EntityType.PURCHASE_ORDER.value,),
+                          "fixed_asset":(EntityType.FIXED_ASSET.value,EntityType.FIXED_ASSET_PURCHASE.value)}[facts["settled_entity_type"]]
             reversals=db.query(AccountMove).filter(AccountMove.ledger_id==scope.gl_ledger_id,
                 AccountMove.source_type.in_(source_types),AccountMove.source_id==origin.id,
                 AccountMove.is_reversal.is_(True),AccountMove.state=="posted").all()

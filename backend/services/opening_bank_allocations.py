@@ -1,4 +1,6 @@
 """Canonical source facts for bank opening allocations; no posting/calculated balance shortcut."""
+from utils.price import ROUND_HALF_UP
+from operation_result import EntityType
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -27,10 +29,10 @@ def _money(value) -> Decimal:
     if not amount.is_finite() or amount < 0 or amount > Decimal("9999999999.99"):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "期初银行金额超出非负有效金额范围"})
-    if amount != amount.quantize(Q2):
+    if amount != amount.quantize(Q2, rounding=ROUND_HALF_UP):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "期初银行金额必须精确到分；不能以舍入消除差额"})
-    return amount.quantize(Q2)
+    return amount.quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _field(value, name):
@@ -182,7 +184,7 @@ def validate_binding_source(db, account_id, opening_id):
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED,
                             data={"period": opening.date_l1.strftime("%Y-%m"), "action": "绑定期初银行分配"})
     originals = db.query(AccountMove).filter_by(
-        ledger_id=ledger.id, source_type="opening_balance", source_id=opening.id,
+        ledger_id=ledger.id, source_type=EntityType.OPENING_BALANCE.value, source_id=opening.id,
         is_reversal=False, state="posted",
     ).all()
     if len(originals) != 1 or originals[0].date_l1 != opening.date_l1:
@@ -210,7 +212,7 @@ def validate_binding_source(db, account_id, opening_id):
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
     ).filter(AccountMove.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id,
              LedgerAccount.code == BANK_DEPOSITS, AccountMove.state == "posted",
-             or_(AccountMove.source_type != "opening_balance", AccountMove.source_type.is_(None))).first() is not None
+             or_(AccountMove.source_type != EntityType.OPENING_BALANCE.value, AccountMove.source_type.is_(None))).first() is not None
     if has_bank_tx or has_rec or has_other_bank_move:
         raise BusinessError(code=ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED,
                             data={"details": "期初之后已有银行业务或调节历史，不能自动回填分户；请核对并正式更正"})

@@ -35,9 +35,9 @@ def _resolve(cmd,db,scope):
            ("start_date_l1",prepared["start_date"]))
     permits=invoice+[
         WritePermit("asset_insert",ASSET,Operation.INSERT,WriteRole.FACT,result_slot="asset",
-            relation_slots=("invoice",),expected_attrs=attrs,min_count=1,max_count=1),
+            relation_slots=(EntityType.INVOICE.value,),expected_attrs=attrs,min_count=1,max_count=1),
         WritePermit("asset_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=("asset",),
-            expected_attrs=(("entity_type","fixed_asset"),("operation","create")),min_count=1,max_count=1),
+            expected_attrs=(("entity_type",EntityType.FIXED_ASSET.value),("operation","create")),min_count=1,max_count=1),
         WritePermit("asset_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=("asset",),
             expected_attrs=(("entity_type",ASSET),("action","create")),min_count=1,max_count=1)]
     payload=asset_invoice_journal_source(cmd,prepared)
@@ -45,7 +45,7 @@ def _resolve(cmd,db,scope):
     permits.extend(journal_plan(db,scope,day,EntityType.FIXED_ASSET_PURCHASE,payload,source_type=SOURCE,
         source_slot="asset",partner_slots={EntityType.FIXED_ASSET.value:"asset"},built_layout=layout))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({issue,day}),tuple(permits),
-                      frozenset({"asset","invoice","voucher"}))
+                      frozenset({"asset",EntityType.INVOICE.value,"voucher"}))
 
 
 def _actual(db,scope,asset_id,invoice_id=None):
@@ -65,7 +65,7 @@ def _actual(db,scope,asset_id,invoice_id=None):
 def _result(cmd,db,result,scope):
     asset,invoice,move=_actual(db,scope,result["asset"].id,result["invoice"].id)
     return (ResultProof("asset",RowRef(ASSET,asset.id),scope,True),
-            ResultProof("invoice",RowRef("invoices",invoice.id),scope,True),
+            ResultProof(EntityType.INVOICE.value,RowRef("invoices",invoice.id),scope,True),
             ResultProof("voucher",RowRef("account_moves",move.id),scope,True))
 
 
@@ -75,11 +75,11 @@ def _observe(db,records,scope):
         if record.get("table") in ("invoices","invoice_items","business_pdf_originals","purchase_invoice_discrepancies"):
             return True
         if record.get("table") in ("operation_logs","audit_logs"):
-            return record.get("after",{}).get("entity_type") in ("invoice","invoices","purchase_invoice_discrepancy")
+            return record.get("after",{}).get("entity_type") in (EntityType.INVOICE.value,"invoices","purchase_invoice_discrepancy")
         return False
     invoices=tuple(r for r in records if invoice_owned(r))
     asset_records=tuple(r for r in records if r.get("table")==ASSET or r.get("table") in ("operation_logs","audit_logs")
-                        and r.get("after",{}).get("entity_type") in ("fixed_asset",ASSET))
+                        and r.get("after",{}).get("entity_type") in (EntityType.FIXED_ASSET.value,ASSET))
     common=tuple(r for r in records if r not in invoices and r not in asset_records)
     iw,ie=observe_invoice_effects(db,invoices,scope)
     writes,failures=observe_bank_posting(db,common,scope,source_models={SOURCE:(models.FixedAsset,ASSET)},

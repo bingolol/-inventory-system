@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 from commands.base import (
@@ -33,6 +34,9 @@ from errors import BusinessError, ErrorCode
 # ═══════════════════════════════════════════════════════════
 # 1. 声明单自身：残缺形状构造即失败
 # ═══════════════════════════════════════════════════════════
+
+db = command_fixtures.signed_db
+
 
 def test_contract_requires_validation_or_waiver():
     with pytest.raises(RuntimeError, match="不能默认沉默"):

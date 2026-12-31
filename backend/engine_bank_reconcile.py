@@ -18,18 +18,6 @@ from models import OpeningBalanceBankAllocation
 
 logger = logging.getLogger("inventory")
 
-@reads(BankStatementLine.amount_l1)
-def fee_suggestion(line):
-    """Only a read-side hint, never authorization or a posting classification."""
-    import re
-    text = (line.description or "").lower()
-    if line.amount_l1 < 0 and ("手续费" in text or re.search(r"\b(?:bank fee|transfer fee|service charge|fee)\b", text)):
-        return "bank_fee"
-    if line.amount_l1 > 0 and ("结息" in text or "利息" in text or re.search(r"\binterest\b", text)):
-        return "interest_income"
-    return None
-
-
 def active_reconciliations(db, account_id, bank_account_id, period):
     return db.query(BankReconciliation).filter_by(account_id=account_id,
         bank_account_id=bank_account_id, period=period, superseded_by_id=None).all()

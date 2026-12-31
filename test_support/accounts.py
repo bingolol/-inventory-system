@@ -71,3 +71,16 @@ def current_account_id() -> int:
         return account.id
     finally:
         db.close()
+
+def initialize_test_chart(db, account_id):
+    """只在独立测试库显式初始化指定合成账的标准科目，保留夹具自设科目。"""
+    from workspace import get_test_run_id
+    from finance_integration import _initialize_empty_ledger_chart
+
+    assert get_test_run_id()
+    db.flush()
+    account = db.get(Account, account_id)
+    assert account is not None
+    ledger_id = _initialize_empty_ledger_chart(db, account)
+    db.flush()
+    return ledger_id

@@ -17,14 +17,14 @@ def account(db):
 
 @pytest.fixture
 def ledger(db, account):
-    l = Ledger(id=1, name="测试账本", type="company", code="test")
+    l = Ledger(id=1, account_uid=account.ledger_uid, name="测试账本", type="company", code="test")
     db.add(l)
     db.commit()
     return l
 
 
 @pytest.fixture
-def accts(db, ledger):
+def accts(db, ledger, account):
     seed = [
         ("1701", "无形资产", "asset"),
         ("1702", "累计摊销", "asset"),
@@ -38,6 +38,8 @@ def accts(db, ledger):
         db.add(a)
         db.flush()
         result[code] = a
+    from test_support.accounts import initialize_test_chart
+    initialize_test_chart(db, account.id)
     db.commit()
     return result
 

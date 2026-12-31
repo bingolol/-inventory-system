@@ -111,7 +111,7 @@ def _resolve(cmd,db,scope):
         config=FinanceEngine(db,scope.account_id)._account_config(day)
         tax=VAT_SMALL_SCALE if config["taxpayer_type"]=="small_scale" else VAT_OUTPUT
         codes=[MAIN_BUSINESS_INCOME,tax,ACCOUNTS_RECEIVABLE]
-        liability,partner,partner_type=ACCOUNTS_RECEIVABLE,order.customer_id or 0,"customer"
+        liability,partner,partner_type=ACCOUNTS_RECEIVABLE,order.customer_id or 0,EntityType.CUSTOMER.value
         optional=set()
     else:
         from services.purchase_effective_basis import effective_purchase_basis
@@ -225,8 +225,8 @@ def _observe(db,records,scope):
     if not records:return (),()
     if len(roots)!=1:return (),(ImpactViolation("UNOBSERVED_WRITE",detail="退货实际原件未唯一核实"),)
     root=roots[0];sale=root["table"]=="sale_returns"
-    ret_model=SaleReturn if sale else PurchaseReturn;kind="sale_return" if sale else "purchase_return"
-    order_model=models.SaleOrder if sale else models.PurchaseOrder;order_kind="sale_order" if sale else "purchase_order"
+    ret_model=SaleReturn if sale else PurchaseReturn;kind=EntityType.SALE_RETURN.value if sale else EntityType.PURCHASE_RETURN.value
+    order_model=models.SaleOrder if sale else models.PurchaseOrder;order_kind=EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value
     ret=db.get(ret_model,root["row_id"])
     order=db.get(order_model,ret.original_order_id) if ret else None
     if ret is None or ret.ledger_id!=scope.gl_ledger_id or order is None or order.account_id!=scope.account_id:

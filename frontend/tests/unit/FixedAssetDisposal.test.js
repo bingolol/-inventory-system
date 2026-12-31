@@ -1,6 +1,7 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import {beforeEach,describe,it,expect,vi} from 'vitest'
 import {mount,flushPromises} from '@vue/test-utils'
-import {createPinia,setActivePinia} from 'pinia'
+import {setActivePinia} from 'pinia'
 import {createRouter,createMemoryHistory} from 'vue-router'
 import {nextTick} from 'vue'
 import {useAccountStore} from '../../src/stores/account'
@@ -19,7 +20,7 @@ const bank={id:9,account_id:11,bank_name:'合成银行',account_number:'9000'}
 const row={...original,status:'报废'}
 const transfer={id:30,account_id:11,bank_account_id:9,related_entity_type:'fixed_asset_disposal',related_entity_id:12,transaction_type:'inflow',amount:'100',transaction_date:'2026-06-10T00:00:00',is_reversed:false,source_authority:{voucher_id:93}}
 async function page(){
- const pinia=createPinia();setActivePinia(pinia);const store=useAccountStore();store.setAccounts([acct]);store.setCurrentAccount(11)
+ const pinia=createLedgerPinia();setActivePinia(pinia);const store=useAccountStore();setTestAccounts(store, [acct]);store.setCurrentAccount(11)
  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:{template:'<div/>'}}]})
  await router.push('/')
  const w=mount(View,{global:{plugins:[pinia,router],directives:{loading:{}},stubs:{'el-dialog':{template:'<div><slot/><slot name="footer"/></div>'},'el-alert':true,'el-checkbox':true,'el-card':{template:'<div><slot/><slot name="header"/></div>'},'el-table':true,'el-table-column':true,'el-tag':true,'el-empty':true,'el-select':true,'el-option':true,'el-pagination':true,'el-input-number':true,'el-date-picker':true,'el-icon':true,'el-button':true,'el-input':true,'el-form':true,'el-form-item':true,'el-radio-group':true,'el-radio-button':true,'el-tooltip':true,'el-divider':true,'FlowGuidance':true,'FilterBar':true,'AccountingTip':true}}})
@@ -66,7 +67,7 @@ describe('固定资产处置真实到账',()=>{
   await w.vm.showDispose(original)
   w.vm.disposeForm.disposal_price=100;w.vm.disposeForm.disposal_date='2026-06-10';w.vm.disposeForm.bank_account_id=9
   await nextTick();w.vm.disposeForm.received_confirmed=true;await nextTick()
-  store.setAccounts([{...acct,lifecycle_revision:3}]);await nextTick();await w.vm.confirmDispose()
+  setTestAccounts(store, [{...acct,lifecycle_revision:3}]);await nextTick();await w.vm.confirmDispose()
   expect(fixed.disposeFixedAsset).not.toHaveBeenCalled()
   w.unmount()
  })

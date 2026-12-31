@@ -13,11 +13,13 @@
 from datetime import date
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import commands.month_end as month_end_mod
 import commands.month_end_preview as preview_mod
 import commands.reconciliation_summary as summary_mod
-from commands.month_end import MonthEndClose, MonthEndCloseHandler
+from commands.base import dispatch
+from commands.month_end import MonthEndClose
 from commands.reconciliation_summary import business_check_view
 from errors import BusinessError, ErrorCode
 from services.observation_period import (
@@ -27,6 +29,9 @@ from services.observation_period import (
 )
 from tests.factories import ensure_default_account
 from tests.unit.test_observation_period_484 import _bank, _item, _result
+
+
+db = command_fixtures.signed_db
 
 
 def _confirmed_business(*items):
@@ -156,7 +161,7 @@ class TestExecutionGate:
         cmd = MonthEndClose(account_id=1, operator="user", period="2026-06",
                             require_confirm=False)
         with pytest.raises(BusinessError) as exc_info:
-            MonthEndCloseHandler().handle(cmd, db)
+            dispatch(cmd, db)
 
         error = exc_info.value
         assert error.code == ErrorCode.VALIDATION_ERROR

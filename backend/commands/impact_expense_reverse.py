@@ -1,4 +1,5 @@
 """Expense reversal: real payment children, then original expense + linked advance child."""
+from operation_result import EntityType
 from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
 from commands.impact_cash_reverse import reversal_settlement_permits, observe_reversal_settlement
 from commands.impact_contract import (
@@ -99,10 +100,10 @@ def _child_resolve(cmd,db,scope):
         row_refs=frozenset({target}),relation_slots=("voucher",),
         fields=frozenset({"is_reversed","reversed_at"}),expected_attrs=(("is_reversed",True),),min_count=1,max_count=1),
         WritePermit("expense_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,
-            relation_slots=("expense",),expected_attrs=(("entity_type",EXPENSE),("action","update")),
+            relation_slots=(EntityType.EXPENSE.value,),expected_attrs=(("entity_type",EXPENSE),("action","update")),
             min_count=0,max_count=1),
         WritePermit("expense_reverse_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,
-            relation_slots=("expense",),expected_attrs=(("entity_type",SOURCE),("operation","reverse")),
+            relation_slots=(EntityType.EXPENSE.value,),expected_attrs=(("entity_type",SOURCE),("operation","reverse")),
             min_count=1,max_count=1)]
     permits.extend(_bank_journal_permits(db,scope,day,original=original,source_type=SOURCE,source_slot="expense"))
     permits.extend(reversal_settlement_permits(db,scope,original))
@@ -111,14 +112,14 @@ def _child_resolve(cmd,db,scope):
         children=(("CloseLinkedAdvance",RowRef("personal_advances",advance.id)),)
     names=frozenset(n for n,_ in children)
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.REVERSAL,frozenset({day}),tuple(permits),
-        frozenset({"expense","voucher"}),children=names,required_children=names,
+        frozenset({EntityType.EXPENSE.value,"voucher"}),children=names,required_children=names,
         required_child_counts=tuple((n,1) for n in names),required_child_sources=children,
         source_refs=frozenset({target}))
 
 
 def _child_result(cmd,db,result,scope):
     _parent_read(cmd,db,result,scope)
-    return (ResultProof("expense",RowRef(EXPENSE,cmd.expense_id),scope,True),
+    return (ResultProof(EntityType.EXPENSE.value,RowRef(EXPENSE,cmd.expense_id),scope,True),
         ResultProof("voucher",RowRef("account_moves",result["data"]["reversal_voucher_id"]),scope,True))
 
 

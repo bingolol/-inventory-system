@@ -60,7 +60,7 @@ def seeded_db(fresh_db):
     db.add(acc)
     db.flush()
 
-    ledger = Ledger(code=acc.code, name=acc.name, type=acc.type,
+    ledger = Ledger(account_uid=acc.ledger_uid, code=acc.code, name=acc.name, type=acc.type,
                     taxpayer_type_l3=acc.taxpayer_type_l3)
     db.add(ledger)
     db.flush()

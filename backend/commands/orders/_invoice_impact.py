@@ -1,4 +1,5 @@
 """Actual invoice fact effects, shared by canonical invoice and asset-invoice parents."""
+from operation_result import EntityType
 from types import SimpleNamespace
 import models
 from commands.impact_bank import _day
@@ -30,8 +31,8 @@ def _source_link(db,scope,typ,identity):
 
 
 def _target(cmd):
-    if getattr(cmd,"sale_order_action",None)=="link_existing":return "sale_order",cmd.related_order_id
-    if getattr(cmd,"purchase_order_action",None)=="link_existing":return "purchase_order",cmd.related_order_id
+    if getattr(cmd,"sale_order_action",None)=="link_existing":return EntityType.SALE_ORDER.value,cmd.related_order_id
+    if getattr(cmd,"purchase_order_action",None)=="link_existing":return EntityType.PURCHASE_ORDER.value,cmd.related_order_id
     return getattr(cmd,"related_order_type",None),getattr(cmd,"related_order_id",None)
 
 
@@ -58,7 +59,7 @@ def _red_line_refs(cmd,db,scope,original):
     return [line.get("original_invoice_item_id") for line in prep["normalized_lines"]]
 
 
-def invoice_insert_permits(cmd,db,scope,*,day,invoice_slot="invoice",original=None,financial=True):
+def invoice_insert_permits(cmd,db,scope,*,day,invoice_slot=EntityType.INVOICE.value,original=None,financial=True):
     role=WriteRole.FACT if financial else WriteRole.EVIDENCE
     original_ref=frozenset({RowRef("invoices",original.id)}) if original else frozenset()
     permits=[
@@ -69,7 +70,7 @@ def invoice_insert_permits(cmd,db,scope,*,day,invoice_slot="invoice",original=No
         WritePermit("invoice_link","invoices",Operation.UPDATE,role,row_slot=invoice_slot,relation_refs=original_ref,
             fields=frozenset({"related_order_id","related_order_type","review_status_l1","pdf_path"}),max_count=2),
         WritePermit("invoice_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=(invoice_slot,),
-            expected_attrs=(("entity_type","invoice"),("operation","create")),min_count=1,max_count=1),
+            expected_attrs=(("entity_type",EntityType.INVOICE.value),("operation","create")),min_count=1,max_count=1),
         WritePermit("invoice_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=(invoice_slot,),
             expected_attrs=(("entity_type","invoices"),),max_count=3)]
     line_refs=_red_line_refs(cmd,db,scope,original)
@@ -148,10 +149,10 @@ def _create_plan(cmd,db,scope):
     financial=not cmd.is_red_invoice
     permits=list(invoice_insert_permits(cmd,db,scope,day=day,original=original,financial=financial))
     if not financial:
-        return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),tuple(permits),frozenset({"invoice"}),
+        return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),tuple(permits),frozenset({EntityType.INVOICE.value}),
             no_financial_effect_reason="未正式入账红票只登记原蓝票/原行证据及复核状态，正式ReverseInvoice才允许财务和税务影响",
             source_refs=frozenset({RowRef("invoices",original.id)}))
-    dates={day};slots={"invoice"};children=[];child_sources=[];dynamic=[]
+    dates={day};slots={EntityType.INVOICE.value};children=[];child_sources=[];dynamic=[]
     target=_target(cmd); linked=_source_link(db,scope,*target)
     if linked:
         if isinstance(linked,models.SaleOrder):
@@ -164,14 +165,14 @@ def _create_plan(cmd,db,scope):
         permits=[replace(p,relation_refs=p.relation_refs|refs) if p.name=="invoice_link" else p for p in permits]
         # Only the actual purchase link action causes discrepancy evidence.
         if cmd.purchase_order_action=="link_existing":
-            difference=_discrepancy_permits(db,scope,linked,"invoice",cmd.amount_with_tax)
+            difference=_discrepancy_permits(db,scope,linked,EntityType.INVOICE.value,cmd.amount_with_tax)
             if difference:permits.extend(difference);slots.add("discrepancy")
             projected=_projection(cmd,target=target)
             if prepare_supplement_adjustment(db,scope.account_id,projected):
-                children.append("PostInvoiceSupplement");dynamic.append(("PostInvoiceSupplement","invoice"))
+                children.append("PostInvoiceSupplement");dynamic.append(("PostInvoiceSupplement",EntityType.INVOICE.value))
                 child_sources.append(("PostInvoiceSupplement",RowRef(linked.__tablename__,linked.id)))
     if cmd.sale_order_action=="auto_create" or cmd.purchase_order_action=="auto_create":
-        dates.add(_day(cmd.business_date));children.append("CreateOrder");dynamic.append(("CreateOrder","invoice"));slots.add("order")
+        dates.add(_day(cmd.business_date));children.append("CreateOrder");dynamic.append(("CreateOrder",EntityType.INVOICE.value));slots.add("order")
         if cmd.direction=="in" and cmd.payment_method==PaymentMethod.PRIVATE_ADVANCE:
             if cmd.advance_date is None:raise _bad("个人垫付实际日期必须明确")
             dates.add(_day(cmd.advance_date));children.append("CreatePersonalAdvance");slots.update(("order_voucher","advance"))
@@ -199,7 +200,7 @@ def _read_create(cmd,db,result,scope):
         and row.direction==cmd.direction and row.invoice_type==cmd.invoice_type and row.is_red_invoice==cmd.is_red_invoice
         and row.amount_with_tax_l1==cmd.amount_with_tax and row.tax_amount_l1==cmd.tax_amount and row.amount_without_tax_l1==cmd.amount_without_tax
         and _day(row.issue_date_l1)==_day(cmd.issue_date))
-    proofs=[ResultProof("invoice",RowRef("invoices",row.id),scope,True,exact)]
+    proofs=[ResultProof(EntityType.INVOICE.value,RowRef("invoices",row.id),scope,True,exact)]
     if cmd.is_red_invoice:
         proof=proofs[0];proofs[0]=ResultProof(proof.slot,proof.ref,scope,True,exact and row.related_original_invoice_id==cmd.related_original_invoice_id and row.booked_date_l1 is None)
         return tuple(proofs)
@@ -212,7 +213,7 @@ def _read_create(cmd,db,result,scope):
         if linked is None or linked.source_invoice_id!=row.id:raise _bad("实际发票未回连唯一真实原单")
         proofs.append(ResultProof("order",RowRef(linked.__tablename__,linked.id),scope,True,linked.auto_generated_from==row.invoice_no))
         if cmd.direction=="in" and cmd.payment_method==PaymentMethod.PRIVATE_ADVANCE:
-            moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type="purchase_order",
+            moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.PURCHASE_ORDER.value,
                 source_id=linked.id,state="posted",is_reversal=False).all()
             advances=db.query(models.PersonalAdvance).filter_by(account_id=scope.account_id,settled_entity_type="purchase_order",
                 settled_entity_id=linked.id,is_reversed=False).all()
@@ -231,7 +232,7 @@ def observe_invoice_effects(db,records,scope,*,financial=True,root_ids=None):
     roots=set(root_ids or ())
     roots.update(r["row_id"] for r in records if r["table"]=="invoices")
     if not roots:
-        roots.update(r["after"].get("entity_id") for r in records if r["table"]=="operation_logs" and r["after"].get("entity_type")=="invoice")
+        roots.update(r["after"].get("entity_id") for r in records if r["table"]=="operation_logs" and r["after"].get("entity_type")==EntityType.INVOICE.value)
     writes,errors=[],[]
     invoice_rows={i:db.query(models.Invoice).filter_by(id=i,account_id=scope.account_id).one_or_none() for i in roots if i}
     for r in records:
@@ -275,12 +276,12 @@ def observe_invoice_effects(db,records,scope,*,financial=True,root_ids=None):
             item=db.get(models.PurchaseInvoiceDiscrepancy,i)
             if item is None or item.account_id!=scope.account_id or item.invoice_id not in invoice_rows:
                 errors.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY",t,row));continue
-            order=_source_link(db,scope,"purchase_order",item.purchase_order_id)
+            order=_source_link(db,scope,EntityType.PURCHASE_ORDER.value,item.purchase_order_id)
             related={RowRef("invoices",item.invoice_id),RowRef(order.__tablename__,order.id)};role=WriteRole.EVIDENCE
             attrs=tuple((k,facts.get(k)) for k in ("invoice_total_l1","purchase_total_l1","difference_l1"))
         elif t in ("operation_logs","audit_logs") and op=="insert" and facts.get("account_id")==scope.account_id:
             role=WriteRole.AUDIT;kind=facts.get("entity_type");identity=facts.get("entity_id")
-            if kind in ("invoice","invoices") and identity in invoice_rows:
+            if kind in (EntityType.INVOICE.value,"invoices") and identity in invoice_rows:
                 related={RowRef("invoices",identity)}
             elif kind=="purchase_invoice_discrepancy":
                 item=db.get(models.PurchaseInvoiceDiscrepancy,identity)
@@ -363,13 +364,13 @@ def _update_plan(cmd,db,scope):
         fields.update(("change_type_l1","original_business_date_l1","change_date_l1","review_status_l1","review_reason_l1"))
     permitted=[
         WritePermit("invoice_update_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({ref}),
-          expected_attrs=(("entity_type","invoice"),("operation","update")),min_count=1,max_count=1),
+          expected_attrs=(("entity_type",EntityType.INVOICE.value),("operation","update")),min_count=1,max_count=1),
         WritePermit("invoice_update_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({ref}),
           expected_attrs=(("entity_type","invoices"),),max_count=3)]
     if fields:
         permitted.append(WritePermit("invoice_update","invoices",Operation.UPDATE,role,row_refs=frozenset({ref}),
           fields=frozenset(fields),max_count=4))
-    permitted.extend(_attachment_permit(db,scope,cmd.pdf_path,"invoice",existing=inv))
+    permitted.extend(_attachment_permit(db,scope,cmd.pdf_path,EntityType.INVOICE.value,existing=inv))
     date_fields=fields&_FINANCIAL_FIELDS
     only_cert=cmd.items is None and bool(date_fields) and date_fields<={"certification_status_l3","certification_date_l3"}
     dates=({_day(inv.issue_date_l1),_day(projected.issue_date_l1)} if financial and not only_cert else set())
@@ -390,11 +391,11 @@ def _update_plan(cmd,db,scope):
                   relation_refs=frozenset(refs),expected_attrs=(("quantity_l1",item["quantity"]),("original_invoice_item_id",original_id)),
                   min_count=1,max_count=1))
     linked=_source_link(db,scope,projected.related_order_type,projected.related_order_id)
-    slots={"invoice"};child_sources=[];children=frozenset()
+    slots={EntityType.INVOICE.value};child_sources=[];children=frozenset()
     cmd.expected_discrepancy=False
     changed_link=projected.related_order_type!=inv.related_order_type or projected.related_order_id!=inv.related_order_id
     if financial and linked is not None and (changed_link or cmd.related_order_id is not None):
-        discrepancy=_discrepancy_permits(db,scope,linked,"invoice",projected.amount_with_tax_l1,invoice_id=inv.id)
+        discrepancy=_discrepancy_permits(db,scope,linked,EntityType.INVOICE.value,projected.amount_with_tax_l1,invoice_id=inv.id)
         if discrepancy:permitted.extend(discrepancy);slots.add("discrepancy");cmd.expected_discrepancy=True
     if financial and linked is not None and prepare_supplement_adjustment(db,scope.account_id,projected):
         children=frozenset({"PostInvoiceSupplement"});dates.add(_day(projected.issue_date_l1))
@@ -421,7 +422,7 @@ def _read_update(cmd,db,result,scope):
     if cmd.items is not None:
         expected=sorted((i["product_id"],i["quantity"],i.get("original_invoice_item_id") or 0) for i in cmd.items)
         exact=exact and expected==sorted((i.product_id,i.quantity_l1,i.original_invoice_item_id or 0) for i in row.items)
-    proofs=[ResultProof("invoice",RowRef("invoices",row.id),scope,True,exact)]
+    proofs=[ResultProof(EntityType.INVOICE.value,RowRef("invoices",row.id),scope,True,exact)]
     if getattr(cmd,"expected_discrepancy",False):
         p=_discrepancy_proof(db,scope,row)
         if p is None:raise _bad("实际关联差额证据缺失")
@@ -467,8 +468,8 @@ def validate_certify_invoice(cmd,db):
 def _cert_plan(cmd,db,scope):
     inv=_invoice(db,scope,cmd.invoice_id);ref=RowRef("invoices",inv.id)
     if certify_replay(cmd,db) is not None:
-        return ImpactPlan(type(cmd).__name__,scope,ImpactKind.READ_ONLY,frozenset(),(),frozenset({"invoice"}),
-            proven_replay_refs=(("invoice",ref),),source_refs=frozenset({ref}),
+        return ImpactPlan(type(cmd).__name__,scope,ImpactKind.READ_ONLY,frozenset(),(),frozenset({EntityType.INVOICE.value}),
+            proven_replay_refs=((EntityType.INVOICE.value,ref),),source_refs=frozenset({ref}),
             no_financial_effect_reason="原发票已以同一实际认证日期登记，只返回原状态，不再入账")
     validate_certify_invoice(cmd,db)
     projected=_projection(cmd,inv);projected.certification_status_l3=CertificationStatus.CERTIFIED
@@ -476,20 +477,20 @@ def _cert_plan(cmd,db,scope):
     permits=(WritePermit("certify_invoice","invoices",Operation.UPDATE,WriteRole.FACT,row_refs=frozenset({ref}),
             fields=frozenset({"certification_status_l3","certification_date_l3"}),min_count=1,max_count=1),
         WritePermit("certify_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({ref}),
-            expected_attrs=(("entity_type","invoice"),("operation","update")),min_count=1,max_count=1),
+            expected_attrs=(("entity_type",EntityType.INVOICE.value),("operation","update")),min_count=1,max_count=1),
         WritePermit("certify_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({ref}),
             expected_attrs=(("entity_type","invoices"),),max_count=1))
     children=frozenset();sources=()
     if prepare_supplement_adjustment(db,scope.account_id,projected):
         linked=_source_link(db,scope,inv.related_order_type,inv.related_order_id)
         children=frozenset({"PostInvoiceSupplement"});dates.add(_day(inv.issue_date_l1));sources=(("PostInvoiceSupplement",ref),("PostInvoiceSupplement",RowRef(linked.__tablename__,linked.id)))
-    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset(dates),permits,frozenset({"invoice"}),source_refs=frozenset({ref}),
+    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset(dates),permits,frozenset({EntityType.INVOICE.value}),source_refs=frozenset({ref}),
         children=children,required_children=children,required_child_counts=(("PostInvoiceSupplement",1),) if children else (),required_child_sources=sources)
 
 
 def _read_cert(cmd,db,result,scope):
     inv=_invoice(db,scope,cmd.invoice_id)
-    return (ResultProof("invoice",RowRef("invoices",inv.id),scope,True,result.id==inv.id and
+    return (ResultProof(EntityType.INVOICE.value,RowRef("invoices",inv.id),scope,True,result.id==inv.id and
         inv.certification_status_l3==CertificationStatus.CERTIFIED and _day(inv.certification_date_l3)==_day(cmd.certification_date)),)
 
 

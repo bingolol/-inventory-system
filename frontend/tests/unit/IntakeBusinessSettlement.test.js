@@ -1,6 +1,7 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import IntakeBusiness from '../../src/components/IntakeBusiness.vue'
 import { useEnumsStore } from '../../src/stores/enums'
 
@@ -92,7 +93,7 @@ let pinia
 
 beforeEach(() => {
   vi.clearAllMocks()
-  pinia = createPinia()
+  pinia = createLedgerPinia()
   setActivePinia(pinia)
   const store = useEnumsStore(pinia)
   store.enums = ENUMS

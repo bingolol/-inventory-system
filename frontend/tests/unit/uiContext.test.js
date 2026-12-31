@@ -4,8 +4,8 @@ import api from '../../src/api'
 import {useAccountStore} from '../../src/stores/account'
 import {useAuthStore} from '../../src/stores/auth'
 vi.mock('../../src/api',()=>({default:{post:vi.fn()}}))
-const A={id:11,name:'甲测试',ledger_uid:'a'.repeat(32),lifecycle_revision:1,lifecycle_state:'active'}
-const B={id:22,name:'乙测试',ledger_uid:'b'.repeat(32),lifecycle_revision:1,lifecycle_state:'active'}
+const A={id:11,name:'甲测试',ledger_uid:'a'.repeat(32),lifecycle_revision:1,lifecycle_state:'active',membership_generation:'workspace_admin'}
+const B={id:22,name:'乙测试',ledger_uid:'b'.repeat(32),lifecycle_revision:1,lifecycle_state:'active',membership_generation:'workspace_admin'}
 let ui,a,auth
 beforeEach(async()=>{
   vi.resetModules();vi.useFakeTimers();vi.clearAllMocks();localStorage.clear()

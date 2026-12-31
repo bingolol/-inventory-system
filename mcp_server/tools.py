@@ -1771,7 +1771,7 @@ def _setup_basic_data_write(arguments: dict, *, preview: bool = False) -> dict:
                 "id": product.id, "name": product.name, "track_inventory": product.track_inventory_l3,
             })
         for partner_type, names, key in (
-            ("customer", customers, "customers"), ("supplier", suppliers, "suppliers"),
+            (EntityType.CUSTOMER.value, customers, "customers"), (EntityType.SUPPLIER.value, suppliers, "suppliers"),
         ):
             for name in names:
                 partner = step(CreatePartner, account_id=aid, partner_type=partner_type,
@@ -4690,7 +4690,7 @@ def _add_partner_write(arguments: dict, partner_type: str, *, preview: bool = Fa
 
 
 def _add_customer_write(arguments: dict, *, preview: bool = False) -> dict:
-    return _add_partner_write(arguments, "customer", preview=preview)
+    return _add_partner_write(arguments, EntityType.CUSTOMER.value, preview=preview)
 
 
 ADD_CUSTOMER_HINT = "只建立客户主数据，不生成凭证。"
@@ -4706,7 +4706,7 @@ def add_customer(arguments: dict) -> dict:
 
 
 def _add_supplier_write(arguments: dict, *, preview: bool = False) -> dict:
-    return _add_partner_write(arguments, "supplier", preview=preview)
+    return _add_partner_write(arguments, EntityType.SUPPLIER.value, preview=preview)
 
 
 ADD_SUPPLIER_HINT = "只建立供应商主数据，不生成凭证。"

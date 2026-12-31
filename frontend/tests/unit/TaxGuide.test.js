@@ -1,3 +1,4 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -33,11 +34,11 @@ const elStubs = { 'el-button': { template: '<button type="button" @click="$emit(
 
 // 挂到 document 上，保证 rememberPosition/恢复定位能 getElementById 找到模块
 async function mountGuide(path = '/period-end-tax?tab=guide&guidePeriod=2026-09', taxpayerType = 'general') {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
   await router.push(path)
   const store = useAccountStore(pinia)
-  store.setAccounts([{ id: 1, name: '测试账本', taxpayer_type: taxpayerType }])
+  setTestAccounts(store, [{ id: 1, name: '测试账本', taxpayer_type: taxpayerType }])
   store.setCurrentAccount(1)
   const wrapper = mount(TaxGuide, { attachTo: document.body, global: { plugins: [pinia, router], stubs: elStubs } })
   await flushPromises()
@@ -50,7 +51,7 @@ describe('办税引导', () => {
   it('经营者可以从进项确认切换到工资个税，并查看来源与核对要求', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/period-end-tax?tab=guide')
-    const wrapper = mount(TaxGuide, { global: { plugins: [createPinia(), router], stubs: elStubs } })
+    const wrapper = mount(TaxGuide, { global: { plugins: [createLedgerPinia(), router], stubs: elStubs } })
     expect(wrapper.text()).toContain('进项用途确认')
     expect(wrapper.text()).toContain('四川当前菜单待核实')
     expect(wrapper.text()).toContain('不会代替税务平台提交申报')
@@ -71,7 +72,7 @@ describe('办税引导', () => {
   it('四项引导均能显示操作与官方来源，系统检查入口可导航', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/period-end-tax?tab=guide')
-    const wrapper = mount(TaxGuide, { global: { plugins: [createPinia(), router], stubs: elStubs } })
+    const wrapper = mount(TaxGuide, { global: { plugins: [createLedgerPinia(), router], stubs: elStubs } })
     for (const topic of ['input', 'vat', 'income', 'salary']) {
       await wrapper.get(`button[data-topic="${topic}"]`).trigger('click')
       await flushPromises()
@@ -89,11 +90,11 @@ describe('办税引导', () => {
   })
 
   it('小规模账本可读数据并显示征收率说明，切回一般纳税人后提示移除', async () => {
-    const pinia = createPinia()
+    const pinia = createLedgerPinia()
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     const wrapper = mount(TaxGuide, { global: { plugins: [pinia, router], stubs: elStubs } })
     const store = useAccountStore(pinia)
-    store.setAccounts([{ id: 1, taxpayer_type: 'small_scale' }, { id: 2, taxpayer_type: 'general' }])
+    setTestAccounts(store, [{ id: 1, taxpayer_type: 'small_scale' }, { id: 2, taxpayer_type: 'general' }])
     store.setCurrentAccount(1)
     await flushPromises()
     expect(wrapper.text()).toContain('当前是小规模纳税人账本：进项抵扣类指引不适用，增值税按征收率申报')
@@ -108,9 +109,9 @@ describe('办税引导', () => {
   it('切换账本后忽略旧账本迟到结果，读取失败不显示旧金额', async () => {
     let finishOld
     loadTaxGuideContext.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
-    const pinia = createPinia()
+    const pinia = createLedgerPinia()
     const store = useAccountStore(pinia)
-    store.setAccounts([{ id: 1, name: '旧账本', taxpayer_type: 'general' }, { id: 2, name: '新账本', taxpayer_type: 'general' }])
+    setTestAccounts(store, [{ id: 1, name: '旧账本', taxpayer_type: 'general' }, { id: 2, name: '新账本', taxpayer_type: 'general' }])
     store.setCurrentAccount(1)
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/period-end-tax?tab=guide&guidePeriod=2026-09')

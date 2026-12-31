@@ -151,7 +151,7 @@ def _order_payload(db, order: models.PurchaseOrder, *, replay: bool) -> dict:
                          "amount":format(amount,"f"),"repayment_status":pa.repayment_status,"is_reversed":bool(pa.is_reversed)}
         if not replay:
             original["personal_advance"]={k:advance_state[k] for k in ("advance_id","advancer_name","advance_date","amount")}
-        elif original is None or original.get("personal_advance")!={k:advance_state[k] for k in ("advance_id","advancer_name","advance_date","amount")}:
+        elif original is None or original.get(EntityType.PERSONAL_ADVANCE.value)!={k:advance_state[k] for k in ("advance_id","advancer_name","advance_date","amount")}:
             raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_personal_advance_receipt",
                 "field_label":"原个人垫付首次成功回执，旧缺证仅待核不重录"})
     return {

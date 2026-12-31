@@ -6,17 +6,24 @@ purchase_order_action='auto_create'），禁止直接 CreateOrder。
 RED→GREEN loop 验证 Buyer 侧的采购行为能正确触发会计系统和库存引擎。
 """
 import pytest
+from test_support import command_session as command_fixtures
 from datetime import date
 from decimal import Decimal
 
 from models import Account, Product, PurchaseOrder, PurchaseItem
 from models_finance import (
-    Ledger, LedgerAccount, AccountMove, AccountMoveLine,
+    LedgerAccount, AccountMove, AccountMoveLine,
 )
 from commands.base import dispatch
+from test_support.command_session import signed_in
+from test_support.accounts import initialize_test_chart
+from models import Supplier
 from commands.orders import CreateInvoice, CancelOrder
 from models import StockMove
 from tests.factories import ensure_identity_baseline
+
+
+db = command_fixtures.command_session
 
 
 @pytest.fixture
@@ -26,34 +33,17 @@ def account(db):
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
+    db.add(Supplier(id=1, account_id=a.id, name="测试供应商"))
     db.commit()
-    return a
+    with signed_in(db, a.id):
+        yield a
 
 
 @pytest.fixture
-def ledger(db, account):
-    l = Ledger(id=1, name="测试账本", type="company", code="test")
-    db.add(l)
+def accts(db, account):
+    ledger_id = initialize_test_chart(db, account.id)
     db.commit()
-    return l
-
-
-@pytest.fixture
-def accts(db, ledger):
-    """创建采购单需要的科目"""
-    seed = [
-        ("1405", "库存商品", "asset"),
-        ("2202", "应付账款", "liability"),
-        ("222102", "应交增值税-进项税额", "liability"),
-    ]
-    result = {}
-    for code, name, atype in seed:
-        a = LedgerAccount(ledger_id=ledger.id, code=code, name=name, account_type=atype, is_leaf=True)
-        db.add(a)
-        db.flush()
-        result[code] = a
-    db.commit()
-    return result
+    return ledger_id
 
 
 @pytest.fixture
@@ -80,9 +70,9 @@ class TestPurchaseCreateTriggersAccounting:
             amount_without_tax=Decimal("100.00"),
             tax_amount=Decimal("13.00"),
             amount_with_tax=Decimal("113.00"),
-            counterparty_name="测试供应商",
-            issue_date="2026-06-01",
-            purchase_order_action="auto_create",
+            counterparty_name="测试供应商", partner_id=1,
+            issue_date="2026-06-01", business_date="2026-06-01",
+            purchase_order_action="auto_create", purpose="resale",
             items=[{
                 "product_id": product.id,
                 "quantity": 10,
@@ -158,9 +148,9 @@ class TestPurchaseCreateTriggersAccounting:
             amount_without_tax=Decimal("100.00"),
             tax_amount=Decimal("13.00"),
             amount_with_tax=Decimal("113.00"),
-            counterparty_name="测试供应商",
-            issue_date="2026-06-01",
-            purchase_order_action="auto_create",
+            counterparty_name="测试供应商", partner_id=1,
+            issue_date="2026-06-01", business_date="2026-06-01",
+            purchase_order_action="auto_create", purpose="resale",
             items=[{
                 "product_id": product.id,
                 "quantity": 10,
@@ -210,9 +200,9 @@ class TestPurchaseCreateTriggersAccounting:
             amount_without_tax=Decimal("100.00"),
             tax_amount=Decimal("13.00"),
             amount_with_tax=Decimal("113.00"),
-            counterparty_name="测试供应商",
-            issue_date="2026-06-01",
-            purchase_order_action="auto_create",
+            counterparty_name="测试供应商", partner_id=1,
+            issue_date="2026-06-01", business_date="2026-06-01",
+            purchase_order_action="auto_create", purpose="resale",
             items=[{
                 "product_id": product.id,
                 "quantity": 10,
@@ -248,36 +238,36 @@ class TestSmallScaleTaxpayerPurchase:
         db.add(acc)
         db.flush()
         ensure_identity_baseline(db, acc)
-        lgr = Ledger(id=2, name="小规模账本", type="company", code="small_test")
-        db.add(lgr)
-        for code, name, atype in [("1405", "库存商品", "asset"), ("2202", "应付账款", "liability")]:
-            db.add(LedgerAccount(ledger_id=lgr.id, code=code, name=name, account_type=atype, is_leaf=True))
+        initialize_test_chart(db, acc.id)
         prod = Product(id=2, account_id=2, name="测试商品2", sku="T-002",
                        purchase_price_l3=Decimal("10"), sale_price_l3=Decimal("20"),
                        track_inventory_l3=True)
         db.add(prod)
         db.commit()
 
-        invoice = dispatch(CreateInvoice(
-            account_id=acc.id,
-            operator="user",
-            invoice_no="TEST-INV-PUR-003",
-            direction="in",
-            invoice_type="ordinary",
-            tax_rate=Decimal("0.01"),
-            amount_without_tax=Decimal("100.00"),
-            tax_amount=Decimal("0.00"),
-            amount_with_tax=Decimal("100.00"),
-            counterparty_name="测试供应商",
-            issue_date="2026-06-01",
-            purchase_order_action="auto_create",
-            items=[{
-                "product_id": prod.id,
-                "quantity": 10,
-                "unit_price": "10.00",
-                "tax_rate": "0.01",
-            }],
-        certification_status='n_a', payment_method='company'), db)
+        db.add(Supplier(id=1, account_id=acc.id, name="测试供应商"))
+        db.commit()
+        with signed_in(db, acc.id):
+            invoice = dispatch(CreateInvoice(
+                account_id=acc.id,
+                operator="user",
+                invoice_no="TEST-INV-PUR-003",
+                direction="in",
+                invoice_type="ordinary",
+                tax_rate=Decimal("0.01"),
+                amount_without_tax=Decimal("100.00"),
+                tax_amount=Decimal("0.00"),
+                amount_with_tax=Decimal("100.00"),
+                counterparty_name="测试供应商", partner_id=1,
+                issue_date="2026-06-01", business_date="2026-06-01",
+                purchase_order_action="auto_create", purpose="resale",
+                items=[{
+                    "product_id": prod.id,
+                    "quantity": 10,
+                    "unit_price": "10.00",
+                    "tax_rate": "0.01",
+                }],
+            certification_status='n_a', payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id
@@ -319,9 +309,9 @@ class TestCancelPurchaseTriggersReversal:
             amount_without_tax=Decimal("100.00"),
             tax_amount=Decimal("13.00"),
             amount_with_tax=Decimal("113.00"),
-            counterparty_name="测试供应商",
-            issue_date="2026-06-01",
-            purchase_order_action="auto_create",
+            counterparty_name="测试供应商", partner_id=1,
+            issue_date="2026-06-01", business_date="2026-06-01",
+            purchase_order_action="auto_create", purpose="resale",
             items=[{
                 "product_id": product.id,
                 "quantity": 10,

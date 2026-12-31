@@ -176,7 +176,8 @@ class ReceivableEngine:
             return {}
 
         rows = self.db.query(
-            AccountMove.id, AccountMove.source_type, AccountMove.source_id, AccountMove.ledger_id,
+            AccountMove.id, AccountMove.source_type, AccountMove.source_id,
+            AccountMove.ledger_id, AccountMove.move_type,
         ).filter(AccountMove.id.in_(ids)).all()
 
         receipt_ids = {row.source_id for row in rows

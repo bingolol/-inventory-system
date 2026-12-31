@@ -1,3 +1,6 @@
+import { testBinding } from '../support/ledger-pinia'
+import { setActivePinia } from 'pinia'
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // P2：销售页快捷新建客户必须先重名确认，预载列表命中则直接复用。
@@ -15,6 +18,7 @@ const DUPLICATE_ERROR = {
 }
 
 beforeEach(() => {
+  setActivePinia(createLedgerPinia())
   vi.clearAllMocks()
   ElMessageBox.confirm.mockResolvedValue()
 })
@@ -34,7 +38,7 @@ describe('P2 销售页快捷新建客户', () => {
 
     await expect(ensureCustomerId({ name: '乙客户', partners, createFn })).resolves.toBe(9)
     expect(createFn).toHaveBeenCalledTimes(1)
-    expect(createFn).toHaveBeenCalledWith({ name: '乙客户', confirm_duplicate_name: false })
+    expect(createFn).toHaveBeenCalledWith({ name: '乙客户', confirm_duplicate_name: false }, testBinding)
     expect(partners).toContainEqual({ id: 9, name: '乙客户' })
   })
 
@@ -49,7 +53,7 @@ describe('P2 销售页快捷新建客户', () => {
     const [text, title] = ElMessageBox.confirm.mock.calls[0]
     expect(title).toBe('客户重名确认')
     expect(text).toContain('同名客户')
-    expect(createFn).toHaveBeenLastCalledWith({ name: '同名客户', confirm_duplicate_name: true })
+    expect(createFn).toHaveBeenLastCalledWith({ name: '同名客户', confirm_duplicate_name: true }, testBinding)
   })
 
   it('用户取消重名确认：抛取消标记，不二次提交', async () => {

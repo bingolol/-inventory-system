@@ -68,7 +68,7 @@ def ledger_db():
                       taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
     session.add(account)
     session.flush()
-    ledger = Ledger(code=account.code, name=account.name, type=account.type,
+    ledger = Ledger(account_uid=account.ledger_uid, code=account.code, name=account.name, type=account.type,
                     taxpayer_type_l3=account.taxpayer_type_l3)
     session.add(ledger)
     session.flush()

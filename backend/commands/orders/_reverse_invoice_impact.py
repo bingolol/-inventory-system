@@ -37,7 +37,7 @@ def _request(cmd):
 def _old(cmd,db):
     original,red=_actual(db,cmd.account_id,cmd.original_invoice_id,cmd.red_invoice_id)
     if red.booked_date_l1 is None:return None
-    logs=db.query(models.OperationLog).filter_by(account_id=cmd.account_id,entity_type="invoice",
+    logs=db.query(models.OperationLog).filter_by(account_id=cmd.account_id,entity_type=EntityType.INVOICE.value,
         entity_id=original.id,operation="reverse").all()
     exact=[l for l in logs if (l.business_source or {}).get("red_invoice_id")==red.id]
     if len(exact)!=1 or (exact[0].business_source or {}).get("fingerprint")!=_request(cmd):
@@ -61,12 +61,12 @@ def _facts(db,account,cmd):
     require_business_date_reached(day)
     if red.booked_date_l1 is not None or old.is_reversed:raise _bad("原票已经正式冲红或该红票原次已处理")
     if not cmd.reason or not cmd.reason.strip():raise _bad("实际红票冲红原因须明确")
-    change=red.change_type_l1 or "correction"
+    change=red.change_type_l1
     if change not in ("normal","correction","return","allowance"):raise _bad("红票业务变更性质未核")
     if change in ("return","allowance") and (red.change_date_l1 is None or _day(red.change_date_l1)>day):
         raise _bad("实物退货/折让必须有不晚于实际红票记账日的明确发生日期")
     order=_source_link(db,scope,old.related_order_type,old.related_order_id)
-    if order and old.related_order_type in ("sale_order","purchase_order"):
+    if order and old.related_order_type in (EntityType.SALE_ORDER.value,EntityType.PURCHASE_ORDER.value):
         order_day=_day(order.sale_date_l1 if old.related_order_type=="sale_order" else order.purchase_date_l1)
         if day<order_day or (red.original_business_date_l1 and _day(red.original_business_date_l1)!=order_day) or (
             red.change_date_l1 and _day(red.change_date_l1)<order_day):
@@ -78,9 +78,9 @@ def _facts(db,account,cmd):
         "amount_with_tax_l1","amount_without_tax_l1","tax_amount_l1"))
     children=[]
     if order is None:
-        if db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,source_type="invoice",source_id=old.id,state="posted").first():
+        if db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.INVOICE.value,source_id=old.id,state="posted").first():
             raise _bad("旧独立发票有实际财务凭证但原业务来源未核，不自动权宜冲回")
-    elif old.related_order_type in ("sale_order","purchase_order"):
+    elif old.related_order_type in (EntityType.SALE_ORDER.value,EntityType.PURCHASE_ORDER.value):
         if order.status==OrderStatus.CANCELLED:
             orig=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=old.related_order_type,
                   source_id=order.id,is_reversal=False,state="posted").all()
@@ -115,6 +115,9 @@ def _facts(db,account,cmd):
                 children.append(("PostRedInvoiceAdjustment",RowRef("invoices",red.id)))
                 children.append(("PostRedInvoiceAdjustment",RowRef(order.__tablename__,order.id)))
             elif whole_original:
+                # 整单取消是原凭证的镜像反向，必须满足 AS-15。异日退货需按确切票行独立入账。
+                if not red.items and day != order_day:
+                    raise _bad("红票日期与原单日期不同，缺少原发票行，不能直接冲回整单。请核对实际红票明细、原蓝票行及退货数量。")
                 active=(active_receipts_for_sale(db,account,order.id) if old.related_order_type=="sale_order" else
                         active_payments_for_purchase(db,account,order.id))
                 if active:raise _bad("原订单有实际有效收付款，红票不能证明资金已退；先按真实资金原次核对并正式处理，不自动把原期银行流水冲掉")
@@ -124,7 +127,7 @@ def _facts(db,account,cmd):
         if not single_full:raise _bad("部分费用红票需确切原费用和金额更正事实，不能整单冲回")
         if not order.is_reversed:children.append(("ReverseExpense",RowRef(order.__tablename__,order.id)))
         else:
-            moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type="expense",source_id=order.id,
+            moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.EXPENSE.value,source_id=order.id,
                 state="posted",is_reversal=False).all()
             if len(moves)!=1 or db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,reversed_entry_id=moves[0].id,is_reversal=True,state="posted").count()!=1:
                 raise _bad("原费用已冲红状态与真实原凭证链接未核")
@@ -132,7 +135,7 @@ def _facts(db,account,cmd):
         if not single_full:raise _bad("部分固定资产红票须正式资产原值更正，不能整卡冲回")
         if order.status!="已冲红":children.append(("ReverseFixedAssetPurchase",RowRef(order.__tablename__,order.id)))
         else:
-            moves=db.query(AccountMove).filter(AccountMove.ledger_id==scope.gl_ledger_id,AccountMove.source_type.in_(("fixed_asset","fixed_asset_purchase")),
+            moves=db.query(AccountMove).filter(AccountMove.ledger_id==scope.gl_ledger_id,AccountMove.source_type.in_((EntityType.FIXED_ASSET.value,EntityType.FIXED_ASSET_PURCHASE.value)),
                 AccountMove.source_id==order.id,AccountMove.state=="posted",AccountMove.is_reversal==False).all()
             if len(moves)!=1 or db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,reversed_entry_id=moves[0].id,is_reversal=True,state="posted").count()!=1:
                 raise _bad("已冲红资产状态与真实原购入凭证链接未核")
@@ -164,7 +167,7 @@ def _plan(cmd,db,scope):
         WritePermit("blue_state","invoices",Operation.UPDATE,WriteRole.SETTLEMENT,row_refs=frozenset({oref}),
           relation_refs=frozenset({rref}),fields=frozenset({"is_reversed","reversed_at"}),min_count=1 if full else 0,max_count=1),
         WritePermit("red_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=refs,
-          expected_attrs=(("entity_type","invoice"),("operation","reverse")),min_count=1,max_count=1),
+          expected_attrs=(("entity_type",EntityType.INVOICE.value),("operation","reverse")),min_count=1,max_count=1),
         WritePermit("red_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({rref}),max_count=2),
         WritePermit("blue_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({oref}),max_count=2))
     children=frozenset(name for name,_ in child_sources)
@@ -202,10 +205,10 @@ def _observe_parent(db,records,scope):
             role=WriteRole.AUDIT;dates=frozenset()
             if t=="operation_logs":
                 log=db.get(models.OperationLog,i)
-                if log is None or log.operation!="reverse" or log.entity_type!="invoice" or log.entity_id!=orig.id or (
+                if log is None or log.operation!="reverse" or log.entity_type!=EntityType.INVOICE.value or log.entity_id!=orig.id or (
                         log.business_source or {}).get("red_invoice_id")!=red.id:
                     errors.append(ImpactViolation("UNOBSERVED_WRITE",t,row));continue
-                attrs=(("entity_type","invoice"),("operation","reverse"))
+                attrs=(("entity_type",EntityType.INVOICE.value),("operation","reverse"))
         else:errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",t,row));continue
         related=refs if t!="audit_logs" else frozenset({RowRef("invoices",facts["entity_id"])})
         writes.append(ObservedWrite(t,row,Operation(op),role,scope,dates,r["changed_fields"],related,attributes=attrs))
@@ -220,7 +223,7 @@ def _line_facts(db,scope,cmd):
     from ._red_cascade import _sale_original_cost
     from ._invoice_impact import _source_link
     old,red=_actual(db,scope.account_id,cmd.original_invoice_id,cmd.red_invoice_id)
-    if not red.booked_date_l1 or not red.items or old.related_order_type not in ("sale_order","purchase_order"):
+    if not red.booked_date_l1 or not red.items or old.related_order_type not in (EntityType.SALE_ORDER.value,EntityType.PURCHASE_ORDER.value):
         raise _bad("必须真实原按行红票及其实际记账日")
     order=_source_link(db,scope,old.related_order_type,old.related_order_id)
     if order.status!=OrderStatus.COMPLETED:raise _bad("原订单未完成或已经整单作废")
@@ -229,7 +232,7 @@ def _line_facts(db,scope,cmd):
         source_id=order.id,state="posted",is_reversal=False).all()
     if len(moves)!=1 or db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,reversed_entry_id=moves[0].id,is_reversal=True,state="posted").first():
         raise _bad("实际原订单有效凭证未唯一核实")
-    if db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,source_type="invoice",source_id=red.id,state="posted").first():
+    if db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.INVOICE.value,source_id=red.id,state="posted").first():
         raise _bad("该红票已有原实际财务凭证，禁止重复")
     account=db.get(models.Account,scope.account_id)
     day=red.booked_date_l1
@@ -245,7 +248,7 @@ def _line_facts(db,scope,cmd):
     enable_vat=bool(effective and effective["vat"])
     if sale:
         from account_codes import ACCOUNTS_RECEIVABLE
-        liability,partner,partner_type,debits=ACCOUNTS_RECEIVABLE,order.customer_id or 0,"customer",{}
+        liability,partner,partner_type,debits=ACCOUNTS_RECEIVABLE,order.customer_id or 0,EntityType.CUSTOMER.value,{}
     input_rows={i.product_id:i for i in order.items};original_rows={i.id:i for i in old.items}
     if len(input_rows)!=len(order.items):raise _bad("原订单商品关系非唯一")
     allocation_rows=[];qty_products=set();cost_total=Decimal(0);cost_groups={};tax_total=Decimal(0);gross_total=Decimal(0);net_total=Decimal(0)
@@ -322,12 +325,12 @@ def _line_plan(cmd,db,scope):
         row_refs=frozenset({oref}),fields=frozenset({"payment_status"}),max_count=1),
         WritePermit("original_order_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({oref}),max_count=1),
         WritePermit("red_child_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=refs,relation_slots=("voucher",),
-          expected_attrs=(("entity_type","invoice"),("operation","post_red_adjustment")),min_count=1,max_count=1)]
+          expected_attrs=(("entity_type",EntityType.INVOICE.value),("operation","post_red_adjustment")),min_count=1,max_count=1)]
     for product,_,stock,allocation in allocs:
         related=refs|frozenset({RowRef("products",product.id)})
         permits.append(WritePermit(f"allocation_{product.id}","return_allocations",Operation.INSERT,WriteRole.FACT,relation_refs=related,
           expected_attrs=(("quantity",allocation.quantity),("current_cost",allocation.current_cost),("current_tax",allocation.current_tax),
-                          ("return_type","invoice"),("order_type",old.related_order_type)),
+                          ("return_type",EntityType.INVOICE.value),("order_type",old.related_order_type)),
           min_count=1,max_count=1))
         if stock is None:continue
         inv=db.query(models.Inventory).filter_by(account_id=scope.account_id,product_id=product.id).one_or_none()
@@ -335,18 +338,18 @@ def _line_plan(cmd,db,scope):
         permits.extend((
             WritePermit(f"red_stock_{product.id}","stock_moves",Operation.INSERT,WriteRole.FACT,relation_refs=related,
                  expected_attrs=(("source_type",old.related_order_type+"_reversal"),("quantity_l1",allocation.quantity if sale else -allocation.quantity),
-                                 ("total_cost_l2",allocation.current_cost),("cause_source_type","invoice")),min_count=1,max_count=1),
+                                 ("total_cost_l2",allocation.current_cost),("cause_source_type",EntityType.INVOICE.value)),min_count=1,max_count=1),
             WritePermit(f"red_cache_{product.id}","inventory",Operation.UPDATE,WriteRole.DERIVED,row_refs=frozenset({RowRef("inventory",inv.id)}),
                 relation_refs=related,fields=frozenset({"quantity_l4","total_value_l4","average_cost_l4","last_updated"}),min_count=1,max_count=1)))
     if sale:
         payload={"partner_id":partner,"total_with_tax":gross,"total_without_tax":net,"tax_amount":tax,"cost_return":cost,"taxpayer_type":taxpayer}
-        permits.extend(_bank_journal_permits(db,scope,day,financial_type=kind,source_type="invoice",source_slot="red",source_payload=payload))
+        permits.extend(_bank_journal_permits(db,scope,day,financial_type=kind,source_type=EntityType.INVOICE.value,source_slot="red",source_payload=payload))
     else:
         codes=[liability]+[code for code,amount in cost_groups.items() if amount>0]
         if tax:codes.append(VAT_INPUT)
         journal=JournalEngine(db);ids=[journal._get_leaf_account_id(scope.gl_ledger_id,code) for code in codes]
         layout=tuple((i,partner,partner_type) if code==liability else (i,None,None) for code,i in zip(codes,ids))
-        permits.extend(_journal_scope_permits(db,scope,day,kind,"PRET",ids,source_type="invoice",source_slot="red",line_layout=layout))
+        permits.extend(_journal_scope_permits(db,scope,day,kind,"PRET",ids,source_type=EntityType.INVOICE.value,source_slot="red",line_layout=layout))
     # Real zero tax line in sales template may have no balance movement.
     if sale and not tax:
         from account_codes import VAT_SMALL_SCALE,VAT_OUTPUT
@@ -367,8 +370,8 @@ def _line_read(cmd,db,result,scope):
     old,red=_actual(db,scope.account_id,cmd.original_invoice_id,cmd.red_invoice_id)
     from ._invoice_impact import _source_link
     order=_source_link(db,scope,old.related_order_type,old.related_order_id)
-    rows=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type="invoice",source_id=red.id,
-        state="posted",is_reversal=False,move_type="sale_return" if old.related_order_type=="sale_order" else "purchase_return").all()
+    rows=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.INVOICE.value,source_id=red.id,
+        state="posted",is_reversal=False,move_type=EntityType.SALE_RETURN.value if old.related_order_type=="sale_order" else EntityType.PURCHASE_RETURN.value).all()
     if len(rows)!=1:raise _bad("实际按行红票反向凭证非唯一")
     return (ResultProof("original",RowRef("invoices",old.id),scope,True,True),
         ResultProof("red",RowRef("invoices",red.id),scope,True,red.booked_date_l1==_day(red.issue_date_l1)),
@@ -412,7 +415,7 @@ def _observe_lines(db,records,scope):
                 dates=frozenset({_day(facts["return_date"])})
             elif t=="stock_moves":
                 if (facts.get("source_type")!=blue.related_order_type+"_reversal" or facts.get("source_id")!=red.id or
-                        facts.get("ref_source_id")!=order.id or facts.get("cause_source_type")!="invoice" or facts.get("cause_source_id")!=red.id):
+                        facts.get("ref_source_id")!=order.id or facts.get("cause_source_type")!=EntityType.INVOICE.value or facts.get("cause_source_id")!=red.id):
                     errors.append(ImpactViolation("UNOBSERVED_WRITE",t,row));continue
                 attrs=tuple((k,facts.get(k)) for k in ("source_type","quantity_l1","total_cost_l2","cause_source_type"))
                 dates=frozenset({_day(facts["move_date_l1"])})
@@ -424,12 +427,12 @@ def _observe_lines(db,records,scope):
         elif t==order.__tablename__ and i==order.id:role=WriteRole.SETTLEMENT
         elif t=="audit_logs" and facts.get("entity_type")==order.__tablename__ and facts.get("entity_id")==order.id:
             role=WriteRole.AUDIT;dates=frozenset()
-        elif t=="operation_logs" and facts.get("entity_type")=="invoice" and facts.get("entity_id")==red.id and facts.get("operation")=="post_red_adjustment":
+        elif t=="operation_logs" and facts.get("entity_type")==EntityType.INVOICE.value and facts.get("entity_id")==red.id and facts.get("operation")=="post_red_adjustment":
             log=db.get(models.OperationLog,i)
             if (log.business_source or {}).get("voucher_id")!=voucher.id or (log.business_source or {}).get("original_invoice_id")!=blue.id:
                 errors.append(ImpactViolation("UNOBSERVED_WRITE",t,row));continue
             related.add(RowRef("account_moves",voucher.id));role=WriteRole.AUDIT;dates=frozenset()
-            attrs=(("entity_type","invoice"),("operation","post_red_adjustment"))
+            attrs=(("entity_type",EntityType.INVOICE.value),("operation","post_red_adjustment"))
         else:errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",t,row));continue
         writes.append(ObservedWrite(t,row,Operation(op),role,scope,dates,r["changed_fields"],frozenset(related),attributes=attrs))
     return tuple(writes),tuple(errors)

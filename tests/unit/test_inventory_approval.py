@@ -3,16 +3,22 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
+from commands.base import dispatch
+from test_support.command_session import signed_in
 from commands.product_commands import (
-    AdjustInventory, AdjustInventoryHandler,
-    ApproveInventoryAdjustment, ApproveInventoryAdjustmentHandler,
-    ReverseInventoryAdjustment, ReverseInventoryAdjustmentHandler,
+    AdjustInventory,
+    ApproveInventoryAdjustment,
+    ReverseInventoryAdjustment,
 )
 from errors import BusinessError, ErrorCode
 from finance_integration import CHART_OF_ACCOUNTS
 from models import Account, Inventory, Product, StockMove
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+
+
+db = command_fixtures.command_session
 
 
 @pytest.fixture
@@ -26,7 +32,7 @@ def small_scale_account(db):
 
 @pytest.fixture
 def ledger(db, small_scale_account):
-    item = Ledger(id=1, name="小规模账本", type="company", code="ia-test",
+    item = Ledger(id=1, account_uid=small_scale_account.ledger_uid, name="小规模账本", type="company", code="ia-test",
                   taxpayer_type_l3="small_scale")
     db.add(item)
     db.commit()
@@ -63,16 +69,17 @@ def product(db, small_scale_account):
         source_id=0, move_date_l1=datetime(2026, 1, 1),
     ))
     db.commit()
-    return p
+    with signed_in(db, 1):
+        yield p
 
 
 def _adjust(db, quantity: int, approved: bool = False):
     cmd = AdjustInventory(
         account_id=1, operator="user", product_id=1, quantity=quantity,
-        reason="盘点", adjust_date="2026-06-15", unit_cost=100,
-        approved=approved,
+        reason="盘点", adjust_date="2026-06-15", unit_cost=100 if quantity > 100 else None,
+        approved=approved, idempotency_key="test-count-20260615-1",
     gain_account_code='6601')
-    return AdjustInventoryHandler().handle(cmd, db)
+    return dispatch(cmd, db)
 
 
 def _latest_adj_id(db):
@@ -133,7 +140,7 @@ class TestApprovalTransferOut:
         db.flush()
         adj_id = _latest_adj_id(db)
 
-        result = ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
+        result = dispatch(ApproveInventoryAdjustment(
             account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition=disposition, approve_date="2026-06-30",
         gain_account_code='6601'), db)
@@ -150,7 +157,7 @@ class TestApprovalTransferOut:
         db.flush()
         adj_id = _latest_adj_id(db)
 
-        result = ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
+        result = dispatch(ApproveInventoryAdjustment(
             account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="gain", approve_date="2026-06-30",
         gain_account_code='6601'), db)
@@ -166,7 +173,7 @@ class TestApprovalTransferOut:
         db.flush()
         adj_id = _latest_adj_id(db)
 
-        ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
+        dispatch(ApproveInventoryAdjustment(
             account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="gain", approve_date="2026-06-30",
             gain_account_code="6301",
@@ -180,15 +187,14 @@ class TestApprovalTransferOut:
         _adjust(db, 90)
         db.flush()
         adj_id = _latest_adj_id(db)
-        handler = ApproveInventoryAdjustmentHandler()
-        handler.handle(ApproveInventoryAdjustment(
+        dispatch(ApproveInventoryAdjustment(
             account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="management", approve_date="2026-06-30",
         gain_account_code='6601'), db)
         db.flush()
 
         with pytest.raises(BusinessError) as exc:
-            handler.handle(ApproveInventoryAdjustment(
+            dispatch(ApproveInventoryAdjustment(
                 account_id=1, operator="user", product_id=1, adj_id=adj_id,
                 disposition="management", approve_date="2026-06-30",
             gain_account_code='6601'), db)
@@ -200,7 +206,7 @@ class TestApprovalTransferOut:
         adj_id = _latest_adj_id(db)
 
         with pytest.raises(BusinessError) as exc:
-            ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
+            dispatch(ApproveInventoryAdjustment(
                 account_id=1, operator="user", product_id=1, adj_id=adj_id,
                 disposition="management", approve_date="2026-06-30",
             gain_account_code='6601'), db)
@@ -245,13 +251,14 @@ class TestReverseAfterApproval:
         _adjust(db, 90)
         db.flush()
         adj_id = _latest_adj_id(db)
-        ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
+        dispatch(ApproveInventoryAdjustment(
             account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="management", approve_date="2026-06-30",
         gain_account_code='6601'), db)
         db.flush()
 
-        ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
+        dispatch(ReverseInventoryAdjustment(
+            reason="复核原始清点单发现录入错误",
             account_id=1, operator="user", product_id=1, adj_id=adj_id,
         ), db)
         db.flush()
@@ -270,7 +277,8 @@ class TestReverseTwiceRejected:
         _adjust(db, 90)
         db.flush()
         adj_id = _latest_adj_id(db)
-        ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
+        dispatch(ReverseInventoryAdjustment(
+            reason="复核原始清点单发现录入错误",
             account_id=1, operator="user", product_id=1, adj_id=adj_id,
         ), db)
         db.flush()
@@ -281,7 +289,8 @@ class TestReverseTwiceRejected:
         ).count()
 
         with pytest.raises(BusinessError) as exc:
-            ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
+            dispatch(ReverseInventoryAdjustment(
+            reason="复核原始清点单发现录入错误",
                 account_id=1, operator="user", product_id=1, adj_id=adj_id,
             ), db)
         assert exc.value.code == ErrorCode.VALIDATION_ERROR

@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 from commands.base import dispatch
@@ -20,10 +21,15 @@ PERIOD = "2026-06"
 ACCOUNT_ID = 1
 
 
+db = command_fixtures.command_session
+
+
 @pytest.fixture
 def ledger(db):
     ensure_default_account(db, account_id=1)
-    return db.query(Ledger).filter(Ledger.code == "test").one()
+    from test_support.command_session import signed_in
+    with signed_in(db, 1):
+        yield db.query(Ledger).filter(Ledger.code == "test").one()
 
 
 def _period_row(db, ledger_id, period=PERIOD):

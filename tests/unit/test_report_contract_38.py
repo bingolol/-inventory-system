@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 from errors import BusinessError, ErrorCode
@@ -27,6 +28,9 @@ from utils.price import WAN_YUAN_QUANT
 
 
 ANCHOR = 'monthly:2026-09-01:2026-09-30'
+
+
+db = command_fixtures.signed_db
 
 
 def _account_id(db, ledger):
@@ -190,7 +194,7 @@ class TestWarningContract:
         warning_id = _import(db)['created'][0]
         warning = db.query(ReportWarning).filter_by(id=warning_id).one()
         data = ReportWarningDecisionInput(
-            warning_id=warning_id, expected_revision=0, expected_fingerprint=warning.fingerprint,
+            warning_id=warning_id, expected_revision=0, expected_fingerprint=report_contract.warning_decision_fingerprint(warning),
             decision='verify', reason='需要用户确认外部页面口径',
         )
         result = report_contract.decide_warning(db, 1, data, 'test')
@@ -211,7 +215,7 @@ class TestWarningContract:
                               type='company', taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
         db.flush()
         data = ReportWarningDecisionInput(
-            warning_id=warning_id, expected_revision=0, expected_fingerprint=warning.fingerprint,
+            warning_id=warning_id, expected_revision=0, expected_fingerprint=report_contract.warning_decision_fingerprint(warning),
             decision='verify', reason='测试跨账本',
         )
         with pytest.raises(BusinessError) as failure:
@@ -290,7 +294,7 @@ class TestBaselineAndExplanation:
         version = _version(db, report)
         first = report_contract.create_baseline(db, 1, ReportBaselineCreate(
             baseline_version_id=version.id, baseline_source='internal_report',
-            decision_type='use_as_baseline', scope='all',
+            decision_type='use_as_baseline', scope='balance_sheet',
             difference_items=[{'statement': 'balance_sheet', 'line_code': 'BS-39',
                                'baseline_amount': '0.00', 'current_amount': '200.00',
                                'difference': '200.00', 'reason': '历史未列示'}],

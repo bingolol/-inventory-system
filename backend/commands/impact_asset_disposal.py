@@ -53,7 +53,7 @@ def _resolve(cmd, db, scope):
                 fields=frozenset({"balance_l4"}), min_count=1, max_count=1),
         ))
     permits.append(WritePermit("source_receipt", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
-        relation_slots=("asset",), expected_attrs=(("entity_type", "fixed_asset"), ("operation", "dispose")),
+        relation_slots=("asset",), expected_attrs=(("entity_type", EntityType.FIXED_ASSET.value), ("operation", "dispose")),
         min_count=1, max_count=1))
     return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, frozenset({day}),
                       tuple(permits), frozenset(slots))

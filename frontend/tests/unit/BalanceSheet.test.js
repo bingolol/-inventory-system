@@ -1,6 +1,6 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import BalanceSheet from '../../src/components/BalanceSheet.vue'
 import financeApi from '../../src/api/finance'
 import { useAccountStore } from '../../src/stores/account'
@@ -152,9 +152,9 @@ const payload = {
 }
 
 function render() {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const store = useAccountStore(pinia)
-  store.setAccounts([{ id: 1, name: '虚构账本' }])
+  setTestAccounts(store, [{ id: 1, name: '虚构账本' }])
   store.setCurrentAccount(1)
   return mount(BalanceSheet, {
     global: {

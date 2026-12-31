@@ -1,6 +1,6 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import BalanceSheet from '../../src/components/BalanceSheet.vue'
 import IncomeStatement from '../../src/components/IncomeStatement.vue'
 import ReportFieldDrill from '../../src/components/ReportFieldDrill.vue'
@@ -87,9 +87,9 @@ describe('报表行下钻（#266）', () => {
 
   describe('资产负债表', () => {
     function renderBalanceSheet() {
-      const pinia = createPinia()
+      const pinia = createLedgerPinia()
       const store = useAccountStore(pinia)
-      store.setAccounts([{ id: 1, name: '虚构账本' }])
+      setTestAccounts(store, [{ id: 1, name: '虚构账本' }])
       store.setCurrentAccount(1)
       return mount(BalanceSheet, {
         global: {
@@ -154,9 +154,9 @@ describe('报表行下钻（#266）', () => {
 
   describe('利润表', () => {
     function renderIncomeStatement() {
-      const pinia = createPinia()
+      const pinia = createLedgerPinia()
       const store = useAccountStore(pinia)
-      store.setAccounts([{ id: 1, name: '虚构账本' }])
+      setTestAccounts(store, [{ id: 1, name: '虚构账本' }])
       store.setCurrentAccount(1)
       return mount(IncomeStatement, {
         props: { startDate: '2026-08-01', endDate: '2026-08-31' },
@@ -229,7 +229,7 @@ describe('ReportFieldDrill 组件（#266，B6-R 业务明细直显）', () => {
     return mount(ReportFieldDrill, {
       props: { fieldLabel: '货币资金', contributions },
       global: {
-        plugins: [createPinia()],
+        plugins: [createLedgerPinia()],
         stubs: {
           'el-table': elTableStub,
           'el-table-column': elTableColumnStub,

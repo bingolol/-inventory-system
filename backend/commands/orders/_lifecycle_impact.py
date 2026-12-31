@@ -37,7 +37,7 @@ def validate_cancel(cmd,db):
             raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"仅真实红票反向父可确定原单新冲红日"})
         red=db.query(models.Invoice).filter_by(id=cmd.red_invoice_id,account_id=cmd.account_id,is_red_invoice=True).one_or_none()
         original=db.query(models.Invoice).filter_by(id=frame.cmd.original_invoice_id,account_id=cmd.account_id,
-            related_order_id=order.id,related_order_type="sale_order" if cmd.order_type=="sale" else "purchase_order").one_or_none()
+            related_order_id=order.id,related_order_type=EntityType.SALE_ORDER.value if cmd.order_type=="sale" else EntityType.PURCHASE_ORDER.value).one_or_none()
         if not red or not original or red.related_original_invoice_id!=original.id or red.booked_date_l1 is None or _day(cmd.reversal_date)!=_day(red.booked_date_l1):
             raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"真实红票、原蓝票、原订单及记账日未唯一对应"})
     ensure_order_cancel_allowed(db,cmd.account_id,order,cmd.order_type,cmd.cash_handling)
@@ -124,7 +124,7 @@ def _cancel_plan(cmd,db,scope):
     # those exact prior partial rows are optional in the enclosing order frame.
     from models_finance import AccountPartialReconcile,AccountMoveLine
     cash_ids={m.id for m in db.query(AccountMove).filter(
-        AccountMove.ledger_id==scope.gl_ledger_id,AccountMove.source_type==("receipt" if sale else "payment"),
+        AccountMove.ledger_id==scope.gl_ledger_id,AccountMove.source_type==(EntityType.RECEIPT.value if sale else EntityType.PAYMENT.value),
         AccountMove.source_id.in_([c.id for c in cash]),AccountMove.is_reversal==False,AccountMove.state=="posted")}
     for p in reversal_settlement_permits(db,scope,move):
         if p.table=="account_partial_reconciles" and p.operation is Operation.DELETE and p.row_refs:
@@ -194,7 +194,7 @@ def _observe_cancel(db,records,scope):
     ids={(r["table"],r["row_id"]) for r in roots}
     if len(ids)!=1:return (),(ImpactViolation("UNOBSERVED_WRITE",detail="取消原单未唯一核实"),)
     table,identity=next(iter(ids));sale=table=="sale_orders";model=models.SaleOrder if sale else models.PurchaseOrder
-    kind="sale_order" if sale else "purchase_order"
+    kind=EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value
     order=db.get(model,identity)
     if order is None or order.account_id!=scope.account_id:
         return (),(ImpactViolation("WRONG_LEDGER_OR_IDENTITY",table),)
@@ -358,7 +358,7 @@ def _observe_draft(db,records,scope):
     root_tables={"sale_orders":"sale_order","purchase_orders":"purchase_order"}
     roots={(r["table"],r["row_id"]) for r in records if r.get("table") in root_tables}
     if not roots:
-        roots={(("sale_orders" if r["after"].get("entity_type")=="sale_order" else "purchase_orders"),r["after"].get("entity_id"))
+        roots={(("sale_orders" if r["after"].get("entity_type")==EntityType.SALE_ORDER.value else "purchase_orders"),r["after"].get("entity_id"))
                for r in records if r.get("table")=="operation_logs" and r["after"].get("entity_type") in root_tables.values()}
     if len(roots)!=1:return (),(ImpactViolation("UNOBSERVED_WRITE",detail="草稿原单实际身份不唯一"),)
     table,oid=next(iter(roots));sale=table=="sale_orders";ref=RowRef(table,oid)
@@ -425,11 +425,11 @@ def validate_confirm(cmd,db):
     if not order.items:raise BusinessError(ErrorCode.ORDER_EMPTY_ITEMS,data={"order_type":"销售单" if sale else "采购单"})
     if order.auto_generated_from:
         invoices=db.query(models.Invoice).filter_by(account_id=cmd.account_id,invoice_no=order.auto_generated_from,
-            related_order_type="sale_order" if sale else "purchase_order",related_order_id=order.id,
+            related_order_type=EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value,related_order_id=order.id,
             is_reversed=False,is_red_invoice=False).all()
         if len(invoices)!=1:
             raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_invoice","field_label":"同账原单唯一有效源发票"})
-    elif order.source_type=="invoice":
+    elif order.source_type==EntityType.INVOICE.value:
         raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_invoice","field_label":"已明示发票来源的原订单凭据"})
 
 
@@ -487,7 +487,7 @@ def _confirm_plan(cmd,db,scope):
         codes=[ACCOUNTS_RECEIVABLE,MAIN_BUSINESS_INCOME,tax]
         if positive_cost:codes.extend((MAIN_BUSINESS_COST,INVENTORY_GOODS))
         ids=[journal._get_leaf_account_id(scope.gl_ledger_id,code) for code in codes]
-        layout=tuple((identity,partner or 0,"customer") if code==ACCOUNTS_RECEIVABLE else (identity,None,None)
+        layout=tuple((identity,partner or 0,EntityType.CUSTOMER.value) if code==ACCOUNTS_RECEIVABLE else (identity,None,None)
                      for code,identity in zip(codes,ids))
         permits.extend(_journal_scope_permits(db,scope,day,EntityType.SALE_ORDER,"SALE",ids,
             source_type=kind,source_slot="order",line_layout=layout))

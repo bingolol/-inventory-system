@@ -1,5 +1,6 @@
 """单元测试公共 fixture — 共享测试数据库"""
 import pytest
+from test_support.command_session import command_session as command_session, signed_db as signed_db
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool

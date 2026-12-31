@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+from account_codes import ACCOUNTS_PAYABLE
 import logging
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
@@ -224,7 +225,7 @@ def prepare_supplement_adjustment(db, account_id: int, invoice):
     if vat_input == 0 and payable_adjustment == 0 and inventory_total == 0:
         return None
 
-    if payable_adjustment and liability!="2202":
+    if payable_adjustment and liability!=ACCOUNTS_PAYABLE:
         raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"原采购不是供应商应付责任，补票实际含税差额须先核对垫付人/责任变化，不凭2202猜负债"})
     # ── 存货/费用分摊：按采购行含税金额占比，尾差给最后一项 ──
     po_gross = _required_money(purchase_order.total_price_l1,
@@ -239,7 +240,7 @@ def prepare_supplement_adjustment(db, account_id: int, invoice):
         tracked = bool(product.track_inventory_l3)
         if tracked:
             original_rows=db.query(models.StockMove).filter_by(account_id=account_id,product_id=product.id,
-                                                              source_type="purchase_order",source_id=purchase_order.id).all()
+                                                              source_type=EntityType.PURCHASE_ORDER.value,source_id=purchase_order.id).all()
             if len(original_rows)!=1 or original_rows[0].total_cost_l2 is None or original_rows[0].quantity_l1!=item.quantity_l1:
                 raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_stock_move","field_label":"实际原采购唯一库存成本流水"})
             stock=original_rows[0]
@@ -285,7 +286,7 @@ def prepare_supplement_adjustment(db, account_id: int, invoice):
     if any(code not in debit_codes for code,amount in account_amounts.items() if amount):
         raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"补票成本科目与原采购实际凭证不同，先核对不能猜"})
     source = {
-        "partner_id": partner if liability=="2202" else purchase_order.supplier_id,
+        "partner_id": partner if liability==ACCOUNTS_PAYABLE else purchase_order.supplier_id,
         "vat_input": vat_input,
         "inventory_adjustments": [
             {"account_code": code, "amount": amount}

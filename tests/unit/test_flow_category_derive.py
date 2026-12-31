@@ -29,6 +29,9 @@ from operation_result import EntityType
 BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
 
 
+
+
+
 class TestDeriveFlowCategory:
     def test_full_mapping_table(self):
         """业务事实类型 → 分类映射全表（#216 拍定口径）"""
@@ -114,13 +117,8 @@ class TestManualCashFlowCommand:
     """
 
     @pytest.fixture
-    def seeded(self, db):
-        from models import Account
-
-        db.add(Account(id=1, name="手动流水测试", type="company", code="flowmanual",
-                       taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
-        db.flush()
-        return db
+    def seeded(self, signed_db):
+        return signed_db
 
     def _create(self, db, *, type_, counter_account_code):
         return dispatch(CreateCashFlowTransaction(

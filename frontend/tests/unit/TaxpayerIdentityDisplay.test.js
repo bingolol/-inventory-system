@@ -1,6 +1,7 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { setActivePinia, createPinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 
 // #334 回归：纳税人身份显示三态化——unverified（列值缺失/非申报身份值）必须显示
 // 「身份待核实」，不得折叠成「小规模纳税人」等具体身份（未知不折算成具体值）。
@@ -74,7 +75,7 @@ describe('taxpayerIdentityLabel 三态映射', () => {
 
 describe('AccountSettingsPanel 纳税人身份三态', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
+    setActivePinia(createLedgerPinia())
     localStorage.clear()
   })
 
@@ -82,7 +83,7 @@ describe('AccountSettingsPanel 纳税人身份三态', () => {
     const store = useAccountStore()
     const account = { id: 1, name: '测试账本', type: 'company' }
     if (taxpayerType !== undefined) account.taxpayer_type = taxpayerType
-    store.setAccounts([account])
+    setTestAccounts(store, [account])
     store.setCurrentAccount(1)
     const AccountSettingsPanel = (await import('../../src/components/AccountSettingsPanel.vue')).default
     const wrapper = mount(AccountSettingsPanel, { global: { stubs: elStubs } })
@@ -123,7 +124,7 @@ describe('AccountSettingsPanel 纳税人身份三态', () => {
 
 describe('Layout 侧栏身份三态', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
+    setActivePinia(createLedgerPinia())
     localStorage.clear()
     localStorage.setItem('auth_access_token', 'tok')
     localStorage.setItem('auth_refresh_token', 'ref')
@@ -135,8 +136,8 @@ describe('Layout 侧栏身份三态', () => {
     const account = { id: 1, name: '测试账本', type }
     if (taxpayerType !== undefined) account.taxpayer_type = taxpayerType
     // Layout onMounted 会用 getAccounts 的返回覆盖 store；mock 返回同一账本避免被清空
-    getAccountsMock.mockResolvedValue([account])
-    store.setAccounts([account])
+    setTestAccounts(store, [account])
+    getAccountsMock.mockResolvedValue([...store.accounts])
     store.setCurrentAccount(1)
     const wrapper = mount(Layout, { shallow: true, global: { stubs: elStubs } })
     await flushPromises()

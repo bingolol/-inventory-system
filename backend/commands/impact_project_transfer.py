@@ -122,7 +122,8 @@ def _resolve(cmd,db,scope):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"红冲日期不得早于原结转实际日期"})
         permits=[WritePermit("reverse_batch",TABLE,Operation.UPDATE,WriteRole.FACT,
             row_refs=frozenset({target}),relation_slots=("voucher",),fields=frozenset({"status"}),
-            expected_attrs=(("status","reversed"),),min_count=1,max_count=1),
+            expected_attrs=(("amount_l1",batch.amount_l1),("entry_count",len(items)),
+                            ("status","reversed")),min_count=1,max_count=1),
             WritePermit("reverse_batch_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,
                 relation_slots=("batch",),expected_attrs=(("entity_type",SOURCE),("operation","reverse")),min_count=1,max_count=1)]
         permits.extend(_bank_journal_permits(db,scope,day,original=original,source_type=SOURCE,source_slot="batch"))
@@ -146,7 +147,9 @@ def _resolve(cmd,db,scope):
         relation_refs=frozenset({project_ref}),expected_attrs=(("amount_l1",amount),("entry_count",len(entries)),
             ("status","posted")),min_count=1,max_count=1),
         WritePermit("bind_transfer_voucher",TABLE,Operation.UPDATE,WriteRole.FACT,row_slot="batch",
-            relation_slots=("voucher",),fields=frozenset({"voucher_ref"}),min_count=1,max_count=1),
+            relation_slots=("voucher",),fields=frozenset({"voucher_ref"}),
+            expected_attrs=(("amount_l1",amount),("entry_count",len(entries)),
+                            ("status","posted")),min_count=1,max_count=1),
         WritePermit("transfer_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,
             relation_slots=("batch",),expected_attrs=(("entity_type",SOURCE),("operation","create")),min_count=1,max_count=1)]
     for entry in entries:
@@ -192,6 +195,10 @@ def _observe(db,records,scope):
         if table==TABLE:
             related={RowRef("projects",project.id)}
             if operation=="update":related.add(RowRef("account_moves",voucher.id))
+            # 新建、补上凭证引用和冲红均须取得持久化批次的完整快照。
+            if any(facts.get(key) is None for key in ("amount_l1", "entry_count", "status")):
+                failures.append(ImpactViolation("UNOBSERVED_WRITE", table, ref))
+                continue
             attrs=(("amount_l1",Decimal(str(facts["amount_l1"]))),("entry_count",facts["entry_count"]),
                    ("status",facts["status"]))
         else:

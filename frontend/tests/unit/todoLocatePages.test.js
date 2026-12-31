@@ -1,7 +1,8 @@
+import { testBinding } from '../support/ledger-pinia'
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { defineComponent, h } from 'vue'
 import Invoices from '../../src/views/Invoices.vue'
@@ -154,7 +155,7 @@ async function mountWithRoute(component, { query = {}, stubs = {}, props = {}, r
   return mount(component, {
     props,
     global: {
-      plugins: [createPinia(), ElementPlus, router],
+      plugins: [createLedgerPinia(), ElementPlus, router],
       stubs,
     },
   })
@@ -188,7 +189,7 @@ describe('发票待办定位（?invoice_no=&direction=in）', () => {
     })
     await flushPromises()
 
-    expect(invoicesApi.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ direction: 'in' }))
+    expect(invoicesApi.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ direction: 'in' }), testBinding)
     const focusRows = wrapper.findAll('tr').filter(tr => tr.classes().includes('row-focus'))
     expect(focusRows).toHaveLength(1)
     expect(focusRows[0].text()).toContain('INV-A-0001')
@@ -501,7 +502,7 @@ describe('财务报表待办定位（?tab=&version=）', () => {
     await flushPromises()
 
     expect(listReportVersions).toHaveBeenCalled()
-    expect(getReportVersion).toHaveBeenCalledWith(5)
+    expect(getReportVersion).toHaveBeenCalledWith(5, testBinding)
     expect(wrapper.find('[data-testid="report-version-detail"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('版本5')
     wrapper.unmount()

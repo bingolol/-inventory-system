@@ -4,6 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
@@ -11,7 +12,7 @@ from models import Payment
 from models_finance import AccountMove, AccountMoveLine, IncomeTaxDeclaration, Ledger, LedgerAccount
 from models_reporting import ReportExplanationDraft, ReportVersion, ReportWarning
 from models_todos import TodoDecision
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from schemas.report_contract import ReportWarningDecisionInput
 from services import report_contract
 from services.report_identity import report_fingerprint
@@ -24,6 +25,9 @@ Q1_ANCHOR = 'quarterly:2026-01-01:2026-03-31'
 REVENUE_Q1 = Decimal('7128.72')
 REVENUE_Q2 = Decimal('24758.42')
 REVENUE_Q3 = Decimal('2123.89')
+
+
+db = command_fixtures.signed_db
 
 
 @pytest.fixture
@@ -152,7 +156,7 @@ class TestMissingPriorPeriod:
 
 
 class TestRefreshWarnings:
-    def test_refresh_is_stable_and_updates_values_but_keeps_decision(self, db, ledger):
+    def test_refresh_is_stable_and_rejects_waiving_real_internal_difference(self, db, ledger):
         _seed_three_quarters(db)
         _save_prior_version(db)
 
@@ -182,26 +186,28 @@ class TestRefreshWarnings:
         ).count() == 1
 
         data = ReportWarningDecisionInput(
-            warning_id=warning_id, expected_revision=0, expected_fingerprint=row.fingerprint,
+            warning_id=warning_id, expected_revision=0, expected_fingerprint=report_contract.warning_decision_fingerprint(row),
             decision='explainable', reason='上期版本缺少第二季度，保留差异待补版本',
         )
-        report_contract.decide_warning(db, 1, data, 'test')
+        with pytest.raises(BusinessError) as rejected:
+            report_contract.decide_warning(db, 1, data, 'test')
+        assert rejected.value.code == ErrorCode.REPORT_CONTRACT_INVALID
         db.refresh(row)
-        assert row.category == 'explainable'
-        assert row.status == 'decided'
+        assert row.category == 'must_fix'
+        assert row.status == 'open'
 
         _revenue(db, Decimal('100'), date(2026, 5, 20), name='补记第二季度收入')
         db.flush()
         third = refresh_precheck(db, 1, anchor=ANCHOR)
         assert _check(third, 'IS-1')['warning_id'] == warning_id
-        assert _check(third, 'IS-1')['level'] == 'explainable'
+        assert _check(third, 'IS-1')['level'] == 'must_fix'
         db.refresh(row)
         assert row.current_value == Decimal('34111.0300')
         assert row.expected_value == Decimal('9252.6100')
-        assert row.category == 'explainable'
-        assert row.status == 'decided'
+        assert row.category == 'must_fix'
+        assert row.status == 'open'
         assert row.seen_count == 3
-        assert db.query(TodoDecision).count() == 1
+        assert db.query(TodoDecision).count() == 0
         assert report_contract.warning_fingerprint(
             1, ANCHOR, 'quarterly', 'IS-1', 'cumulative_amount', 'internal_check',
             '34011.03', '9252.61', '元',
@@ -248,7 +254,7 @@ class TestRefreshWarnings:
         assert opening['level'] == 'pending'
         report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
             warning_id=warning_id, expected_revision=0,
-            expected_fingerprint=row.fingerprint, decision='waive',
+            expected_fingerprint=report_contract.warning_decision_fingerprint(row), decision='waive',
             reason='首年账本，无上年年初可核对',
         ), 'test')
         db.refresh(row)
@@ -701,7 +707,7 @@ class TestExportGate:
             with pytest.raises(BusinessError):
                 report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
                     warning_id=warning.id, expected_revision=0,
-                    expected_fingerprint=warning.fingerprint, decision=decision,
+                    expected_fingerprint=report_contract.warning_decision_fingerprint(warning), decision=decision,
                     reason='试图按尾差放行',
                 ), 'test')
 
@@ -739,7 +745,7 @@ class TestExportGate:
         for row in rows:
             report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
                 warning_id=row.id, expected_revision=0,
-                expected_fingerprint=row.fingerprint, decision='resolve',
+                expected_fingerprint=report_contract.warning_decision_fingerprint(row), decision='resolve',
                 reason='声称已核对修正',
             ), 'test')
         db.flush()
@@ -749,7 +755,13 @@ class TestExportGate:
         _seed_three_quarters(db)
         _save_prior_version(db)
         refresh_precheck(db, 1, anchor=ANCHOR)
-        self._resolve_all_internal_warnings(db)
+        # 先由新版上期报表修平差额，再补记上期收入但不刷新本期警告。
+        _save_version(db, current_report(db, 1, 'quarterly', '2026-06-30'))
+        resolved = refresh_precheck(db, 1, anchor=ANCHOR)
+        assert _check(resolved, 'IS-1')['level'] == 'passed'
+        assert resolved['refresh']['closed'] >= 1
+        _revenue(db, Decimal('100'), date(2026, 5, 20), name='上期补记')
+        db.flush()
 
         report = current_report(db, 1, 'quarterly', '2026-09-30')
         report['precheck'] = {'issues': [], 'ready': True}

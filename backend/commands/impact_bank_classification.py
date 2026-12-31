@@ -47,7 +47,7 @@ def _resolve(cmd, db, scope):
         return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),(),slots,
             proven_replay_refs=(("transaction",tx_ref),("classification",RowRef(table,active.id))))
     permits = [WritePermit("classification_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,
-        relation_slots=("transaction",), expected_attrs=(("entity_type","bank_entry"),("operation","update")),min_count=1,max_count=1)]
+        relation_slots=("transaction",), expected_attrs=(("entity_type",EntityType.BANK_ENTRY.value),("operation","update")),min_count=1,max_count=1)]
     if active:
         permits.append(WritePermit("revoke_original_classification",table,Operation.UPDATE,WriteRole.FACT,
             row_refs=frozenset({RowRef(table,active.id)}),relation_slots=("transaction",),
@@ -86,8 +86,8 @@ def _observe(db, records, scope):
                 errors.append(ImpactViolation("UNOBSERVED_WRITE",table,row));continue
             attrs=(("is_active",facts.get("is_active")),("prior_active",before.get("is_active")),
                    ("cash_flow_item_code_l1",claim.cash_flow_item_code_l1),("basis_l1",claim.basis_l1));role=WriteRole.FACT
-        elif table=="operation_logs" and op=="insert" and facts.get("entity_type")=="bank_entry":
-            tx_id=facts.get("entity_id");attrs=(("entity_type","bank_entry"),("operation",facts.get("operation")));role=WriteRole.AUDIT
+        elif table=="operation_logs" and op=="insert" and facts.get("entity_type")==EntityType.BANK_ENTRY.value:
+            tx_id=facts.get("entity_id");attrs=(("entity_type",EntityType.BANK_ENTRY.value),("operation",facts.get("operation")));role=WriteRole.AUDIT
         else:
             errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",table,row));continue
         tx=db.get(BankTransaction,tx_id) if type(tx_id) is int else None

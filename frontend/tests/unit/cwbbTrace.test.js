@@ -1,6 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import CWBBXQYKJZZ from '../../src/components/CWBBXQYKJZZ.vue'
 import financeApi from '../../src/api/finance'
@@ -33,7 +33,7 @@ const ReportTraceDrawerStub = {
 function render() {
   return mount(CWBBXQYKJZZ, {
     global: {
-      plugins: [createPinia(), ElementPlus],
+      plugins: [createLedgerPinia(), ElementPlus],
       stubs: {
         ReportVersionPanel: true,
         TaxTemplatePreview: true,

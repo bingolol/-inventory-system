@@ -1,7 +1,7 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { defineComponent, h } from 'vue'
 import SupplyChain from '../../src/views/SupplyChain.vue'
@@ -50,7 +50,7 @@ async function mountWithRoute(component, { query = {}, stubs = {}, props = {}, r
   return mount(component, {
     props,
     global: {
-      plugins: [createPinia(), ElementPlus, router],
+      plugins: [createLedgerPinia(), ElementPlus, router],
       stubs,
     },
   })
@@ -129,7 +129,7 @@ describe('采购单待办定位（?order=，OrderListView 内定位）', () => {
         focusOrderId,
       },
       global: {
-        plugins: [createPinia(), ElementPlus],
+        plugins: [createLedgerPinia(), ElementPlus],
         stubs: { OrderFormDialog: true, NoInvoiceOrderDialog: true },
       },
     })

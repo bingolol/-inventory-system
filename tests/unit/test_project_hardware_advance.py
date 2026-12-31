@@ -14,6 +14,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 from account_codes import (
     BANK_DEPOSITS, MAIN_BUSINESS_COST, OTHER_PAYABLES, PRODUCTION_COST,
@@ -37,6 +38,9 @@ HARDWARE_NOTES = (
     "联通项目硬件，暂称「交换机一批」（金额汇总口径，不代表已核实台数）；"
     "2026-06-30 为暂估记账日；明细、型号、供应商及票据待核，未取得发票"
 )
+
+
+db = command_fixtures.signed_db
 
 
 def _project(db, name=None):

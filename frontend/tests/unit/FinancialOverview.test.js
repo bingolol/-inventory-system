@@ -1,6 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import FinancialOverview from '../../src/views/FinancialOverview.vue'
 
@@ -38,7 +38,7 @@ const stubs = {
 }
 
 async function mountOverview() {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/financial-overview', component: FinancialOverview }]
@@ -53,7 +53,7 @@ async function mountOverview() {
 
 // 不 flush：用来观察「请求还没回来」那一刻页面上写的是什么
 function mountOverviewWithoutFlush() {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/financial-overview', component: FinancialOverview }]

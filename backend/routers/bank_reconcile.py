@@ -17,7 +17,7 @@ from commands.bank_reconcile import (
 )
 from errors import BusinessError, ErrorCode, semantic_details_error
 from commands.bank_commands import CreateBankEntry
-from services.reconciliation_inputs import current_inputs, original_seed
+from services.reconciliation_inputs import current_inputs, fee_suggestion, original_seed
 from enums import BankEntryKind, EVIDENCE_SOURCE_TYPE_PATTERN
 from lineage import reads
 from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
@@ -166,7 +166,6 @@ def get_reconciliation(
     db: Session = Depends(get_db),
 ):
     from services.bank_statement_source import resolve_bank_scope, list_statement_candidates
-    from engine_bank_reconcile import fee_suggestion
     from services.bank_book_balance import read_bank_book_balances
     from services.accounting_periods import is_period_closed
 

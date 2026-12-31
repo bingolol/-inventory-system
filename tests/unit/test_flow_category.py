@@ -27,7 +27,8 @@ def seed_data(db):
     account = models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(account)
 
-    db.add(Ledger(code="test", name="测试账本", type="company", taxpayer_type_l3="small_scale"))
+    db.flush()
+    db.add(Ledger(account_uid=account.ledger_uid, code="test", name="测试账本", type="company", taxpayer_type_l3="small_scale"))
 
     bank_account = models.BankAccount(id=1, account_id=1, bank_name="测试银行", account_number="123456", balance_l4=Decimal("10000"))
     db.add(bank_account)

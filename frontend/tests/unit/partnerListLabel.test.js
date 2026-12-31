@@ -1,3 +1,5 @@
+import { setActivePinia } from 'pinia'
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
@@ -51,6 +53,7 @@ const DUPLICATE_ERROR = {
 }
 
 beforeEach(() => {
+  setActivePinia(createLedgerPinia())
   vi.clearAllMocks()
   ElMessageBox.confirm.mockResolvedValue()
 })

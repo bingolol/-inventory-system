@@ -521,7 +521,7 @@ class RecognizeBankTransactionHandler(CommandHandler):
                 code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
                 data={"bank_transaction_id": cmd.bank_transaction_id},
             )
-        authority = require_bank_source_status(db, tx, {"unclaimed", "bank_entry"})
+        authority = require_bank_source_status(db, tx, {"unclaimed", EntityType.BANK_ENTRY.value})
 
         # 方向一致性：利息收入只配流入、手续费只配流出（金额/方向从流水读取，不可倒选）
         is_interest = kind == BankEntryKind.INTEREST_INCOME
@@ -734,7 +734,7 @@ def _require_classifiable_transaction(cmd, db) -> None:
             code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
             data={"bank_transaction_id": cmd.bank_transaction_id},
         )
-    require_bank_source_status(db, tx, {"unclaimed", "bank_entry", "linked_document", "unallocated_repayment"})
+    require_bank_source_status(db, tx, {"unclaimed", EntityType.BANK_ENTRY.value, "linked_document", "unallocated_repayment"})
 
 
 def _classification_date(cmd, db):

@@ -7,7 +7,20 @@ from datetime import datetime, timedelta
 
 from lineage import reads
 from models import BankTransaction
+from models_bank import BankStatementLine
 from utils.period import period_bounds
+
+
+@reads(BankStatementLine.amount_l1)
+def fee_suggestion(line):
+    """Only a read-side hint, never authorization or a posting classification."""
+    import re
+    text = (line.description or "").lower()
+    if line.amount_l1 < 0 and ("手续费" in text or re.search(r"\b(?:bank fee|transfer fee|service charge|fee)\b", text)):
+        return "bank_fee"
+    if line.amount_l1 > 0 and ("结息" in text or "利息" in text or re.search(r"\binterest\b", text)):
+        return "interest_income"
+    return None
 
 
 @reads(BankTransaction.transaction_date_l1)

@@ -36,7 +36,7 @@ def both_db():
     db = Session()
     acc = Account(id=1, name="both", code="both", type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(acc); db.flush()
-    ledger = Ledger(code=acc.code, name=acc.name, type=acc.type, taxpayer_type_l3=acc.taxpayer_type_l3)
+    ledger = Ledger(account_uid=acc.ledger_uid, code=acc.code, name=acc.name, type=acc.type, taxpayer_type_l3=acc.taxpayer_type_l3)
     db.add(ledger); db.flush()
     la = {}
     for ccode, cname, ctype in CHART:

@@ -124,11 +124,11 @@
               </el-popconfirm>
               <el-button v-else-if="row.status !== 'cancelled' && ra.condition(row)" size="small" link :type="ra.type||'primary'" style="margin-left:4px" @click="ra.handler(row)">{{ ra.label }}</el-button>
             </template>
-            <el-button v-if="row.status === 'completed' || (row.status === 'pending' && row.can_edit === false)"
+            <el-button v-if="row.status === 'suspended' || row.status === 'completed' || (row.status === 'pending' && row.can_edit === false)"
               size="small" link type="danger" @click="askDelete(row)">删除</el-button>
-            <el-popconfirm v-else-if="isDraft(row) || row.status === 'suspended'"
+            <el-popconfirm v-else-if="isDraft(row)"
               :title="deletionReview(row)" :width="308" popper-class="decision-review-popper"
-              confirm-button-text="删除此单" cancel-button-text="保留单据" @confirm="isDraft(row) ? orderForm.deleteDraft(row.id) : cancelOrder(row)">
+              confirm-button-text="删除此单" cancel-button-text="保留单据" @confirm="orderForm.deleteDraft(row.id)">
               <template #reference><el-button size="small" link type="danger" style="margin-left:4px">删除</el-button></template>
             </el-popconfirm>
           </template>
@@ -143,7 +143,8 @@
       :close-on-click-modal="false" :close-on-press-escape="!deleting" :show-close="!deleting" destroy-on-close>
       <template v-if="deletingRow">
         <p>{{ deletingRow.order_no }}</p>
-        <p>系统将撤销这张单的库存变动和记账凭证，保留原单供查询。删除后不能恢复，录错请重新录入。</p>
+        <p v-if="deletingRow.status === 'suspended'">删除后，这张挂起单不再入账，保留原单供查询。</p>
+        <p v-else>系统将撤销这张单的库存变动和记账凭证，保留原单供查询。删除后不能恢复，录错请重新录入。</p>
         <template v-if="deletingRow.payment_status !== 'unpaid'">
           <el-checkbox v-model="refunded" :disabled="deleting">关联{{ cashLabel }}已实际退回，同意一并冲销</el-checkbox>
           <p>款项尚未退回时请勿勾选。若未勾选且仍有有效{{ cashLabel }}，系统会阻止删除。</p>
@@ -285,7 +286,7 @@ function suspensionReview(row) {
 }
 function deletionReview(row) {
   return [
-    row.status === 'suspended' ? '删除后，这张挂起单不再入账，保留原单供查询。' : props.deleteConfirmText,
+    props.deleteConfirmText,
     `${term.value.orderLabel}：${row.order_no}`,
     '点「保留单据」退出，不做修改。',
   ].join('\n')
@@ -361,7 +362,7 @@ watch(authority.key, () => {
 // 默认让后端拒绝仍有有效收付款的订单。仅本次明确勾选才同时冲销资金。
 async function cancelOrder(row) {
   const scope=deleteBinding
-  if(!row||row!==deletingRow.value||deleting.value||!authorityCurrent(scope))return
+  if(!deleteVisible.value||!row||row!==deletingRow.value||deleting.value||!authorityCurrent(scope))return
   const withRefund = deleteVisible.value && row === deletingRow.value && refunded.value
   deleting.value = true
   try {
@@ -373,8 +374,12 @@ async function cancelOrder(row) {
     if(authorityCurrent(scope))handleError(error, { defaultMsg: '删除失败，请查看单据状态和关联记录' })
   } finally {
     deleting.value = false
-    deleteVisible.value = false
-    refunded.value = false
+    if (deleteBinding === scope) {
+      deleteVisible.value = false
+      deletingRow.value = null
+      refunded.value = false
+      deleteBinding = null
+    }
   }
 }
 

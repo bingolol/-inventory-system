@@ -379,7 +379,7 @@ class AdjustInventory(Command):
     quantity: float = 0.0
     adjust_date: str = ""  # 必填，YYYY-MM-DD
     reason: str  # 调整原因（delta != 0 的调整必须写明，AS-13）
-    # 盘盈入库时若商品无 average_cost 且无 purchase_price，必须显式提供 unit_cost
+    # 盘盈时无真实库存平均成本，必须明确提供估值单价。
     # 否则零成本入库会污染 StockMove.total_cost_l2 和后续 COGS
     unit_cost: Optional[float] = None
     # 两阶段流程（#72）：默认只挂 1901 过渡，审批后才转销损益；
@@ -606,7 +606,7 @@ class PostInventoryApprovalHandler(CommandHandler):
 # 6. ReverseInventoryAdjustment — 冲红库存盘点调整
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class ReverseInventoryAdjustment(Command):
     business_date_field = reverse_day
     """冲红库存盘点调整（盘盈/盘亏）
@@ -618,7 +618,7 @@ class ReverseInventoryAdjustment(Command):
     """
     product_id: int = 0
     adj_id: int = 0
-    reason: str = ""
+    reason: str
     contract=CommandContract(impact=REVERSE_IMPACT,validation=(ValidationCheck("真实原商品、盘点库存及每张原凭证",validate_reverse),),audit=lambda cmd,db,result:(),confirmation=ConfirmationDecl(summary="{approval_summary}"))
 
 

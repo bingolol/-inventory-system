@@ -21,6 +21,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 from account_codes import PRODUCTION_COST
@@ -30,10 +31,13 @@ from enums import ProjectCostEntryType, ProjectStatus
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
-from commands.month_end import MonthEndClose, MonthEndCloseHandler, collect_unclosed_project_costs
+from commands.month_end import MonthEndClose, collect_unclosed_project_costs
 from schemas.project import ProjectCostTransferCreate
 from tests.factories import ensure_default_account
 from tests.unit.test_engine_period_close import net_balance, post_manual_move
+
+
+db = command_fixtures.signed_db
 
 
 def make_project(db, name, status=ProjectStatus.ACTIVE):
@@ -101,7 +105,7 @@ class TestUnclosedProjectPrompt:
 
         cmd = MonthEndClose(account_id=1, operator="user", period="2026-06", require_confirm=True)
         with pytest.raises(BusinessError) as exc:
-            MonthEndCloseHandler().handle(cmd, db)
+            dispatch(cmd, db)
 
         err = exc.value
         assert err.code is ErrorCode.MONTH_END_CONFIRM_REQUIRED
@@ -123,7 +127,7 @@ class TestUnclosedProjectPrompt:
 
         cmd = MonthEndClose(account_id=1, operator="user", period="2026-06",
                             require_confirm=False)
-        result = MonthEndCloseHandler().handle(cmd, db)
+        result = dispatch(cmd, db)
 
         assert result["status"] == "ok"
         unclosed = result["unclosed_projects"]
@@ -141,7 +145,7 @@ class TestUnclosedProjectPrompt:
     def test_no_prompt_when_no_unclosed_entries(self, db, ledger):
         """③a无归集行（空台账）：不出现该提示，require_confirm=True 也不阻断（防空库永真）。"""
         cmd = MonthEndClose(account_id=1, operator="user", period="2026-06", require_confirm=True)
-        result = MonthEndCloseHandler().handle(cmd, db)
+        result = dispatch(cmd, db)
         assert result["unclosed_projects"] is None
 
     def test_no_prompt_when_production_cost_balance_zero(self, db, ledger):
@@ -152,7 +156,7 @@ class TestUnclosedProjectPrompt:
         assert collect_unclosed_project_costs(db, 1, "2026-06") is None
 
         cmd = MonthEndClose(account_id=1, operator="user", period="2026-06", require_confirm=True)
-        result = MonthEndCloseHandler().handle(cmd, db)
+        result = dispatch(cmd, db)
         assert result["unclosed_projects"] is None
 
 
@@ -188,6 +192,20 @@ class TestPrecheckDetails:
         assert collect_unclosed_project_costs(db, 1, "2026-06") is None
 
 
+def collect_cost(db, project, amount):
+    """结转场景通过实际归集命令生成原始来源和 4001 借方。"""
+    from commands.project_commands import CreateProjectCostEntry
+    from enums import ProjectCostChannel
+    from schemas.project import ProjectCostEntryCreate
+
+    return dispatch(CreateProjectCostEntry(
+        account_id=1, operator="user", data=ProjectCostEntryCreate(
+            project_id=project.id, entry_type=ProjectCostEntryType.OUTSOURCE_SERVICES,
+            amount=Decimal(amount), entry_date=date(2026, 6, 10),
+            channel=ProjectCostChannel.PAYABLE, withholding_tax_amount=Decimal("0"),
+        )), db)
+
+
 def _transfer_project(db, project_id):
     dispatch(TransferProjectCost(account_id=1, data=ProjectCostTransferCreate(
         project_id=project_id, transfer_date=date(2026, 6, 30)), operator="user"), db)
@@ -201,14 +219,11 @@ class TestRowLevelTransferFilter:
     def test_fully_transferred_project_excluded_but_in_progress_remains(self, db, ledger):
         """一个项目整项目结转完后被剔除，另一未完工项目仍按剩余未结转行金额提示。"""
         p1 = make_project(db, "已完工项目")
-        make_entry(db, p1, "5000.00")
-        make_entry(db, p1, "587.00")
+        collect_cost(db, p1, "5000.00")
+        collect_cost(db, p1, "587.00")
         p2 = make_project(db, "在建项目")
-        make_entry(db, p2, "1500.00")
+        collect_cost(db, p2, "1500.00")
         # 4001 借方挂 p1(5587)+p2(1500)=7087
-        post_manual_move(db, ledger.id, [
-            (PRODUCTION_COST, Decimal("7087.00"), Decimal("0")),
-        ], datetime(2026, 6, 20))
         db.commit()
 
         before = collect_unclosed_project_costs(db, 1, "2026-06")
@@ -227,10 +242,7 @@ class TestRowLevelTransferFilter:
     def test_all_entries_transferred_month_end_no_longer_blocks(self, db, ledger):
         """全部归集行结转完：collect 返回 None，月结 require_confirm=True 不再被未结转阻断。"""
         p = make_project(db, "唯一项目")
-        make_entry(db, p, "2000.00")
-        post_manual_move(db, ledger.id, [
-            (PRODUCTION_COST, Decimal("2000.00"), Decimal("0")),
-        ], datetime(2026, 6, 20))
+        collect_cost(db, p, "2000.00")
         db.commit()
 
         _transfer_project(db, p.id)
@@ -242,10 +254,7 @@ class TestRowLevelTransferFilter:
         from schemas.project import ProjectCostTransferReverse
 
         p = make_project(db, "红冲样例项目")
-        make_entry(db, p, "4000.00")
-        post_manual_move(db, ledger.id, [
-            (PRODUCTION_COST, Decimal("4000.00"), Decimal("0")),
-        ], datetime(2026, 6, 20))
+        collect_cost(db, p, "4000.00")
         db.commit()
 
         _transfer_project(db, p.id)

@@ -7,6 +7,7 @@
   #85 红字发票部分冲红按红字发票日期解析身份
 """
 import pytest
+from test_support import command_session as command_fixtures
 from itertools import count
 from datetime import datetime, date
 from decimal import Decimal
@@ -22,7 +23,8 @@ from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from finance_integration import CHART_OF_ACCOUNTS
 from commands.orders import ReverseInvoice
-from enums import OrderStatus, OrderType, PaymentStatus, InvoiceDirection, InvoiceType
+from test_support.command_session import signed_in
+from enums import OrderStatus, OrderType, PaymentStatus
 
 _RETURN_SEQ = count(900001)
 
@@ -30,6 +32,9 @@ _RETURN_SEQ = count(900001)
 # ═══════════════════════════════════════════════════════════
 # 公共 fixture 与辅助
 # ═══════════════════════════════════════════════════════════
+
+db = command_fixtures.command_session
+
 
 @pytest.fixture
 def small_scale_account(db):
@@ -40,7 +45,8 @@ def small_scale_account(db):
     db.flush()
     ensure_identity_baseline(db, a)
     db.commit()
-    return a
+    with signed_in(db, a.id):
+        yield a
 
 
 @pytest.fixture
@@ -57,7 +63,7 @@ def general_account(db):
 
 @pytest.fixture
 def ledger(db, small_scale_account):
-    l = Ledger(id=1, name="小规模账本", type="company", code="ss-test",
+    l = Ledger(id=1, account_uid=small_scale_account.ledger_uid, name="小规模账本", type="company", code="ss-test",
                taxpayer_type_l3="small_scale")
     db.add(l)
     db.commit()
@@ -66,7 +72,7 @@ def ledger(db, small_scale_account):
 
 @pytest.fixture
 def ledger_general(db, general_account):
-    l = Ledger(id=2, name="一般纳税人账本", type="company", code="gn-test",
+    l = Ledger(id=2, account_uid=general_account.ledger_uid, name="一般纳税人账本", type="company", code="gn-test",
                taxpayer_type_l3="general")
     db.add(l)
     db.commit()
@@ -354,6 +360,89 @@ class TestRegression11ReturnCostUsesOriginalUnitCost:
 # #12: 红字发票重复冲红整单 (P0) — 集成测试
 # ═══════════════════════════════════════════════════════════
 
+def _original_sale(db, product):
+    from commands.base import dispatch
+    from commands.orders import CreateInvoice
+    from models import Customer
+
+    customer = Customer(account_id=product.account_id, name="测试客户")
+    db.add(customer)
+    db.commit()
+    invoice = dispatch(CreateInvoice(
+        account_id=product.account_id, operator="user", invoice_no="INV-TEST-BLUE",
+        direction="out", invoice_type="ordinary", tax_rate=Decimal("0.01"),
+        amount_without_tax=Decimal("2000"), tax_amount=Decimal("20"),
+        amount_with_tax=Decimal("2020"), counterparty_name=customer.name,
+        partner_id=customer.id, issue_date="2026-06-15", business_date="2026-06-15",
+        sale_order_action="auto_create", certification_status="n_a", payment_method="company",
+        items=[{"product_id": product.id, "quantity": 10, "unit_price": "200.00",
+                "tax_rate": "0.01"}],
+    ), db)
+    db.commit()
+    assert invoice.related_order_id
+    assert db.query(AccountMove).filter_by(
+        source_type="sale_order", source_id=invoice.related_order_id, state="posted").count() == 1
+    return invoice
+
+
+def _return_three(db, invoice, product):
+    from commands.base import dispatch
+    from commands.orders import ReturnOrder
+
+    dispatch(ReturnOrder(
+        account_id=product.account_id, operator="user", order_type="sale",
+        order_id=invoice.related_order_id, return_date="2026-06-18",
+        idempotency_key=f"return-three-{invoice.related_order_id}",
+        reason="部分退货测试", items=[{"product_id": product.id, "quantity": 3}]), db)
+    db.commit()
+    assert db.query(AccountMove).filter_by(source_type="sale_return", state="posted").count() == 1
+    assert db.query(Inventory).filter_by(product_id=product.id).one().quantity_l4 == 93
+
+
+def _reverse_remaining(db, invoice, product, quantity=7):
+    from commands.base import dispatch
+    from commands.orders import CreateInvoice
+
+    net = -Decimal("200") * quantity
+    tax = net * Decimal("0.01")
+    red = dispatch(CreateInvoice(
+        account_id=product.account_id, operator="user", invoice_no="INV-TEST-RED",
+        direction="out", invoice_type="ordinary", tax_rate=None,
+        amount_without_tax=net, tax_amount=tax,
+        amount_with_tax=net + tax, counterparty_name=invoice.counterparty_name,
+        issue_date="2026-06-19", change_date="2026-06-19", change_type="return",
+        is_red_invoice=True, related_original_invoice_id=invoice.id,
+        items=[{"original_invoice_item_id": invoice.items[0].id, "product_id": product.id,
+                "quantity": quantity, "unit_price": "200", "tax_rate": "0.01",
+                "amount_without_tax": str(net), "tax_amount": str(tax), "amount_with_tax": str(net + tax)}],
+        certification_status="n_a", payment_method="company"), db)
+    db.commit()
+    assert db.query(Inventory).filter_by(product_id=product.id).one().quantity_l4 == 100 - quantity
+    dispatch(ReverseInvoice(account_id=product.account_id, operator="user",
+                            original_invoice_id=invoice.id, red_invoice_id=red.id,
+                            reason="核对原蓝票剩余数量后冲红"), db)
+    db.commit()
+    assert db.query(Inventory).filter_by(product_id=product.id).one().quantity_l4 == 100
+    return red
+
+
+def _legacy_full_red(db, invoice, day):
+    # 明确的历史全额纠错红票，不带部分退货行。实际反向仍须由父命令授权。
+    red_invoice = Invoice(
+        account_id=invoice.account_id, invoice_no="INV-TEST-002-RED",
+        direction=invoice.direction, invoice_type=invoice.invoice_type,
+        tax_rate_l1=invoice.tax_rate_l1, amount_without_tax_l1=-invoice.amount_without_tax_l1,
+        tax_amount_l1=-invoice.tax_amount_l1, amount_with_tax_l1=-invoice.amount_with_tax_l1,
+        issue_date_l1=day, counterparty_name=invoice.counterparty_name,
+        related_order_type=invoice.related_order_type, related_order_id=invoice.related_order_id,
+        is_red_invoice=True, related_original_invoice_id=invoice.id,
+        certification_status_l3="n_a", change_type_l1="correction", review_status_l1="not_required",
+    )
+    db.add(red_invoice)
+    db.commit()
+    return red_invoice
+
+
 class TestFix12RedInvoiceNoDoubleReverse:
     """验证部分退货后红字发票冲红不重复冲红整单"""
 
@@ -361,94 +450,9 @@ class TestFix12RedInvoiceNoDoubleReverse:
         self, db, small_scale_account, ledger, full_accts, product
     ):
         """部分退货后做红字发票冲红，不应重复冲红整单"""
-        # 1. 创建销售单 + 凭证 + 库存出库
-        so = _make_sale_order(
-            db, order_id=1, tax_rate=Decimal("0.01"),
-            unit_price=Decimal("200"), quantity=10,
-        )
-        fin = FinanceEngine(db, account_id=1)
-        eng_inv = InventoryEngine(db)
-        for item in so.items:
-            uc = eng_inv.outbound(
-                account_id=1, product_id=item.product_id,
-                quantity=item.quantity_l1,
-                source_type="sale_order", source_id=so.id,
-            )
-            item.set_calculated_cost(uc)
-        db.flush()
-        fin.record_sale(so)
-        db.flush()
-
-        # 2. 部分退货 3 件
-        from commands.orders._sale import return_sale_order
-        return_sale_order(
-            db=db, account_id=1, order_id=1,
-            return_date="2026-06-20",
-            reason="部分退货测试",
-            items=[{"product_id": 1, "quantity": 3}],
-            operator="user",
-        )
-        db.flush()
-
-        # 验证部分退货凭证存在
-        sale_return_moves = db.query(AccountMove).filter(
-            AccountMove.source_type == "sale_return",
-        ).all()
-        assert len(sale_return_moves) == 1
-
-        # 3. 创建发票并关联销售单
-        invoice = Invoice(
-            account_id=1, invoice_no="INV-TEST-001",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.03"),
-            amount_without_tax_l1=Decimal("2000"),
-            tax_amount_l1=Decimal("60"),
-            amount_with_tax_l1=Decimal("2060"),
-            issue_date_l1=date(2026, 6, 15),
-            counterparty_name="测试客户",
-            related_order_type="sale_order",
-            related_order_id=1,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(invoice)
-        db.commit()
-
-        # 4. 用户先独立录入红字发票
-        red_invoice = Invoice(
-            account_id=1, invoice_no="INV-TEST-001-RED",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.03"),
-            amount_without_tax_l1=Decimal("-2000"),
-            tax_amount_l1=Decimal("-60"),
-            amount_with_tax_l1=Decimal("-2060"),
-            issue_date_l1=date(2026, 6, 15),
-            counterparty_name="测试客户",
-            related_order_type="sale_order",
-            related_order_id=1,
-            is_red_invoice=True,
-            related_original_invoice_id=invoice.id,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        review_status_l1='not_required',
-        )
-        db.add(red_invoice)
-        db.commit()
-
-        # 5. 红字发票冲红
-        rev_cmd = ReverseInvoice(
-            account_id=1, original_invoice_id=invoice.id,
-            red_invoice_id=red_invoice.id,
-            reason="红字发票测试",
-        operator="user")
-        rev_cmd.account_id = 1
-        rev_cmd.operator = "test"
-        from commands.orders._invoice import ReverseInvoiceHandler
-        rev_handler = ReverseInvoiceHandler()
-        result = rev_handler.handle(rev_cmd, db)
-        db.flush()
+        invoice = _original_sale(db, product)
+        _return_three(db, invoice, product)
+        red_invoice = _reverse_remaining(db, invoice, product)
 
         # 5. 验证：不应有整单冲红凭证
         sale_order_reversals = db.query(AccountMove).filter(
@@ -476,81 +480,48 @@ class TestFix12RedInvoiceNoDoubleReverse:
         ).all()
         assert len(red_voucher_moves) == 1
 
+    def test_later_red_needs_original_lines_before_any_posting(
+        self, db, small_scale_account, ledger, full_accts, product
+    ):
+        from commands.base import dispatch
+        from errors import BusinessError, ErrorCode
+
+        invoice = _original_sale(db, product)
+        red = _legacy_full_red(db, invoice, date(2026, 6, 19))
+        with pytest.raises(BusinessError) as exc:
+            dispatch(ReverseInvoice(account_id=invoice.account_id, operator="user",
+                                    original_invoice_id=invoice.id, red_invoice_id=red.id,
+                                    reason="无行异日退货"), db)
+        assert exc.value.code == ErrorCode.VALIDATION_ERROR
+        assert "原发票行" in exc.value.data["details"]
+        db.expire_all()
+        assert red.booked_date_l1 is None
+        assert not invoice.is_reversed
+        assert db.query(Inventory).filter_by(product_id=product.id).one().quantity_l4 == 90
+        assert db.query(AccountMove).filter_by(is_reversal=True).count() == 0
+
+    def test_later_red_with_original_lines_posts_on_red_date(
+        self, db, small_scale_account, ledger, full_accts, product
+    ):
+        invoice = _original_sale(db, product)
+        red = _reverse_remaining(db, invoice, product, quantity=10)
+        move = db.query(AccountMove).filter_by(source_type="invoice", source_id=red.id).one()
+        assert move.date_l1 == date(2026, 6, 19)
+        assert red.booked_date_l1 == move.date_l1
+        assert db.query(AccountMove).filter_by(is_reversal=True).count() == 0
+
     def test_red_invoice_without_partial_return_full_reverse(
         self, db, small_scale_account, ledger, full_accts, product
     ):
         """无部分退货时，红字发票冲红应整单冲红"""
-        # 1. 创建销售单 + 凭证 + 库存出库
-        so = _make_sale_order(
-            db, order_id=2, tax_rate=Decimal("0.01"),
-            unit_price=Decimal("200"), quantity=10,
-        )
-        fin = FinanceEngine(db, account_id=1)
-        eng_inv = InventoryEngine(db)
-        for item in so.items:
-            uc = eng_inv.outbound(
-                account_id=1, product_id=item.product_id,
-                quantity=item.quantity_l1,
-                source_type="sale_order", source_id=so.id,
-            )
-            item.set_calculated_cost(uc)
-        db.flush()
-        fin.record_sale(so)
-        db.flush()
+        from commands.base import dispatch
 
-        # 2. 创建发票
-        invoice = Invoice(
-            account_id=1, invoice_no="INV-TEST-002",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.03"),
-            amount_without_tax_l1=Decimal("2000"),
-            tax_amount_l1=Decimal("60"),
-            amount_with_tax_l1=Decimal("2060"),
-            issue_date_l1=date(2026, 6, 15),
-            counterparty_name="测试客户",
-            related_order_type="sale_order",
-            related_order_id=2,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(invoice)
+        invoice = _original_sale(db, product)
+        red_invoice = _legacy_full_red(db, invoice, date(2026, 6, 15))
+        dispatch(ReverseInvoice(account_id=invoice.account_id, operator="user",
+                                original_invoice_id=invoice.id, red_invoice_id=red_invoice.id,
+                                reason="整单红冲测试"), db)
         db.commit()
-
-        # 3. 用户先独立录入红字发票
-        red_invoice = Invoice(
-            account_id=1, invoice_no="INV-TEST-002-RED",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.03"),
-            amount_without_tax_l1=Decimal("-2000"),
-            tax_amount_l1=Decimal("-60"),
-            amount_with_tax_l1=Decimal("-2060"),
-            issue_date_l1=date(2026, 6, 15),
-            counterparty_name="测试客户",
-            related_order_type="sale_order",
-            related_order_id=2,
-            is_red_invoice=True,
-            related_original_invoice_id=invoice.id,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        review_status_l1='not_required',
-        )
-        db.add(red_invoice)
-        db.commit()
-
-        # 4. 红字发票冲红（无部分退货）
-        rev_cmd = ReverseInvoice(
-            account_id=1, original_invoice_id=invoice.id,
-            red_invoice_id=red_invoice.id,
-            reason="整单红冲测试",
-        operator="user")
-        rev_cmd.account_id = 1
-        rev_cmd.operator = "test"
-        from commands.orders._invoice import ReverseInvoiceHandler
-        rev_handler = ReverseInvoiceHandler()
-        result = rev_handler.handle(rev_cmd, db)
-        db.flush()
 
         # 4. 验证：应有 1 条 sale_order 整单冲红
         sale_order_reversals = db.query(AccountMove).filter(
@@ -563,10 +534,10 @@ class TestFix12RedInvoiceNoDoubleReverse:
         # 5. 验证库存回退
         rev_stock_moves = db.query(StockMove).filter(
             StockMove.source_type == "sale_order_reversal",
-            StockMove.source_id == 2,
+            StockMove.source_id == invoice.related_order_id,
         ).all()
         assert len(rev_stock_moves) == 1
-        assert rev_stock_moves[0].quantity_l1 > 0  # 出库红冲为正
+        assert rev_stock_moves[0].quantity_l1 == 10  # 出库红冲为正
 
 
 # ═══════════════════════════════════════════════════════════
@@ -581,87 +552,14 @@ class TestReverseInvoiceIdentity:
     ):
         from services.taxpayer_history import record_type_change
 
-        # 1. 小规模期间销售 + 凭证 + 库存出库
-        so = _make_sale_order(
-            db, order_id=3, tax_rate=Decimal("0.01"),
-            unit_price=Decimal("200"), quantity=10,
-        )
-        eng_inv = InventoryEngine(db)
-        for item in so.items:
-            uc = eng_inv.outbound(
-                account_id=1, product_id=item.product_id,
-                quantity=item.quantity_l1,
-                source_type="sale_order", source_id=so.id,
-            )
-            item.set_calculated_cost(uc)
-        db.flush()
-        FinanceEngine(db, account_id=1).record_sale(so)
-        db.flush()
-
-        # 2. 先部分退货 3 件（6/18，仍为小规模）
-        from commands.orders._sale import return_sale_order
-        return_sale_order(
-            db=db, account_id=1, order_id=so.id, return_date="2026-06-18",
-            reason="部分退货测试", items=[{"product_id": 1, "quantity": 3}],
-            operator="user",
-        )
-        db.flush()
-
-        # 3. 6/20 起登记为一般纳税人，账本当前类型变为 general
+        invoice = _original_sale(db, product)
+        _return_three(db, invoice, product)
         record_type_change(
             db, small_scale_account, "general",
             effective_date=date(2026, 6, 20), basis="测试：6/20 起一般纳税人")
-        db.flush()
+        db.commit()
         assert small_scale_account.taxpayer_type_l3 == "general"
-
-        # 4. 红字发票日期 6/15，早于切换日
-        invoice = Invoice(
-            account_id=1, invoice_no="INV-TEST-003",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.01"),
-            amount_without_tax_l1=Decimal("2000"),
-            tax_amount_l1=Decimal("20"),
-            amount_with_tax_l1=Decimal("2020"),
-            issue_date_l1=date(2026, 6, 15),
-            counterparty_name="测试客户",
-            related_order_type="sale_order",
-            related_order_id=so.id,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(invoice)
-        db.commit()
-        red_invoice = Invoice(
-            account_id=1, invoice_no="INV-TEST-003-RED",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.01"),
-            amount_without_tax_l1=Decimal("-2000"),
-            tax_amount_l1=Decimal("-20"),
-            amount_with_tax_l1=Decimal("-2020"),
-            issue_date_l1=date(2026, 6, 15),
-            counterparty_name="测试客户",
-            related_order_type="sale_order",
-            related_order_id=so.id,
-            is_red_invoice=True,
-            related_original_invoice_id=invoice.id,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        review_status_l1='not_required',
-        )
-        db.add(red_invoice)
-        db.commit()
-
-        # 5. 红字发票冲红剩余 7 件
-        rev_cmd = ReverseInvoice(
-            account_id=1, original_invoice_id=invoice.id,
-            red_invoice_id=red_invoice.id, reason="红字发票身份测试", operator="user")
-        rev_cmd.account_id = 1
-        rev_cmd.operator = "test"
-        from commands.orders._invoice import ReverseInvoiceHandler
-        ReverseInvoiceHandler().handle(rev_cmd, db)
-        db.flush()
+        red_invoice = _reverse_remaining(db, invoice, product)
 
         # 部分退货凭证保持 sale_return（退货操作合成键）；红票级联凭证走发票族，
         # source_id=红票 id（#337）

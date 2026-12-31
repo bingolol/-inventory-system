@@ -88,7 +88,7 @@ def _resolve(cmd,db,scope):
             relation_slots=("asset",),expected_attrs=(("entity_type",ASSET),("action","update")),
             min_count=0,max_count=1),
         WritePermit("asset_reverse_log","operation_logs",Operation.INSERT,WriteRole.AUDIT,
-            relation_slots=("asset",),expected_attrs=(("entity_type","fixed_asset"),("operation","reverse")),
+            relation_slots=("asset",),expected_attrs=(("entity_type",EntityType.FIXED_ASSET.value),("operation","reverse")),
             min_count=1,max_count=1)]
     permits.extend(_bank_journal_permits(db,scope,day,original=original,
         source_type=original.source_type,source_slot="asset"))

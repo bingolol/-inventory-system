@@ -1,3 +1,4 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 /**
  * 缺陷 D-06 / SS-D06 回归：报表属期选择器
  *
@@ -9,7 +10,7 @@
  * 这里锁的是不变量本身：写入越界值、基线迟到、换年、重置、换账本。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { useAccountStore } from '../../src/stores/account'
 import { useReportYears } from '../../src/composables/useReportYears'
@@ -25,7 +26,7 @@ const currentMonthNumber = () => Number(currentMonth().split('-')[1])
 
 describe('useReportYears 属期选择器（D-06 / SS-D06）', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
+    setActivePinia(createLedgerPinia())
     useAccountStore().setCurrentAccount('1')
     vi.clearAllMocks()
   })
@@ -204,7 +205,7 @@ describe('useReportYears 属期选择器（D-06 / SS-D06）', () => {
 
 describe('#369 季度读取必须有 1–4 上界', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
+    setActivePinia(createLedgerPinia())
     useAccountStore().setCurrentAccount('1')
     vi.clearAllMocks()
     accountsApi.getTaxpayerIdentities.mockResolvedValue(baselineIn(`${currentYear()}-01-01`))

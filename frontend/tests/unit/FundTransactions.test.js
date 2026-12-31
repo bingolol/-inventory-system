@@ -1,3 +1,5 @@
+import { testBinding } from '../support/ledger-pinia'
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -92,9 +94,9 @@ function fieldByLabel(wrapper, label) {
 }
 
 function selectedLedgerPinia() {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const accountStore = useAccountStore(pinia)
-  accountStore.setAccounts([{ id: 1, name: '虚构测试账本' }])
+  setTestAccounts(accountStore, [{ id: 1, name: '虚构测试账本' }])
   accountStore.setCurrentAccount(1)
   return pinia
 }
@@ -227,7 +229,7 @@ describe('资金流水缴税表单', () => {
       tax_type: 'surcharge',
       tax_period: '2026-Q3',
       amount: 12
-    }))
+    }), testBinding)
     wrapper.unmount()
   })
 
@@ -338,7 +340,7 @@ describe('资金流水缴税表单', () => {
       payment_method: 'private_advance',
       advancer_name: '虚构垫付人甲',
       bank_account_id: null,
-    }))
+    }), testBinding)
     wrapper.unmount()
   })
 })

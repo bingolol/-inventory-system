@@ -1255,14 +1255,14 @@ def _purchase_return_voucher_check(ctx: _Context, ret, allocations, order_map, d
             category_label='采购退货原往来对象',root_cause='purchase_return_original_supplier_mismatch',
             root_cause_label='退货单明确供应商与其原采购单不一致',ledger=ctx.ledger_view,earliest_date=doc['date'],
             source_document=doc,related_transactions=[],related_vouchers=related,
-            expected_value=_partner_label('supplier',order.supplier_id),actual_value=_partner_label('supplier',ret.supplier_id),
+            expected_value=_partner_label(EntityType.SUPPLIER.value,order.supplier_id),actual_value=_partner_label(EntityType.SUPPLIER.value,ret.supplier_id),
             difference_amount=None,direction=None,basis='按实际同账原采购的供应商ID核对退货单，不按名称相近或金额相等替换。',handling_entry=entry,
             key_suffix='original_supplier'))
     ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_partner',source_document=doc,
         key_suffix='original_supplier',outcome=(EVIDENCE_DIFFERENCE if supplier_conflict else
             EVIDENCE_MATCHED if order is not None and order.supplier_id is not None and ret.supplier_id==order.supplier_id else EVIDENCE_UNCOVERED),
-        expected=_partner_label('supplier',order.supplier_id) if order is not None and order.supplier_id is not None else None,
-        actual=_partner_label('supplier',ret.supplier_id) if ret.supplier_id is not None else None,
+        expected=_partner_label(EntityType.SUPPLIER.value,order.supplier_id) if order is not None and order.supplier_id is not None else None,
+        actual=_partner_label(EntityType.SUPPLIER.value,ret.supplier_id) if ret.supplier_id is not None else None,
         source_refs=_source_ref_dicts(sources),reason='明确原采购供应商编号与实际退货单记录相符才核清',
         scope=basis_scope+'；原采购单供应商')
     if authority is not None:

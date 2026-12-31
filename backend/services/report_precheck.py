@@ -1006,15 +1006,15 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             continue
         if row.status in ('resolved', 'waived'):
             counts[row.status] += 1
-            if not reason:
-                blockers.append({**base, 'level': 'must_fix',
-                                 'message': '已解决/豁免的警告必须带处理理由，当前缺少理由'})
-                continue
+            # 自动消除的历史警告可能没有人工理由。差额重现时优先提示当前须修正的账务。
             if (row.source == 'internal_check' and live is not None
                     and live['level'] == 'must_fix'):
                 blockers.append({**base, 'level': 'must_fix',
                                  'message': '账内实时校验仍为必须修正，已解决/豁免决定不能放行；'
                                             '请修正账务后刷新预检'})
+            elif not reason:
+                blockers.append({**base, 'level': 'must_fix',
+                                 'message': '已解决/豁免的警告必须带处理理由，当前缺少理由'})
             continue
         if row.category not in counts:
             blockers.append({**base, 'level': 'must_fix',

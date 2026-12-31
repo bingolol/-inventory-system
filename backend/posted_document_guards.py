@@ -270,7 +270,7 @@ def posted_document_triggers():
     # Tax declaration version references are typed by the immutable source_type.
     tax_refs = " OR ".join(
         f"(NEW.source_type='{kind}' AND EXISTS (SELECT 1 FROM {model.__tablename__} d JOIN accounts a ON a.id=d.account_id JOIN ledgers l ON l.account_uid=a.ledger_uid WHERE d.id=NEW.tax_declaration_id AND l.id=NEW.ledger_id))"
-        for kind, model in (("vat_transfer_out", f.VATDeclaration), ("tax_surcharge", f.SurchargeDeclaration)))
+        for kind, model in ((EntityType.VAT_TRANSFER_OUT.value, f.VATDeclaration), (EntityType.TAX_SURCHARGE.value, f.SurchargeDeclaration)))
     yield ("trg_check_tax_declaration_voucher_owner", "CREATE TRIGGER trg_check_tax_declaration_voucher_owner BEFORE INSERT ON account_moves WHEN NEW.tax_declaration_id IS NOT NULL AND NOT (" + tax_refs + ") BEGIN SELECT RAISE(ABORT, '税凭证与明确申报版本归属不符'); END")
 
     yield ("trg_check_period_voucher_owner", "CREATE TRIGGER trg_check_period_voucher_owner BEFORE INSERT ON account_moves WHEN NEW.account_period_id IS NOT NULL AND (NEW.tax_declaration_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM account_periods p WHERE p.id=NEW.account_period_id AND p.ledger_id=NEW.ledger_id AND p.date_end=NEW.date_l1)) BEGIN SELECT RAISE(ABORT, '会计派生凭证与真实所属期间不一致'); END")

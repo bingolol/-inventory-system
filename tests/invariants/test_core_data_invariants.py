@@ -24,7 +24,15 @@ from decimal import Decimal, ROUND_HALF_UP
 import pytest
 from sqlalchemy import text
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+from test_support import command_session as command_fixtures
+
+db = command_fixtures.command_session
+
+
+@pytest.fixture(autouse=True)
+def authorized_account(db, bootstrap_db):
+    with command_fixtures.signed_in(db, 1):
+        yield
 
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
@@ -32,7 +40,7 @@ from commands.orders import CreateInvoice, ReturnOrder, ReverseInvoice
 from services.report_statements import read_income_statement
 from errors import BusinessError
 from factories import make_product
-from models import Account, Invoice, InvoiceItem, PurchaseItem, PurchaseOrder, SaleOrder, StockMove, Supplier
+from models import Account, Customer, Invoice, InvoiceItem, PurchaseItem, PurchaseOrder, SaleOrder, StockMove, Supplier
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.taxpayer_history import record_type_change
 from utils import Q2
@@ -188,7 +196,8 @@ def _invoice(db, direction, lines, rate, issue_date, invoice_type, header=None):
         counterparty_name="测试供应商" if direction == "in" else "测试客户",
         seller_name="测试供应商" if direction == "in" else "本公司",
         buyer_name="本公司" if direction == "in" else "测试客户",
-        issue_date=issue_date,
+        issue_date=issue_date, business_date=issue_date,
+        purpose="resale" if direction == "in" else None,
         purchase_order_action="auto_create" if direction == "in" else None,
         sale_order_action="auto_create" if direction == "out" else None,
         items=items,
@@ -231,6 +240,7 @@ def _build_book(db):
     # 供应商主数据与发票对方名称一致：月结放行核对按供应商核对分户应付余额，
     # 无供应商主数据时采购单无供应商归属、总账应付分户挂在 #0 上会被判为未解释差异。
     db.add(Supplier(account_id=ACCOUNT_ID, name="测试供应商"))
+    db.add(Customer(account_id=ACCOUNT_ID, name="测试客户"))
     db.commit()
 
     # ── 2026-01 一般纳税人 ──
@@ -290,6 +300,7 @@ def _build_book(db):
         PurchaseOrder.id == purchase_jan.related_order_id).one()
     dispatch(ReturnOrder(account_id=ACCOUNT_ID, operator="user", order_type="purchase",
                          order_id=return_order.id, return_date="2026-03-25",
+                         idempotency_key=f"core-return-{return_order.id}-20260325",
                          reason="不变量测试采购退货",
                          items=[{"product_id": p1.id, "quantity": 10}]), db)
     db.commit()

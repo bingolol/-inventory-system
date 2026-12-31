@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 from errors import BusinessError, ErrorCode
@@ -23,6 +24,9 @@ from tests.factories import ensure_default_account
 from utils import Q2, _d
 
 ANCHOR = 'monthly:2026-09-01:2026-09-30'
+
+
+db = command_fixtures.signed_db
 
 
 def _ledger(db):
@@ -297,6 +301,7 @@ def test_settled_inventory_does_not_reintroduce_opening_stock(db):
     dispatch(CreateOpeningBalance(
         account_id=_account_id(db), operator="user", date="2026-01-01",
         inventory_value=Decimal("100"), paid_in_capital=Decimal("100"),
+        bank_balance=Decimal("0"),
     ), db)
     assert _component_total(_trace(db, "balance_sheet", 9)) == Decimal("100")
     _move(db, [("6401", Decimal("100"), Decimal("0")), ("1405", Decimal("0"), Decimal("100"))])

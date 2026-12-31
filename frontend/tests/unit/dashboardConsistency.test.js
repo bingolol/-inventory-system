@@ -1,3 +1,4 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 /**
  * #355：两个看板共用同一套取数与同一份键名映射
  *
@@ -12,7 +13,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -81,7 +81,7 @@ function routerFor(route) {
 }
 
 async function mountView(component, route) {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const router = routerFor(route)
   await router.push(route)
   const wrapper = mount(component, {

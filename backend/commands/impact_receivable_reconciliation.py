@@ -1,4 +1,5 @@
 """Observe actual partial relationships and conservation of the two original residuals."""
+from operation_result import EntityType
 from decimal import Decimal
 import json
 
@@ -165,7 +166,7 @@ def _observe(db, records, scope):
                 attributes=(("actual_final_residual", source.amount_residual_l2), ("actual_closed", source.reconciled))))
         elif table == "operation_logs" and op == "insert":
             log = db.get(models.OperationLog, ident)
-            if (log is None or log.account_id != scope.account_id or log.entity_type != "receipt" or actor is None
+            if (log is None or log.account_id != scope.account_id or log.entity_type != EntityType.RECEIPT.value or actor is None
                     or log.operator != actor.username or not isinstance(log.business_source, dict)):
                 failures.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY", table, row))
                 continue

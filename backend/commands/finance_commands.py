@@ -76,7 +76,7 @@ class CreateOpeningBalance(Command):
     items: Any = None
     bank_items: Any = None
     contract=CommandContract(validation=(ValidationCheck("actual_opening_sources",opening_inputs),),
-        idempotency=IdempotencyDecl(lambda cmd,db:(cmd.date,cmd.items,cmd.bank_items,tuple(getattr(cmd,k) for k in ("cash_balance","bank_balance","accounts_receivable","inventory_value","fixed_assets_original","accumulated_depreciation","intangible_assets_original","accumulated_amortization","accounts_payable","tax_payable","long_term_borrowings","paid_in_capital","retained_earnings"))),"完整生效期初日期、各项实际原始数额及逐项来源一致"),
+        idempotency=IdempotencyDecl(lambda cmd,db:(cmd.date,cmd.items,cmd.bank_items,tuple(getattr(cmd,k) for k in ("cash_balance","bank_balance","accounts_receivable","inventory_value","fixed_assets_original","accumulated_depreciation","intangible_assets_original","accumulated_amortization","accounts_payable",EntityType.TAX_PAYABLE.value,"long_term_borrowings","paid_in_capital","retained_earnings"))),"完整生效期初日期、各项实际原始数额及逐项来源一致"),
         audit=lambda cmd,db,result:(AuditRecord("create",EntityType.OPENING_BALANCE.value,result.id,getattr(result,"_opening_audit_summary",f"创建期初余额: {cmd.date}")),),
         impact=OPENING_CREATE_IMPACT)
 
@@ -810,7 +810,7 @@ def _validate_bank_reverse(cmd, db):
     if tx is None:
         raise BusinessError(code=ErrorCode.CASH_FLOW_NOT_FOUND,
                             data={"transaction_id": cmd.bank_transaction_id})
-    authority = require_bank_source_status(db, tx, {"unclaimed", "bank_entry", "reversed"})
+    authority = require_bank_source_status(db, tx, {"unclaimed", EntityType.BANK_ENTRY.value, "reversed"})
     if authority["status"] == "reversed" and (
         tx.source_type is not None or not tx.is_reversed or any(
             ref["entity_type"] != EntityType.BANK_ENTRY.value for ref in authority["source_refs"]

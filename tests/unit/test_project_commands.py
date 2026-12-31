@@ -12,6 +12,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 from account_codes import (
     ACCOUNTS_PAYABLE,
@@ -46,6 +47,9 @@ from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from schemas.project import ProjectCostEntryCreate, ProjectIssueCreate
 from tests.factories import ensure_default_account, make_order_no, make_product
+
+
+db = command_fixtures.signed_db
 
 
 def _make_project(db, name=None):

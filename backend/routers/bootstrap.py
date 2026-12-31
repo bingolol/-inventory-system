@@ -3,15 +3,11 @@ import secrets
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 from database import get_db
-from errors import BusinessError, ErrorCode
 from services import auth_audit
-from models import Account, User, UserAccount
-from finance_integration import initialize_bootstrap_ledger
-from schemas.user import BootstrapInitRequest
-from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
-                                       record_initial_history,
-                                       validate_initial_tax_fields)
+from models import User, UserAccount
+from commands.account_commands import bootstrap_first_account
 
+from schemas.user import BootstrapInitRequest
 router = APIRouter()
 
 
@@ -23,27 +19,7 @@ def bootstrap_init(body: BootstrapInitRequest, request: Request,
     admin 初始口令随机生成，仅在本次响应里返回一次，服务端只存哈希——
     不再存在任何写死的口令。
     """
-    # 只允许在“既无用户也无账本”的空库调用。B2 之后若只判断账本，
-    # 已有用户的库仍能从这里再建一个 admin，等于绕过注册的后门。
-    from uow import begin_immediate
-    begin_immediate(db)
-    has_user = db.query(User.id).first() is not None
-    has_account = db.query(Account.id).first() is not None
-    if has_user or has_account:
-        raise BusinessError(code=ErrorCode.BOOTSTRAP_ALREADY_INITIALIZED)
-
-    validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
-    account = Account(name="公司账本", type="company", code="company",
-                      taxpayer_type_l3=body.taxpayer_type,
-                      urban_tax_rate_tier_l3=body.urban_tax_rate_tier)
-    db.add(account)
-    db.flush()
-    # 身份记录与 AccountCreate 默认同一基线：生效日取建账当天会让早于今天的业务
-    # 全部落进 before_baseline，新账本连一张历史发票都录不进去。
-    record_initial_history(db, account, account.taxpayer_type_l3,
-                           effective_date=INITIAL_IDENTITY_BASELINE_DATE)
-
-    initialize_bootstrap_ledger(db, account.id)
+    account = bootstrap_first_account(db, body.taxpayer_type, body.urban_tax_rate_tier)
 
     salt = secrets.token_hex(16)
     initial_password = secrets.token_urlsafe(12)

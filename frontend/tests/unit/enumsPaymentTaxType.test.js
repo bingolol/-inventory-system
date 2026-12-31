@@ -1,3 +1,5 @@
+import { createLedgerScope } from '../../src/utils/ledgerScope'
+import { createLedgerPinia } from '../support/ledger-pinia'
 /**
  * #374 缴款税种选项：值集与标签唯一出处 /api/enums 的 payment_tax_type 域
  *
@@ -112,6 +114,7 @@ describe('缴款税种下拉（#374）', () => {
     commonApi.getEnums
       .mockReturnValueOnce(oldRequest)
       .mockResolvedValueOnce(ENVELOPE)
+    setActivePinia(createLedgerPinia())
     const accountStore = useAccountStore()
     accountStore.setCurrentAccount('1')
     const store = useEnumsStore()
@@ -126,7 +129,8 @@ describe('缴款税种下拉（#374）', () => {
 
     expect(store.status).toBe('success')
     expect(store.enums).not.toBeNull()
-    expect(store.loadedAccountId).toBe('2')
+    expect(accountStore.currentAccountId).toBe('2')
+    expect(store.loadedAccountId).toBe(createLedgerScope().key())
   })
 
   it('键集漂移（标签落在值集之外）让整包枚举落 error，不静默丢标签', async () => {

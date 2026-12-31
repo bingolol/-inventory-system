@@ -85,7 +85,7 @@ def statement_reads_test_db():
                       urban_tax_rate_tier_l3="city")
     db.add(account)
     db.flush()
-    ledger = Ledger(code=account.code, name=account.name, type=account.type,
+    ledger = Ledger(account_uid=account.ledger_uid, code=account.code, name=account.name, type=account.type,
                     taxpayer_type_l3=account.taxpayer_type_l3)
     db.add(ledger)
     db.flush()

@@ -25,7 +25,7 @@ def isolated():
         port=reserve_port();url=f"http://127.0.0.1:{port}"
         env=work.environment();identity=build_identity(ROOT,work.root)
         log=work.root/"service.log"
-        child=start_child([sys.executable,"-m","uvicorn","main:app","--host","127.0.0.1","--port",str(port)],ROOT/"backend",env,log)
+        child=start_child([sys.executable,"-m","uvicorn","main:app","--host","127.0.0.1","--port",str(port),"--timeout-keep-alive",str(75)],ROOT/"backend",env,log)
         try:
             wait_for_identity(child,url,dict(identity=identity,run_id=work.run_id),log)
             with httpx.Client(base_url=url+"/api/",headers={"X-Instance-ID":identity["instance_id"],"X-Operator":"user"},trust_env=False,timeout=40) as c:

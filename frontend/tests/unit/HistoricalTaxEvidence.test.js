@@ -1,6 +1,6 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { beforeEach, it, expect, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import HistoricalTaxEvidence from '../../src/views/HistoricalTaxEvidence.vue'
 import { useAccountStore } from '../../src/stores/account'
 import api from '../../src/api'
@@ -21,9 +21,9 @@ it('查询失败时提示错误，不当作没有记录；切换账本不展示�
   let finish
   api.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     .mockRejectedValueOnce(new Error('连接失败'))
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const store = useAccountStore(pinia)
-  store.setAccounts([{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
+  setTestAccounts(store, [{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
   store.setCurrentAccount(1)
   const wrapper = mount(HistoricalTaxEvidence, { global: { plugins: [pinia], directives: { loading: () => {} }, stubs } })
   store.setCurrentAccount(2)
@@ -37,9 +37,9 @@ it('查询失败时提示错误，不当作没有记录；切换账本不展示�
 
 it('读取成功时展示接口返回的记录', async () => {
   api.get.mockResolvedValue({ total: 1, items: [{ id: 1, tax_name: '虚构历史税费' }] })
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const store = useAccountStore(pinia)
-  store.setAccounts([{ id: 1, name: '虚构甲' }])
+  setTestAccounts(store, [{ id: 1, name: '虚构甲' }])
   store.setCurrentAccount(1)
   const wrapper = mount(HistoricalTaxEvidence, { global: { plugins: [pinia], directives: { loading: () => {} }, stubs } })
   await flushPromises()

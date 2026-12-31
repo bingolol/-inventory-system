@@ -40,7 +40,7 @@ def _roots(db, scope, payment_id):
     if payment is None or payment.account_id != scope.account_id or payment.amount_l1 <= 0:
         raise _invalid("原付款回执未核实")
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
-    moves = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id, source_type="payment",
+    moves = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id, source_type=EntityType.PAYMENT.value,
             source_id=payment.id, is_reversal=False, state="posted").all()
     if len(moves) != 1 or _day(moves[0].date_l1) != _day(payment.payment_date_l1):
         raise _invalid("付款原凭证的来源、日期或状态不唯一")
@@ -48,7 +48,7 @@ def _roots(db, scope, payment_id):
     if payment.payment_method == "company":
         tx = db.get(models.BankTransaction, payment.bank_transaction_id) if payment.bank_transaction_id else None
         if (tx is None or tx.account_id != scope.account_id or tx.bank_account_id != payment.bank_account_id
-                or tx.source_type != "payment" or tx.source_id != payment.id or tx.transaction_type != "outflow"
+                or tx.source_type != EntityType.PAYMENT.value or tx.source_id != payment.id or tx.transaction_type != "outflow"
                 or tx.amount_l1 != payment.amount_l1 or _day(tx.transaction_date_l1) != _day(payment.payment_date_l1)):
             raise _invalid("付款原银行流水与手持原单不一致")
         roots["bank_transaction"] = RowRef("bank_transactions", tx.id)
@@ -84,28 +84,28 @@ def _resolve(cmd, db, scope):
     day = _day(data.payment_date)
     bank_id = prepared["bank_account_id"]
     funding = "advance" if prepared["private_advance"] else "bank_transaction"
-    slots = frozenset({"payment", "voucher", funding})
+    slots = frozenset({EntityType.PAYMENT.value, "voucher", funding})
     bank_ref = RowRef("bank_accounts", bank_id) if bank_id else None
     if bank_ref:
         sources.add(bank_ref)
     expected = (("amount_l1", data.amount), ("payment_method", data.payment_method),
                 ("tax_declaration_id", prepared["tax_declaration_id"]))
-    permits = [WritePermit("payment", "payments", Operation.INSERT, WriteRole.FACT, result_slot="payment",
+    permits = [WritePermit(EntityType.PAYMENT.value, "payments", Operation.INSERT, WriteRole.FACT, result_slot="payment",
                 relation_refs=frozenset(sources), expected_attrs=expected, min_count=1, max_count=1),
                WritePermit("payment_audit", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
-                relation_slots=("payment",), expected_attrs=(("entity_type", "payment"), ("operation", "create")), min_count=1, max_count=1),
+                relation_slots=(EntityType.PAYMENT.value,), expected_attrs=(("entity_type", EntityType.PAYMENT.value), ("operation", "create")), min_count=1, max_count=1),
                WritePermit("payment_snapshot_audit", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
-                relation_slots=("payment",), expected_attrs=(("entity_type", "payments"),), min_count=1, max_count=2)]
+                relation_slots=(EntityType.PAYMENT.value,), expected_attrs=(("entity_type", "payments"),), min_count=1, max_count=2)]
     if bank_ref:
         permits.extend((WritePermit("bind_bank", "payments", Operation.UPDATE, WriteRole.FACT,
             row_slot="payment", relation_slots=("bank_transaction",), fields=frozenset({"bank_transaction_id", "source_type", "source_id"}), min_count=1, max_count=1),
             WritePermit("bank_fact", "bank_transactions", Operation.INSERT, WriteRole.FACT, result_slot="bank_transaction",
-                        relation_refs=frozenset({bank_ref}), relation_slots=("payment",), min_count=1, max_count=1),
+                        relation_refs=frozenset({bank_ref}), relation_slots=(EntityType.PAYMENT.value,), min_count=1, max_count=1),
             WritePermit("bank_balance", bank_ref.table, Operation.UPDATE, WriteRole.DERIVED, row_refs=frozenset({bank_ref}),
                        relation_slots=("bank_transaction",), fields=frozenset({"balance_l4"}), min_count=1, max_count=1)))
     else:
         permits.append(WritePermit("advance_fact", "personal_advances", Operation.INSERT, WriteRole.FACT,
-                       result_slot="advance", relation_slots=("payment",), expected_attrs=(("amount_l2", data.amount),
+                       result_slot="advance", relation_slots=(EntityType.PAYMENT.value,), expected_attrs=(("amount_l2", data.amount),
                        ("advancer_name", prepared["advancer_name"])), min_count=1, max_count=1))
         period = str(datetime.now().year)
         seq = db.query(models.DocumentSequence).filter_by(account_id=scope.account_id, doc_type="PA", period_key=period).one_or_none()
@@ -115,18 +115,18 @@ def _resolve(cmd, db, scope):
                       expected_attrs=(("doc_type", "PA"), ("period_key", period)), min_count=1, max_count=1))
     for expense, amount in allocation_plan:
         permits.append(WritePermit(f"allocation_{expense.id}", "expense_payment_allocations", Operation.INSERT, WriteRole.FACT,
-                       relation_refs=frozenset({RowRef("expenses", expense.id)}), relation_slots=("payment",),
+                       relation_refs=frozenset({RowRef("expenses", expense.id)}), relation_slots=(EntityType.PAYMENT.value,),
                        expected_attrs=(("amount_l1", amount),), min_count=1, max_count=1))
     keys = {(data.related_entity_type, data.related_entity_id)}
     for ref in sources:
         if ref.table == "expenses" and data.payment_type == "expense" or ref.table == "purchase_orders" and data.payment_type == "purchase":
             status_fields = {"payment_status", "payment_id"} if ref.table == "expenses" else {"payment_status"}
-            keys.add(("expense" if ref.table == "expenses" else "purchase_order", ref.id))
+            keys.add((EntityType.EXPENSE.value if ref.table == "expenses" else EntityType.PURCHASE_ORDER.value, ref.id))
             permits.extend((WritePermit(f"payable_status_{ref.table}_{ref.id}", ref.table, Operation.UPDATE, WriteRole.SETTLEMENT,
-                row_refs=frozenset({ref}), relation_slots=("payment",), fields=frozenset(status_fields), max_count=len(status_fields)),
+                row_refs=frozenset({ref}), relation_slots=(EntityType.PAYMENT.value,), fields=frozenset(status_fields), max_count=len(status_fields)),
                 WritePermit(f"payable_audit_{ref.table}_{ref.id}", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
                 relation_refs=frozenset({ref}), expected_attrs=(("entity_type", ref.table),), max_count=1)))
-    permits.extend(_bank_journal_permits(db, scope, day, financial_type=EntityType.PAYMENT, source_type="payment",
+    permits.extend(_bank_journal_permits(db, scope, day, financial_type=EntityType.PAYMENT, source_type=EntityType.PAYMENT.value,
                                          source_slot="payment", source_payload=journal))
     permits.extend(_settlement_permits(db, scope, journal, keys))
     return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, frozenset({day}), tuple(permits), slots)

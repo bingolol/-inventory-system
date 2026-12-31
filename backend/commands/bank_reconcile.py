@@ -1,5 +1,6 @@
 """银行对账 Command — 导入对账单、执行对账、强制匹配、生成凭证、确认"""
 
+from utils.price import ROUND_HALF_UP
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, List, Optional
@@ -52,10 +53,10 @@ def _statement_amount(value, label):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": f"对账单{label}不是有效金额"}) from exc
     if (not amount.is_finite() or abs(amount) > Decimal("999999999999.99")
-            or amount != amount.quantize(Decimal("0.01"))):
+            or amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": f"对账单{label}必须是有效、精确到分的金额"})
-    return amount.quantize(Decimal("0.01"))
+    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _statement_date(value, label):

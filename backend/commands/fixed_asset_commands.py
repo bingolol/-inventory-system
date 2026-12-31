@@ -10,12 +10,12 @@ from decimal import Decimal
 from typing import Any, Optional
 
 import models
-from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
 from commands.contract import AuditRecord, CommandContract, ValidationCheck
 from commands.impact_batch4_master import BATCH4_MASTER_IMPACT
 from commands.impact_asset_disposal import ASSET_DISPOSAL_IMPACT, validate_disposal
 from commands.impact_readonly import READONLY_MUTATION_IMPACT
-from commands.impact_asset_depreciation import DEPRECIATION_IMPACT, BATCH_DEPRECIATION_IMPACT
+from commands.impact_asset_depreciation import DEPRECIATION_IMPACT, BATCH_DEPRECIATION_IMPACT, batch_targets
 from commands.impact_asset_purchase import ASSET_PURCHASE_IMPACT
 from commands.impact_asset_purchase_reverse import ASSET_PURCHASE_REVERSE_IMPACT, reverse_actual_purchase, validate_actual_purchase_reversal
 from engine_fixed_asset import FixedAssetEngine
@@ -101,11 +101,19 @@ class BatchDepreciateFixedAssets(Command):
 
 @register(BatchDepreciateFixedAssets)
 class BatchDepreciateFixedAssetsHandler(CommandHandler):
-    # 批量折旧统一走 FinanceOrchestrator，由 orchestrator 分发到 FixedAssetEngine。
     def handle(self, cmd: BatchDepreciateFixedAssets, db: Any) -> Any:
         _validate_depreciation_period(cmd.period)
         from finance_orchestrator import FinanceOrchestrator
-        results = FinanceOrchestrator(db, cmd.account_id).batch_depreciate(cmd.period, operator=cmd.operator)
+
+        def post(asset_id: int) -> dict:
+            return dispatch(DepreciateFixedAsset(
+                account_id=cmd.account_id, operator=cmd.operator,
+                asset_id=asset_id, period=cmd.period,
+            ), db)
+
+        results = FinanceOrchestrator(db, cmd.account_id).batch_depreciate(
+            cmd.period, targets=batch_targets(db, cmd.account_id, cmd.period), post=post,
+        )
         return {
             "message": f"批量折旧完成: {len(results)}项资产已计提",
             "count": len(results),

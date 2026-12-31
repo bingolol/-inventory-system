@@ -24,8 +24,7 @@ CLI_FLAG = "--timeout-keep-alive"
 # test_named_gaps_are_still_gaps 会盯着：条目指向的位置一旦已经设了这项，用例就红，
 # 逼着清单跟着现实收口。
 #
-# 现在是空的——四条启动入口（backend/main.py、launcher.py、
-# scripts/run_isolated_browser_tests.py、dev-backend.ps1）都已显式设这项，
+# 正式和隔离测试的所有启动入口都已显式设这项，
 # 全仓不留未覆盖入口。保持为空由 test_no_startup_gap_left_open 钉住：
 # 谁新加一条不设 keep-alive 的入口，test_every_startup_entry_point_sets_keep_alive
 # 直接红，除非他明确登记归属票，而登记本身又会因「清单没清空」红。
@@ -33,6 +32,8 @@ NAMED_GAPS: dict[str, str] = {}
 
 # 全仓已知启动入口。少一条或多一条都会让上面两条用例红，所以这张清单不会和现实漂。
 KNOWN_ENTRY_POINTS = frozenset({
+    "tests/launcher/test_bank_reconciliation_revision_211eb04.py",
+    "tests/launcher/test_intake_first_binding.py",
     "backend/main.py",                                # python main.py（.bat 桌面路径）
     "launcher.py",                                    # PyInstaller 打包版 .exe 入口
     "scripts/run_isolated_browser_tests.py",          # e2e / CI 起服

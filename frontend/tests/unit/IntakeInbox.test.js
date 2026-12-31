@@ -1,7 +1,9 @@
+import { createLedgerScope } from '../../src/utils/ledgerScope'
+import { testBinding } from '../support/ledger-pinia'
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { defineComponent, h } from 'vue'
 import IntakeInbox from '../../src/views/IntakeInbox.vue'
@@ -50,7 +52,7 @@ const IntakeBusinessStub = defineComponent({
   },
 })
 
-async function mountIntake(rows, { query = {}, businessStub = false } = {}) {
+async function mountIntake(rows, { query = {}, businessStub = false, pinia = createLedgerPinia() } = {}) {
   intakeApi.listIntakes.mockResolvedValue({ items: rows, total: rows.length })
   const router = createRouter({
     history: createMemoryHistory(),
@@ -60,7 +62,7 @@ async function mountIntake(rows, { query = {}, businessStub = false } = {}) {
   await router.isReady()
   const wrapper = mount(IntakeInbox, {
     global: {
-      plugins: [createPinia(), ElementPlus, router],
+      plugins: [pinia, ElementPlus, router],
       stubs: { IntakeBusiness: businessStub ? IntakeBusinessStub : true, IntakeExtraction: true },
     },
   })
@@ -108,7 +110,7 @@ describe('资料收件更正备注', () => {
     expect(intakeApi.updateIntakeNotes).toHaveBeenCalledWith(7, {
       notes: '已关联设备发票，旧提示作废',
       reason: '关联后旧提示容易误导',
-    })
+    }, testBinding)
     expect(intakeApi.listIntakes).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
@@ -165,48 +167,50 @@ describe('收件箱待办直达参数（?intake=）', () => {
 })
 
 describe('收件箱续办（sessionStorage 列表状态）', () => {
-  it('同一账本重新进入时恢复筛选与页码，listIntakes 带恢复值', async () => {
+  it('同一授权恢复状态和页码，不恢复搜索词', async () => {
     localStorage.setItem('currentAccountId', '1')
-    sessionStorage.setItem('intake-list-state', JSON.stringify({
-      accountId: '1', status: 'linked', keyword: '虚构票号', page: 2, pageSize: 50,
+    const pinia = createLedgerPinia()
+    sessionStorage.setItem('intake-list-state-v2', JSON.stringify({
+      scope: createLedgerScope().key(), status: 'linked', keyword: '虚构票号', page: 2, pageSize: 50,
     }))
-    const wrapper = await mountPage([intakeRow()])
+    const wrapper = await mountPage([intakeRow()], { pinia })
     await flushPromises()
 
-    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: 'linked', keyword: '虚构票号', page: 2, page_size: 50 })
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: 'linked', keyword: undefined, page: 2, page_size: 50 }, testBinding)
     wrapper.unmount()
   })
 
-  it('跨账本丢弃：保存的 accountId 与当前账本不同时用默认筛选与页码', async () => {
+  it('跨账本丢弃：保存的授权范围 与当前账本不同时用默认筛选与页码', async () => {
     localStorage.setItem('currentAccountId', '1')
-    sessionStorage.setItem('intake-list-state', JSON.stringify({
-      accountId: '2', status: 'linked', keyword: '虚构票号', page: 3, pageSize: 50,
+    sessionStorage.setItem('intake-list-state-v2', JSON.stringify({
+      scope: 'different-ledger', status: 'linked', keyword: '虚构票号', page: 3, pageSize: 50,
     }))
     const wrapper = await mountPage([intakeRow()])
     await flushPromises()
 
-    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 })
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 }, testBinding)
     wrapper.unmount()
   })
 
   it('离开页面时把当前筛选与页码连同账本写入 sessionStorage', async () => {
     localStorage.setItem('currentAccountId', '1')
-    sessionStorage.removeItem('intake-list-state')
+    sessionStorage.removeItem('intake-list-state-v2')
     const wrapper = await mountPage([intakeRow()])
     await flushPromises()
 
     wrapper.unmount()
-    const saved = JSON.parse(sessionStorage.getItem('intake-list-state'))
-    expect(saved).toMatchObject({ accountId: '1', status: '', keyword: '', page: 1, pageSize: 20 })
+    const saved = JSON.parse(sessionStorage.getItem('intake-list-state-v2'))
+    expect(saved).toEqual({ scope: createLedgerScope().key(), status: '', page: 1, pageSize: 20 })
+    expect(saved).not.toHaveProperty('keyword')
   })
 
   it('保存的状态损坏时不恢复、按默认加载', async () => {
     localStorage.setItem('currentAccountId', '1')
-    sessionStorage.setItem('intake-list-state', '{not-json')
+    sessionStorage.setItem('intake-list-state-v2', '{not-json')
     const wrapper = await mountPage([intakeRow()])
     await flushPromises()
 
-    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 })
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 }, testBinding)
     wrapper.unmount()
   })
 })

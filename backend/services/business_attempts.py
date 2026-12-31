@@ -14,7 +14,7 @@ from operation_result import EntityType
 from policy.business_date import as_business_date
 from pydantic import ValidationError
 
-ENTRY_KINDS = frozenset({"sale","purchase","sale_return","purchase_return","inventory_adjust"})
+ENTRY_KINDS = frozenset({"sale","purchase",EntityType.SALE_RETURN.value,EntityType.PURCHASE_RETURN.value,"inventory_adjust"})
 
 
 def invalid(message="原次请求或原单指向无法安全核对，请先人工确认，不能另录同一笔"):

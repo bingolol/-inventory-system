@@ -194,7 +194,7 @@ def _observe(db,records,scope):
         elif ref==cache_ref and operation=="update":
             relations.add(root)
             from services.payable_status import snapshot
-            snap=snapshot(db,scope.account_id,"expense" if table=="expenses" else "purchase_order",identity)
+            snap=snapshot(db,scope.account_id,EntityType.EXPENSE.value if table=="expenses" else EntityType.PURCHASE_ORDER.value,identity)
             if snap is None or snap["status"]!=facts.get("payment_status"):
                 failures.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",table,ref));continue
             if not actual:role=WriteRole.SETTLEMENT

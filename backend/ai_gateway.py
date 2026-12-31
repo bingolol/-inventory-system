@@ -106,7 +106,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("PUT",    "/api/invoices/{id}",       "更新发票（字段级 patch）", canonical=True, replaces=[]),
     Capability("POST",   "/api/invoices/{id}/certify", "认证进项专票", canonical=True, replaces=[]),
     # ── 库存 ──
-    Capability("PUT",    "/api/inventory/{product_id}", "调整库存（默认挂 1901 待处理财产损溢，approve=true 可同步转销）", params_hint="quantity,adjust_date,reason,unit_cost,approved", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/inventory/{product_id}", "调整库存（盘点原次重试沿用同一键，默认挂 1901 待处理财产损溢，approved=true 可同步转销）", params_hint="quantity,adjust_date,idempotency_key,reason,unit_cost,approved,disposition", canonical=True, replaces=[]),
     Capability("POST",   "/api/inventory/{product_id}/approve", "库存盘盈盘亏审批转销（1901 → 损益/应收）", params_hint="adj_id,disposition(management|compensation|abnormal|gain),approve_date,gain_account_code?", canonical=True, replaces=[]),
     # ── 费用 / 财务 ──
     Capability("POST",   "/api/expenses",            "创建费用", params_hint="category,functional_category,amount(>0),expense_date,payment_method,payment_status; 可选 description,image_url,advancer_name,advance_date,currency(仅 CNY)", canonical=True, replaces=[]),

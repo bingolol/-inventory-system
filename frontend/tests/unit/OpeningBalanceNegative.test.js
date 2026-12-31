@@ -1,3 +1,4 @@
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 /**
  * #472 期初亏损：未分配利润输入允许负数，其余余额字段仍不得为负。
  *
@@ -6,7 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import { useAccountStore } from '../../src/stores/account'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { nextTick } from 'vue'
@@ -60,9 +61,9 @@ const stubs = {
 }
 
 async function mountPage() {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   setActivePinia(pinia)
-  const acct=useAccountStore();acct.setAccounts([{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);acct.setCurrentAccount(1)
+  const acct=useAccountStore();setTestAccounts(acct, [{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);acct.setCurrentAccount(1)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],

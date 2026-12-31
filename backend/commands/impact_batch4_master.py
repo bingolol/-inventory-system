@@ -3,6 +3,7 @@
 This adapter deliberately cannot authorize purchase, depreciation, stock, project
 cost, payment, or ledger writes. Those require their own dated source contracts.
 """
+from operation_result import EntityType
 from commands.impact_contract import (
     ImpactContractError, ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, LedgerScope, ObservedWrite,
     Operation, ResultProof, RowRef, WritePermit, WriteRole,
@@ -13,9 +14,9 @@ def _subject(cmd):
     import models
     name = type(cmd).__name__
     if name in ("CreateProject", "UpdateProject"):
-        return models.Project, "project", "project_id"
+        return models.Project, EntityType.PROJECT.value, "project_id"
     if name == "UpdateFixedAsset":
-        return models.FixedAsset, "fixed_asset", "asset_id"
+        return models.FixedAsset, EntityType.FIXED_ASSET.value, "asset_id"
     raise ImpactContractError("unknown project/card master command", "项目或资产主数据影响声明调用了未识别的命令")
 
 
@@ -41,7 +42,7 @@ def _resolve(cmd, db, scope: LedgerScope):
             min_count=1, max_count=1))
         audit_count = 1
     else:
-        if entity == "project":
+        if entity == EntityType.PROJECT.value:
             expected = {name: getattr(cmd, name) for name in ("name", "status")
                         if getattr(cmd, name) is not None}
             audit_count = 1
@@ -56,7 +57,7 @@ def _resolve(cmd, db, scope: LedgerScope):
         expected = {k: v for k, v in expected.items() if str(getattr(existing, k)) != str(v)}
         if expected:
             fields = frozenset(expected)
-            if entity == "fixed_asset":
+            if entity == EntityType.FIXED_ASSET.value:
                 fields |= {"updated_at"}  # mapper's onupdate field
             permits.append(WritePermit("master_update", table, Operation.UPDATE, WriteRole.MASTER,
                 row_refs=frozenset({ref}), fields=fields, min_count=0, max_count=1))
@@ -64,12 +65,12 @@ def _resolve(cmd, db, scope: LedgerScope):
         permits.append(WritePermit("audit", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
             relation_slots=("master",), expected_attrs=(("entity_type", entity),
             ("operation", "create" if create else "update")), min_count=1, max_count=1))
-    if entity == "fixed_asset" and audit_count:
+    if entity == EntityType.FIXED_ASSET.value and audit_count:
         permits.append(WritePermit("automatic_card_snapshot", "audit_logs", Operation.INSERT,
             WriteRole.AUDIT, relation_slots=("master",),
             expected_attrs=(("entity_type", table), ("action", "update")),
             min_count=0, max_count=1))
-    actual_asset = entity == "fixed_asset" and ref is not None
+    actual_asset = entity == EntityType.FIXED_ASSET.value and ref is not None
     proven_noop = (("master", ref),) if actual_asset and not permits else ()
     return ImpactPlan(type(cmd).__name__, scope, ImpactKind.MASTER_DATA, frozenset(), tuple(permits),
                       frozenset({"master"}), proven_replay_refs=proven_noop,
@@ -80,15 +81,15 @@ def _resolve(cmd, db, scope: LedgerScope):
 
 def _read_result(cmd, db, result, scope):
     model, entity, id_field = _subject(cmd)
-    data = result["data"] if entity == "project" else result
-    row_id = data["id"] if entity == "project" else data["asset_id"]
+    data = result["data"] if entity == EntityType.PROJECT.value else result
+    row_id = data["id"] if entity == EntityType.PROJECT.value else data["asset_id"]
     row = db.get(model, row_id)
     verified = row is not None and row.account_id == scope.account_id
     if type(cmd).__name__ == "CreateProject":
         verified = verified and row.name == cmd.data.name and row.status == cmd.data.status
     else:
         verified = verified and row_id == getattr(cmd, id_field)
-        if entity == "project":
+        if entity == EntityType.PROJECT.value:
             verified = verified and all(getattr(cmd, key) is None or
                 getattr(row, key) == getattr(cmd, key) for key in ("name", "status"))
         elif verified:

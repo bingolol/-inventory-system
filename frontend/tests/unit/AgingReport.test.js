@@ -1,6 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import AgingReport from '../../src/views/AgingReport.vue'
 
 vi.mock('../../src/api/finance', () => {
@@ -62,7 +62,7 @@ const stubs = {
 
 async function mountReport() {
   const wrapper = mount(AgingReport, {
-    global: { plugins: [createPinia()], stubs, directives: { loading: {} } }
+    global: { plugins: [createLedgerPinia()], stubs, directives: { loading: {} } }
   })
   await flushPromises()
   return wrapper

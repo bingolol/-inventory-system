@@ -10,6 +10,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 from commands.base import dispatch
@@ -21,6 +22,9 @@ from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
 from services.report_statements import read_balance_sheet
 from tests.factories import ensure_default_account
+
+
+db = command_fixtures.signed_db
 
 
 def _ledger(db):

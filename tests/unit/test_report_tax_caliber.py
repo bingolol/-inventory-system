@@ -17,6 +17,8 @@ def general_account(db):
     a = Account(id=10, name="一般纳税人", type="company", code="general_test",
                 taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
     db.add(a)
+    from test_support.accounts import initialize_test_chart
+    initialize_test_chart(db, a.id)
     db.commit()
     return a
 
@@ -26,6 +28,8 @@ def small_account(db):
     a = Account(id=11, name="小规模", type="company", code="small_test2",
                 taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
+    from test_support.accounts import initialize_test_chart
+    initialize_test_chart(db, a.id)
     db.commit()
     return a
 

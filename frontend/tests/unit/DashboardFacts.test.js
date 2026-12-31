@@ -1,6 +1,7 @@
+import { createLedgerScope } from '../../src/utils/ledgerScope'
+import { createLedgerPinia, setTestAccounts } from '../support/ledger-pinia'
 import { it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import DashboardFacts from '../../src/components/DashboardFacts.vue'
 import { useAccountStore } from '../../src/stores/account'
 import { confirmProjectLabor } from '../../src/api/projects'
@@ -17,9 +18,9 @@ beforeEach(() => {
 })
 
 function render(props = {}) {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const store = useAccountStore(pinia)
-  store.setAccounts([{ id: 1, name: '虚构甲' }])
+  setTestAccounts(store, [{ id: 1, name: '虚构甲' }])
   store.setCurrentAccount(1)
   return {
     store, pinia,
@@ -101,7 +102,7 @@ it('切换账本不显示旧账本迟到的数据', async () => {
   getBusinessFacts.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     .mockResolvedValueOnce(empty)
   const { store, wrapper } = render()
-  store.setAccounts([{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
+  setTestAccounts(store, [{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
   store.setCurrentAccount(2)
   await flushPromises()
   finish({ confirmed: [{ subject_type: 'product', subject_id: 9, subject_name: '旧账本事实', fact_kind: 'usage',
@@ -136,7 +137,7 @@ it('人工费确认不要求用户输入内部编号，不猜答案，走正式�
   confirmProjectLabor.mockResolvedValue({ success: true })
   const { wrapper, pinia } = render({ workbench: true })
   const enums = useEnumsStore(pinia)
-  enums.$patch({ status: 'success', loadedAccountId: '1', enums: { values: { labor_engagement_confirmed: ['一次性劳务', '长期雇佣'] }, labels: {} } })
+  enums.$patch({ status: 'success', loadedAccountId: createLedgerScope().key(), enums: { values: { labor_engagement_confirmed: ['一次性劳务', '长期雇佣'] }, labels: {} } })
   await flushPromises()
   expect(wrapper.get('.business-task').text()).toContain('有一笔人工费需要你确认')
   expect(wrapper.get('.business-task').text()).not.toContain('归集行')

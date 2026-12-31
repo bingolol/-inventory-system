@@ -18,7 +18,7 @@ from utils.price import line_amount_from
 
 KIND=EntityType.OPENING_BALANCE.value;STOCK_KIND=EntityType.PRODUCT_OPENING.value
 CHILD="ReverseOpeningSource"
-FIELDS=("cash_balance","bank_balance","accounts_receivable","inventory_value","fixed_assets_original","accumulated_depreciation","intangible_assets_original","accumulated_amortization","accounts_payable","tax_payable","long_term_borrowings","paid_in_capital","retained_earnings")
+FIELDS=("cash_balance","bank_balance","accounts_receivable","inventory_value","fixed_assets_original","accumulated_depreciation","intangible_assets_original","accumulated_amortization","accounts_payable",EntityType.TAX_PAYABLE.value,"long_term_borrowings","paid_in_capital","retained_earnings")
 
 
 def _bad(detail):

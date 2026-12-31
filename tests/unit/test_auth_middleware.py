@@ -3,7 +3,8 @@ from datetime import datetime, timedelta
 
 
 import models
-from routers.auth import _generate_salt, _hash_password, _make_token_pair, get_user_from_token
+from routers.auth import _generate_salt, _hash_password, get_user_from_token
+from test_support.auth import issue_test_token
 
 
 def _make_user_and_token(session, username="admin"):
@@ -26,17 +27,7 @@ def _make_user_and_token(session, username="admin"):
     session.add(user)
     session.flush()
 
-    access_raw, access_hash, refresh_raw, refresh_hash = _make_token_pair()
-    token = models.UserToken(
-        user_id=user.id,
-        access_token_hash=access_hash,
-        refresh_token_hash=refresh_hash,
-        access_expires_at=datetime.now() + timedelta(hours=2),
-        refresh_expires_at=datetime.now() + timedelta(days=7),
-    )
-    session.add(token)
-    session.commit()
-    return user, access_raw
+    return user, issue_test_token(session, user)
 
 
 class TestAuthMiddleware:

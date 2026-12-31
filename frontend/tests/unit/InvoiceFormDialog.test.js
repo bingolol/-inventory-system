@@ -1,6 +1,7 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { setActivePinia, createPinia } from 'pinia'
+import { setActivePinia } from 'pinia'
 import InvoiceFormDialog from '../../src/components/invoices/InvoiceFormDialog.vue'
 
 // 计算权上收后端（T3/#115）：mock 推导端点，按 HALF_UP 近似
@@ -38,7 +39,7 @@ vi.mock('../../src/api/invoices', () => ({
 }))
 
 beforeEach(() => {
-  setActivePinia(createPinia())
+  setActivePinia(createLedgerPinia())
 })
 
 function createWrapper(props = {}) {
@@ -136,22 +137,22 @@ describe('InvoiceFormDialog', () => {
     expect(wrapper.emitted('update:modelValue')[0]).toEqual([false])
   })
 
-  it('保存时构建 payload 并触发 submit', async () => {
+  it('新增试算单税率票面金额，编辑入口拒绝代为新建', async () => {
     const wrapper = createWrapper()
     wrapper.vm.invoiceForm.amount_with_tax = 113
     wrapper.vm.invoiceForm.tax_rate = 0.13
     await wrapper.vm.save()
     await wrapper.vm.$nextTick()
 
-    expect(wrapper.emitted('submit')).toBeTruthy()
-    const payload = wrapper.emitted('submit')[0][0].payload
+    expect(wrapper.emitted('submit')).toBeFalsy()
+    const payload = await wrapper.vm.buildPayload()
     expect(payload.amount_with_tax).toBe(113)
     expect(payload.tax_rate).toBe(0.13)
     expect(payload.amount_without_tax).toBe(100)
     expect(payload.tax_amount).toBe(13)
   })
 
-  it('多税率新增按整票税额计算不含税金额并保存空税率', async () => {
+  it('新增试算多税率整票金额，保留空税率并拒绝从编辑入口提交', async () => {
     const wrapper = createWrapper()
     wrapper.vm.invoiceForm.amount_with_tax = 219
     wrapper.vm.invoiceForm.tax_rate = null
@@ -159,8 +160,8 @@ describe('InvoiceFormDialog', () => {
     await wrapper.vm.save()
     await wrapper.vm.$nextTick()
 
-    expect(wrapper.emitted('submit')).toBeTruthy()
-    const payload = wrapper.emitted('submit')[0][0].payload
+    expect(wrapper.emitted('submit')).toBeFalsy()
+    const payload = await wrapper.vm.buildPayload()
     expect(payload.amount_with_tax).toBe(219)
     expect(payload.tax_amount).toBe(19)
     expect(payload.amount_without_tax).toBe(200)
@@ -172,6 +173,7 @@ describe('InvoiceFormDialog', () => {
     wrapper.vm.invoiceForm.amount_with_tax = 219
     wrapper.vm.invoiceForm.tax_rate = null
     wrapper.vm.invoiceForm.tax_amount = null
+    expect(await wrapper.vm.buildPayload()).toBeNull()
     await wrapper.vm.save()
     await wrapper.vm.$nextTick()
 

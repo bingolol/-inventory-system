@@ -1,6 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
 
 vi.mock('../../src/api/projects', () => ({
@@ -155,7 +155,7 @@ const TRANSFERS_BODY = {
 
 async function mountView() {
   const wrapper = mount(ProjectCost, {
-    global: { plugins: [createPinia()], stubs, directives: { loading: {} } },
+    global: { plugins: [createLedgerPinia()], stubs, directives: { loading: {} } },
   })
   await flushPromises()
   await nextTick()

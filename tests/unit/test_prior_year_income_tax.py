@@ -33,7 +33,7 @@ def small_scale_account(db):
 
 @pytest.fixture
 def ledger(db, small_scale_account):
-    item = Ledger(id=1, name="小规模账本", type="company", code="py-test",
+    item = Ledger(id=1, account_uid=small_scale_account.ledger_uid, name="小规模账本", type="company", code="py-test",
                   taxpayer_type_l3="small_scale")
     db.add(item)
     db.commit()

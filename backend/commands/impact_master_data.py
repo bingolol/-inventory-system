@@ -5,6 +5,7 @@ Existing history is protected by each business command's canonical guard.
 The adapter confirms actual owned row identity, deletes only the planned
 empty object and validates the actual success-operation/audit references.
 """
+from operation_result import EntityType
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -31,13 +32,13 @@ def _kind(cmd):
 
     name = type(cmd).__name__
     if name.endswith("Partner"):
-        if cmd.partner_type not in ("customer", "supplier"):
+        if cmd.partner_type not in (EntityType.CUSTOMER.value, EntityType.SUPPLIER.value):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "伙伴类型只能是客户或供应商"})
         model = models.Customer if cmd.partner_type == "customer" else models.Supplier
         return MasterKind(model, model.__tablename__, cmd.partner_type, "partner_id",
                           frozenset({"name", "tax_id", "contact", "phone", "address", "notes"}))
     if name.endswith("Product"):
-        return MasterKind(models.Product, "products", "product", "product_id",
+        return MasterKind(models.Product, "products", EntityType.PRODUCT.value, "product_id",
                           frozenset({"name", "sku", "category", "unit", "purchase_price_l3", "sale_price_l3",
                                      "min_stock_l3", "track_inventory_l3", "description"}), True)
     if name.endswith("BankAccount"):
@@ -70,11 +71,14 @@ def _resolve(cmd, db, scope: LedgerScope):
     if not new and existing is None:
         return ImpactPlan(type(cmd).__name__, scope, ImpactKind.READ_ONLY, frozenset(), (),
                           no_financial_effect_reason="目标未在授权账套查得；只能原样返回404或未找到")
-    if new and kind.entity == "product" and Decimal(str(cmd.initial_stock or 0)) != 0:
+    if new and kind.entity == EntityType.PRODUCT.value and Decimal(str(cmd.initial_stock or 0)) != 0:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "商品建档只允许零库存；期初库存必须走正式期初命令"})
+                            data={"field": "initial_stock", "details": "商品建档只允许零库存（initial_stock 必须为 0），期初库存请走正式期初命令"})
     if new and kind.entity == "bank_account":
-        if Decimal(str(cmd.data.balance or 0)) != 0:
+        if cmd.data.balance is None:
+            raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                                data={"field": "balance", "field_label": "银行账户建档余额"})
+        if Decimal(str(cmd.data.balance)) != 0:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": "银行账户建档只能从零开始；期初分配走正式业务入口"})
     fields = kind.mutable if operation is Operation.UPDATE else frozenset()
@@ -100,7 +104,7 @@ def _resolve(cmd, db, scope: LedgerScope):
                 ("action", "create" if new else operation.value)),
             min_count=0 if operation is Operation.UPDATE else 1, max_count=1,
         ))
-    if operation is Operation.DELETE and kind.entity == "product":
+    if operation is Operation.DELETE and kind.entity == EntityType.PRODUCT.value:
         import models
         cache = db.query(models.Inventory).filter_by(account_id=scope.account_id, product_id=ref.id).first()
         # The actual deletion handler already denies any source history or

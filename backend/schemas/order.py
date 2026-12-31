@@ -348,7 +348,7 @@ class InventoryAdjust(BaseModel):
     adjust_date: str = Field(...,description="实际盘点日期 YYYY-MM-DD")
     idempotency_key: str = Field(...,min_length=1,max_length=128,description="真实首次业务原次稳定键，断响应沿用")
     reason: str = Field(..., description="调整原因（delta != 0 的调整必须写明，AS-13）")
-    # 盘盈入库时若商品无 average_cost 且无 purchase_price，必须显式提供 unit_cost
+    # 盘盈缺少实际平均成本时须显式提供 unit_cost，商品目录采购价不能代替本次估值。
     # 否则零成本入库会污染 StockMove.total_cost_l2 和后续 COGS
     unit_cost: Optional[float] = Field(default=None, ge=0, description="盘盈估值单价（实物商品无成本时必填）")
     # 两阶段（#72）：默认只挂 1901 过渡；approved=True 时同事务完成 1901 → 损益转销

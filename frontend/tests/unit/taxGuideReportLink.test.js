@@ -1,6 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { describe, it, expect, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import ElementPlus from 'element-plus'
 import invoicesApi from '../../src/api/invoices'
@@ -23,7 +23,7 @@ describe('引导进入税务报表', () => {
     })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/period-end-tax?tab=tax&guidePeriod=2026-09')
-    const wrapper = mount(VATReportSection, { global: { plugins: [createPinia(), router, ElementPlus] } })
+    const wrapper = mount(VATReportSection, { global: { plugins: [createLedgerPinia(), router, ElementPlus] } })
     await flushPromises()
     expect(invoicesApi.getTaxReportMonthly).toHaveBeenCalledWith(2026, 9)
     expect(wrapper.get('.vat-period').text()).toBe('已查询：2026-09-01 ~ 2026-09-30')
@@ -36,7 +36,7 @@ describe('引导进入税务报表', () => {
     invoicesApi.getIncomeTaxReport.mockResolvedValue({ total_revenue_l1: '1000', total_cost: '500', operating_expenses: '200', gross_profit: '500', taxable_income: '300', tax_rate: '0.25', tax_amount: '75' })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/period-end-tax?tab=tax&report=income-tax&guidePeriod=2025-09')
-    const wrapper = mount(IncomeTaxReportSection, { global: { plugins: [createPinia(), router, ElementPlus] } })
+    const wrapper = mount(IncomeTaxReportSection, { global: { plugins: [createLedgerPinia(), router, ElementPlus] } })
     await flushPromises()
     expect(invoicesApi.getIncomeTaxReport).toHaveBeenCalledWith(2025, 3)
     expect(wrapper.text()).toContain('1,000.00')
@@ -44,3 +44,9 @@ describe('引导进入税务报表', () => {
     wrapper.unmount()
   })
 })
+
+vi.mock('../../src/api/accounts', () => ({
+  default: { getTaxpayerIdentities: vi.fn().mockResolvedValue([
+    { effective_date: '2025-01-01', superseded_by_id: null },
+  ]) },
+}))

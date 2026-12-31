@@ -1,6 +1,6 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import JournalMoves from '../../src/views/JournalMoves.vue'
 import ReadFeedback from '../../src/components/ReadFeedback.vue'
@@ -45,7 +45,7 @@ async function renderMove(moveId) {
   await router.isReady()
   const wrapper = mount(JournalMoves, {
     global: {
-      plugins: [createPinia(), router],
+      plugins: [createLedgerPinia(), router],
       stubs,
       directives: { loading: {} },
     },

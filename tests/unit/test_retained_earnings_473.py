@@ -4,6 +4,7 @@
 期初留存收益已过账在利润分配（4104），随利润分配只计一次。
 ACC-BS-051 本例判断沿用同一归属，不再把期初留存收益单独加到已含期初的利润分配上。
 """
+from test_support import command_session as command_fixtures
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -19,6 +20,9 @@ from services.report_trace import build_number_trace
 from tests.factories import ensure_default_account
 
 ANCHOR = 'monthly:2026-09-01:2026-09-30'
+
+
+db = command_fixtures.signed_db
 
 
 def _ledger(db):

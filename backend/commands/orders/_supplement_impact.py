@@ -68,7 +68,7 @@ def _plan(cmd,db,scope):
         ap=JournalEngine(db)._get_leaf_account_id(scope.gl_ledger_id,ACCOUNTS_PAYABLE)
         permits.extend(_settlement_permits(db,scope,order.supplier_id,False,ap,
             linked_keys={(EntityType.PURCHASE_ORDER.value,order.id)},is_debit=payload["payable_adjustment"]<0))
-    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),tuple(permits),frozenset({"invoice","order","voucher"}),source_refs=refs)
+    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),tuple(permits),frozenset({EntityType.INVOICE.value,"order","voucher"}),source_refs=refs)
 
 
 def _read(cmd,db,result,scope):
@@ -78,7 +78,7 @@ def _read(cmd,db,result,scope):
     rows=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=SOURCE_MODEL,source_id=invoice.id,state="posted",
                                         is_reversal=False,purchase_order_ref=order.id).all()
     if len(rows)!=1:raise _bad("实际补票凭证未唯一核实")
-    return (ResultProof("invoice",RowRef("invoices",invoice.id),scope,True,result["invoice_id"]==invoice.id),
+    return (ResultProof(EntityType.INVOICE.value,RowRef("invoices",invoice.id),scope,True,result["invoice_id"]==invoice.id),
             ResultProof("order",RowRef("purchase_orders",order.id),scope,True,result["purchase_order_id"]==order.id),
             ResultProof("voucher",RowRef("account_moves",rows[0].id),scope,True,rows[0].id==result["move_id"] and rows[0].date_l1==_day(invoice.issue_date_l1)))
 

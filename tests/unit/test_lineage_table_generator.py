@@ -38,10 +38,13 @@ def test_collect_all_structure_and_completeness():
         "InventoryEngine.adjust_value" in w["func"]
         for w in by_field["StockMove.total_cost_l2"]["writers"]
     )
-    assert any(
-        "ReverseDepreciationHandler.handle" in w["func"]
-        for w in by_field["FixedAsset.accumulated_depreciation_l4"]["writers"]
-    )
+    depreciation_writers = {
+        w["func"] for w in by_field["FixedAsset.accumulated_depreciation_l4"]["writers"]
+    }
+    assert any("FixedAssetEngine.record_depreciation" in fn for fn in depreciation_writers)
+    assert any("FixedAssetEngine.record_disposal" in fn for fn in depreciation_writers)
+    # 反折旧尚未开放，只能拒绝，不能被登记为累计折旧的写入方。
+    assert not any("ReverseDepreciationHandler.handle" in fn for fn in depreciation_writers)
     assert any(
         "reverse_single_receipt" in w["func"]
         for w in by_field["Receipt.amount_l1"]["writers"]

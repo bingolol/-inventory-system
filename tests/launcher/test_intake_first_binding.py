@@ -30,7 +30,8 @@ def _service(runtime):
     endpoint = f'http://127.0.0.1:{port}'
     log = runtime.root / f'service-{port}.log'
     process = launcher['start_child']([sys.executable, '-m', 'uvicorn', 'main:app',
-                           '--host', '127.0.0.1', '--port', str(port)],
+                           '--host', '127.0.0.1', '--port', str(port),
+                           '--timeout-keep-alive', str(75)],
                           ROOT / 'backend', runtime.environment(), log)
     try:
         launcher['wait_for_identity'](process, endpoint, {'identity': identity, 'run_id': runtime.run_id}, log)

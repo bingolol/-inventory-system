@@ -10,6 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 import models
 import models_finance
@@ -31,6 +32,9 @@ from schemas.payment import PaymentCreate
 from tests.factories import ensure_default_account
 from utils import _d, Q2
 from utils.period import period_hash
+
+
+db = command_fixtures.signed_db
 
 
 def _account_id(db, ledger):

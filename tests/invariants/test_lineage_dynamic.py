@@ -14,7 +14,7 @@ import pytest
 from decimal import Decimal
 from datetime import datetime
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+from test_support import command_session as command_fixtures
 
 from models import Account, StockMove, SaleItem, PurchaseItem, PurchaseOrder, SaleOrder
 from models_finance import AccountMove, AccountMoveLine
@@ -33,18 +33,29 @@ def _aid(db):
     return db.query(Account).first().id
 
 
+db = command_fixtures.command_session
+
+
+@pytest.fixture(autouse=True)
+def authorized_account(db, bootstrap_db):
+    from models import Customer, Supplier
+
+    aid = _aid(db)
+    db.add_all([Customer(account_id=aid, name="测试客户"), Supplier(account_id=aid, name="测试供应商")])
+    db.commit()
+    with command_fixtures.signed_in(db, aid):
+        yield
+
+
 def _make_product_with_stock(db, aid, qty=100):
-    """创建商品并初始化库存"""
-    from models import Inventory
+    """库存和价值来自同一笔实际入库。"""
     pid = make_product(db, account_id=aid).id
-    inv = db.query(Inventory).filter(
-        Inventory.account_id == aid, Inventory.product_id == pid,
-    ).first()
-    if inv is None:
-        inv = Inventory(account_id=aid, product_id=pid, quantity_l4=qty,
-                        total_value_l4=Decimal("0"))
-        db.add(inv)
-        db.flush()
+    InventoryEngine(db).inbound(
+        account_id=aid, product_id=pid, quantity=qty, unit_price=Decimal("50"),
+        source_type="test_dyn_initial", source_id=99900, operator="tester",
+        move_date=PURCHASE_DATE,
+    )
+    db.commit()
     return pid
 
 
@@ -66,7 +77,7 @@ def _create_purchase_via_invoice(db, aid, pid, qty, unit_price, tax_rate):
         counterparty_name="测试供应商",
         seller_name="测试供应商", buyer_name="本公司",
         issue_date=PURCHASE_DATE.strftime("%Y-%m-%d"),
-        purchase_order_action="auto_create",
+        business_date=PURCHASE_DATE, purpose="resale", purchase_order_action="auto_create",
         items=[{"product_id": pid, "quantity": qty,
                 "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
     certification_status='n_a', payment_method='company'), db)
@@ -91,7 +102,7 @@ def _create_sale_via_invoice(db, aid, pid, qty, unit_price, tax_rate):
         counterparty_name="测试客户",
         seller_name="本公司", buyer_name="测试客户",
         issue_date=SALE_DATE.strftime("%Y-%m-%d"),
-        sale_order_action="auto_create",
+        business_date=SALE_DATE, sale_order_action="auto_create",
         items=[{"product_id": pid, "quantity": qty,
                 "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
     certification_status='n_a', payment_method='company'), db)

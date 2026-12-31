@@ -73,10 +73,13 @@ def _plan(cmd,db,scope):
     item_table="sale_items" if sale else "purchase_items";kind=EntityType.SALE_ORDER if sale else EntityType.PURCHASE_ORDER
     partner=cmd.customer_id if sale else cmd.supplier_id
     intake=OrderLifecycle._sale_intake if sale else OrderLifecycle._purchase_intake
-    intake.validate_lines(db,scope.account_id,cmd.items,cmd.inventory_account_code or INVENTORY_GOODS)
+    if not sale and not cmd.inventory_account_code:
+        raise _invalid("采购必须明确用途和对应库存科目")
+    intake.validate_lines(db, scope.account_id, cmd.items,
+                          INVENTORY_GOODS if sale else cmd.inventory_account_code)
     permits=[
         WritePermit("order",table,Operation.INSERT,WriteRole.FACT,result_slot="order",relation_refs=_partner_ref(partner,sale)|frozenset({invoice_ref}),
-            expected_attrs=(("source_type","invoice"),("partner_id",partner)),min_count=1,max_count=1),
+            expected_attrs=(("source_type",EntityType.INVOICE.value),("partner_id",partner)),min_count=1,max_count=1),
         WritePermit("order_final",table,Operation.UPDATE,WriteRole.FACT,row_slot="order",
             fields=frozenset({"total_price_l1","tax_amount_l1","status","auto_generated_from","source_invoice_id"}),min_count=1,max_count=3),
         _document_permit(db,scope,day,sale),
@@ -117,14 +120,14 @@ def _plan(cmd,db,scope):
             codes=[ACCOUNTS_RECEIVABLE,MAIN_BUSINESS_INCOME,tax]
             if cost_positive:codes.extend((MAIN_BUSINESS_COST,INVENTORY_GOODS))
             ids=[journal._get_leaf_account_id(scope.gl_ledger_id,c) for c in codes]
-            layout=tuple((i,partner or 0,"customer") if c==ACCOUNTS_RECEIVABLE else (i,None,None) for c,i in zip(codes,ids))
+            layout=tuple((i,partner or 0,EntityType.CUSTOMER.value) if c==ACCOUNTS_RECEIVABLE else (i,None,None) for c,i in zip(codes,ids))
             permits.extend(_journal_scope_permits(db,scope,day,kind,"SALE",ids,source_type=kind.value,source_slot="order",line_layout=layout))
             permits.extend(_settlement_permits(db,scope,partner,True,ids[0]))
         else:
             # Source is the already persisted, typed invoice rows; reuse the
             # actual purchase payload builder without creating a provisional ORM row.
             temporary=SimpleNamespace(id=None,supplier_id=partner,source_invoice_id=invoice.id,auto_generated_from=invoice.invoice_no,
-                source_type="invoice",purchase_date_l1=day,payment_method=cmd.payment_method,inventory_account_code_l3=cmd.inventory_account_code,
+                source_type=EntityType.INVOICE.value,purchase_date_l1=day,payment_method=cmd.payment_method,inventory_account_code_l3=cmd.inventory_account_code,
                 input_tax_deducted_l1=cmd.input_tax_deducted,total_price_l1=invoice.amount_with_tax_l1,
                 tax_amount_l1=invoice.tax_amount_l1,items=lines)
             payload=finance.purchase_journal_source(temporary)
@@ -155,7 +158,7 @@ def _read(cmd,db,result,scope):
            and (order.customer_id if sale else order.supplier_id)==(cmd.customer_id if sale else cmd.supplier_id))
     proofs=[ResultProof("order",RowRef(order.__tablename__,order.id),scope,True,exact)]
     if order.status!=OrderStatus.SUSPENDED:
-        moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type="sale_order" if sale else "purchase_order",
+        moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value,
                                             source_id=order.id,is_reversal=False,state="posted").all()
         if len(moves)!=1:raise _invalid("初始发票订单凭证不唯一")
         proofs.append(ResultProof("voucher",RowRef("account_moves",moves[0].id),scope,True,moves[0].date_l1==_day(cmd.business_date)))

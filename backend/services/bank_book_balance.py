@@ -3,6 +3,8 @@
 Source identity is shared, but actual amount is read from posted 1002 journal lines,
 not the external bank statement or the independent expected-amount check.
 """
+from utils.price import ROUND_HALF_UP
+from operation_result import EntityType
 from collections import defaultdict
 from decimal import Decimal
 
@@ -50,7 +52,7 @@ def read_bank_book_balances(db, account_id, cutoff):
             sign = -1 if moves[move_id].is_reversal else 1
             original = db.get(AccountMove, owner.get("original_move_id"))
             opening = (db.query(OpeningBalance).filter_by(account_id=account_id, id=original.source_id).one_or_none()
-                       if original is not None and original.source_type == "opening_balance"
+                       if original is not None and original.source_type == EntityType.OPENING_BALANCE.value
                        and original.ledger_id == ledger_id and not original.is_reversal
                        and original.state == "posted" else None)
             # Map actual original opening voucher into its explicit raw allocation facts.
@@ -71,12 +73,12 @@ def read_bank_book_balances(db, account_id, cutoff):
             unknown.append(move_id)
             continue
         balances[bank_id] += amount
-    balances = {bank_id: amount.quantize(Q2) for bank_id, amount in balances.items()}
+    balances = {bank_id: amount.quantize(Q2, rounding=ROUND_HALF_UP) for bank_id, amount in balances.items()}
     if unknown or sum(balances.values(), Decimal("0.00")) != ledger_total:
         return {"status": "unknown", "reason_code": "bank_book_source_unknown", "bank_balances": {},
-                "ledger_total": ledger_total.quantize(Q2), "unresolved_move_ids": unknown}
+                "ledger_total": ledger_total.quantize(Q2, rounding=ROUND_HALF_UP), "unresolved_move_ids": unknown}
     return {"status": "known", "reason_code": None, "bank_balances": balances,
-            "ledger_total": ledger_total.quantize(Q2)}
+            "ledger_total": ledger_total.quantize(Q2, rounding=ROUND_HALF_UP)}
 
 
 def require_bank_book_balance(db, account_id, bank_account_id, cutoff):

@@ -25,7 +25,7 @@ def ledger(db, account):
 
 
 @pytest.fixture
-def accts(db, ledger):
+def accts(db, ledger, account):
     seed = [
         ("1002", "银行存款", "asset"),
         ("1601", "固定资产", "asset"),
@@ -40,6 +40,8 @@ def accts(db, ledger):
         db.add(a)
         db.flush()
         result[code] = a
+    from test_support.accounts import initialize_test_chart
+    initialize_test_chart(db, account.id)
     db.commit()
     return result
 
@@ -200,15 +202,21 @@ class TestRecordDisposal:
                                                 loss_debit, loss_credit, bank_debit):
         """处置（四态，净值均 20000）后置报废并过账营业外收支"""
         kwargs = {"asset_code": asset_code} if asset_code else {}
-        asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"), **kwargs)
+        # 120000 元、无残值、六个月折旧。处置前的 100000 元须有五笔实际折旧及凭证。
+        asset = _create_asset(db, start_date_l1=date(2024, 12, 1),
+                              useful_life_l3=6, salvage_rate_l3=Decimal("0"), **kwargs)
+        eng = FixedAssetEngine(db, account_id=1)
+        for month in range(1, 6):
+            dep = eng.record_depreciation(asset.id, period=f"2025-{month:02d}")
+            assert dep.amount_l2 == Decimal("20000.00")
+        assert asset.accumulated_depreciation_l4 == Decimal("100000.00")
         bank = BankAccount(account_id=1, bank_name="合成银行", account_number="SYNTH-ASSET", balance_l4=Decimal("0"))
         db.add(bank)
         db.flush()
-        eng = FixedAssetEngine(db, account_id=1)
         eng.record_disposal(asset.id, disposal_price=Decimal(disposal_price),
                             disposal_date=date(2025, 6, 30),
                             bank_account_id=bank.id if Decimal(disposal_price) > 0 else None)
-        entries = db.query(BankTransaction).filter_by(account_id=1,
+        entries = db.query(BankTransaction).filter_by(account_id=asset.account_id,
             source_type=EntityType.FIXED_ASSET_DISPOSAL.value, source_id=asset.id).all()
         assert sum((row.amount_l1 for row in entries), Decimal("0")) == Decimal(bank_debit)
         assert bank.balance_l4 == Decimal(bank_debit)

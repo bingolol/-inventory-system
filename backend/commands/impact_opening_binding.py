@@ -1,4 +1,5 @@
 """Observe actual bank allocation facts of the original opening, without reposting."""
+from operation_result import EntityType
 from decimal import Decimal
 
 from commands.impact_contract import (
@@ -26,7 +27,7 @@ def _resolve(cmd, db, scope):
     ), WritePermit(
         "binding_audit", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
         relation_refs=frozenset({root}),
-        expected_attrs=(("entity_type", "opening_balance"), ("operation", "bind_bank_allocations")),
+        expected_attrs=(("entity_type", EntityType.OPENING_BALANCE.value), ("operation", "bind_bank_allocations")),
         min_count=1, max_count=1,
     )]
     for fact in facts:
@@ -89,7 +90,7 @@ def _observe(db, records, scope):
                 errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT", table, row)); continue
             opening_id = candidates[0].opening_balance_id
             attrs = (("prior_balance", before.get("balance_l4")), ("balance_l4", after.get("balance_l4")))
-        elif table == "operation_logs" and op == "insert" and after.get("entity_type") == "opening_balance":
+        elif table == "operation_logs" and op == "insert" and after.get("entity_type") == EntityType.OPENING_BALANCE.value:
             role = WriteRole.AUDIT
             opening_id = after.get("entity_id")
             attrs = (("entity_type", after.get("entity_type")), ("operation", after.get("operation")))

@@ -27,6 +27,8 @@ def seed_data(db):
     db.flush()
     ensure_identity_baseline(db, account)
 
+    from test_support.accounts import initialize_test_chart
+    initialize_test_chart(db, account.id)
     ledger_id = get_or_create_ledger_id(db, account.id)
 
     # 获取需要使用的科目 ID
@@ -193,6 +195,8 @@ class TestGeneralTaxpayerSmallMicroConvergence:
         # 种已核实符合的合法事实，两路才同按 5% 出数（GT-D02 收敛的前提）。
         seed_qualification_fact(db, 2, caliber="prepayment", year=2026, quarter=1)
 
+        from test_support.accounts import initialize_test_chart
+        initialize_test_chart(db, 2)
         ledger_id = get_or_create_ledger_id(db, 2)
 
         def _la(code):

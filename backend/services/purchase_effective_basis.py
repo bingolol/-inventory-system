@@ -5,6 +5,8 @@ original posted GL, real related supplementary voucher, same-product immutable
 stock facts and actual invoice lines. Unknown history is a blocker, never a
 current status/purchase-price guess.
 """
+from utils.price import ROUND_HALF_UP, zero_if_absent
+from operation_result import EntityType
 from collections import defaultdict
 from decimal import Decimal
 import models
@@ -40,7 +42,7 @@ def _active_supplement(db,account,ledger,order,cutoff):
     invoice_ids=[r[0] for r in db.query(models.Invoice.id).filter_by(account_id=account,
                 related_order_type="purchase_order",related_order_id=order.id,direction="in",is_red_invoice=False)]
     from sqlalchemy import or_
-    query=db.query(AccountMove).filter(AccountMove.ledger_id==ledger,AccountMove.source_type=="purchase_invoice_supplement",
+    query=db.query(AccountMove).filter(AccountMove.ledger_id==ledger,AccountMove.source_type==EntityType.PURCHASE_INVOICE_SUPPLEMENT.value,
         AccountMove.state=="posted",AccountMove.is_reversal==False,
         or_(AccountMove.purchase_order_ref==order.id,AccountMove.source_id.in_(invoice_ids)))
     if cutoff is not None:query=query.filter(AccountMove.date_l1<=cutoff)
@@ -81,11 +83,13 @@ def effective_purchase_basis(db,account,order,*,as_of=None):
                 raise _bad("补票凭证包含无法证实的成本/税额/付款责任科目")
             if acc.code==ACCOUNTS_PAYABLE and (liability!=ACCOUNTS_PAYABLE or line.partner_id!=partner or line.partner_type!=partner_type):
                 raise _bad("补票应付差额没有实际原供应商责任证据")
-            changes[acc.code]+=(line.debit_l2 or Decimal(0))-(line.credit_l2 or Decimal(0))
+            if line.debit_l2 is None and line.credit_l2 is None:
+                raise _bad("补票凭证分录借贷金额均缺失，无法确认成本和税额")
+            changes[acc.code] += zero_if_absent(line.debit_l2) - zero_if_absent(line.credit_l2)
         if changes[VAT_INPUT]<0 or (original_vat and changes[VAT_INPUT]>0):
             raise _bad("原采购和补票实际进项重复或方向冲突")
         if changes[VAT_INPUT]>0:tax_invoice=invoice
-        rows=db.query(models.StockMove).filter_by(account_id=account,source_type="purchase_invoice_supplement",source_id=invoice.id).all()
+        rows=db.query(models.StockMove).filter_by(account_id=account,source_type=EntityType.PURCHASE_INVOICE_SUPPLEMENT.value,source_id=invoice.id).all()
         allowed={i.product_id for i in order.items}
         for row in rows:
             product=db.query(models.Product).filter_by(account_id=account,id=row.product_id).one_or_none()
@@ -105,7 +109,7 @@ def effective_purchase_basis(db,account,order,*,as_of=None):
     for item in order.items:
         product=db.query(models.Product).filter_by(account_id=account,id=item.product_id).one_or_none()
         if product is None:raise _bad("原采购商品不属于当前账套")
-        stock=db.query(models.StockMove).filter_by(account_id=account,source_type="purchase_order",source_id=order.id,
+        stock=db.query(models.StockMove).filter_by(account_id=account,source_type=EntityType.PURCHASE_ORDER.value,source_id=order.id,
                                                    product_id=product.id).all()
         if product.track_inventory_l3:
             if len(stock)!=1 or stock[0].quantity_l1!=item.quantity_l1 or stock[0].total_cost_l2 is None:
@@ -137,9 +141,9 @@ def effective_purchase_basis(db,account,order,*,as_of=None):
         lines[service_items[0]]["cost"]+=changes[ADMINISTRATIVE_EXPENSES]
         effective_groups[ADMINISTRATIVE_EXPENSES]+=changes[ADMINISTRATIVE_EXPENSES]
     codes=set(original_groups)|set(effective_groups)
-    if any(original_groups[c].quantize(Q2)!=original_debits.get(c,Decimal(0)) for c in codes):
+    if any(original_groups[c].quantize(Q2, rounding=ROUND_HALF_UP)!=original_debits.get(c,Decimal(0)) for c in codes):
         raise _bad("原采购逐商品实际成本与原凭证成本科目不一致")
-    if any(effective_groups[c].quantize(Q2)!=(original_debits.get(c,Decimal(0))+changes[c]).quantize(Q2) for c in codes):
+    if any(effective_groups[c].quantize(Q2, rounding=ROUND_HALF_UP)!=(original_debits.get(c,Decimal(0))+changes[c]).quantize(Q2, rounding=ROUND_HALF_UP) for c in codes):
         raise _bad("实际补票后商品成本与原/补价税凭证不一致")
     if any(v["cost"]<0 for v in lines.values()) or sum(taxes.values(),Decimal(0))!=vat_amount:
         raise _bad("补票后成本或实际进项逐行税额不守恒")

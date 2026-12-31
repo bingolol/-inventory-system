@@ -6,6 +6,8 @@
   #6  库存红冲 None 兜底 (P2)
 """
 import pytest
+from test_support import command_session as command_fixtures
+from commands.base import dispatch
 from datetime import datetime, date
 from decimal import Decimal
 
@@ -24,6 +26,9 @@ from errors import BusinessError, ErrorCode
 # 公共 fixture 与辅助
 # ═══════════════════════════════════════════════════════════
 
+db = command_fixtures.command_session
+
+
 @pytest.fixture
 def small_scale_account(db):
     """小规模纳税人账本"""
@@ -33,7 +38,8 @@ def small_scale_account(db):
     db.flush()
     ensure_identity_baseline(db, a)
     db.commit()
-    return a
+    with command_fixtures.signed_in(db, a.id):
+        yield a
 
 
 @pytest.fixture
@@ -116,11 +122,17 @@ class TestFix7DisposalDateRequired:
             salvage_rate_l3=Decimal("0.05"), useful_life_l3=60,
             depreciation_method_l3="年限平均法",
             start_date_l1=date(2025, 1, 1),
-            accumulated_depreciation_l4=Decimal("22800"),  # 已折旧12个月
+            accumulated_depreciation_l4=Decimal("0"),
             status="在用",
         )
         db.add(asset)
         db.commit()
+        engine = FixedAssetEngine(db, account_id=asset.account_id)
+        for offset in range(12):
+            period = f"{2025 + (offset + 1) // 12}-{(offset + 1) % 12 + 1:02d}"
+            assert engine.record_depreciation(asset.id, period).amount_l2 == Decimal("1900")
+        db.commit()
+        assert asset.accumulated_depreciation_l4 == Decimal("22800")
         return asset
 
     def test_disposal_without_date_raises(self, db, asset):
@@ -146,7 +158,7 @@ class TestFix7DisposalDateRequired:
             bank_account_id=bank.id,
         )
         assert bank.balance_l4 == Decimal("50000")
-        tx = db.query(BankTransaction).filter_by(account_id=1, source_type="fixed_asset_disposal",
+        tx = db.query(BankTransaction).filter_by(account_id=asset.account_id, source_type="fixed_asset_disposal",
                                                  source_id=asset.id).one()
         assert tx.amount_l1 == Decimal("50000")
         db.refresh(tx)
@@ -184,12 +196,10 @@ class TestFix8InventoryAdjustmentAccount:
         """盘亏应借 1901 而非 6601"""
         cmd = AdjustInventory(
             account_id=1, product_id=1, quantity=90,
-            reason="盘亏测试", unit_cost=100,
+            reason="盘亏测试", idempotency_key="loss-count-20260615",
             adjust_date="2026-06-15",
             gain_account_code='6601', operator="user")
-        from commands.product_commands import AdjustInventoryHandler
-        handler = AdjustInventoryHandler()
-        handler.handle(cmd, db)
+        dispatch(cmd, db)
         db.flush()
 
         # 查找调整凭证（source_type=inventory_adjustment）
@@ -211,12 +221,10 @@ class TestFix8InventoryAdjustmentAccount:
         """盘盈应贷 1901 而非 6601"""
         cmd = AdjustInventory(
             account_id=1, product_id=1, quantity=110,
-            reason="盘盈测试", unit_cost=100,
+            reason="盘盈测试", unit_cost=100, idempotency_key="gain-count-20260615",
             adjust_date="2026-06-15",
             gain_account_code='6601', operator="user")
-        from commands.product_commands import AdjustInventoryHandler
-        handler = AdjustInventoryHandler()
-        handler.handle(cmd, db)
+        dispatch(cmd, db)
         db.flush()
 
         moves = db.query(AccountMove).filter(

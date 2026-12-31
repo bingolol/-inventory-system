@@ -1,3 +1,4 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 /**
  * #180 页面级回归：合计卡显示后端 summary，不显示"本页之和"。
  *
@@ -7,7 +8,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 
 vi.mock('../../src/api/bankAccounts', () => ({
@@ -70,7 +70,7 @@ const baseStubs = {
 }
 
 function mountWith(component) {
-  const pinia = createPinia()
+  const pinia = createLedgerPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:c(.*)*', component }]
@@ -202,3 +202,9 @@ describe('VATReportSection.vue 涉及发票卡片（#180）', () => {
     expect(text).not.toContain('不含税11.11')
   })
 })
+
+vi.mock('../../src/api/accounts', () => ({
+  default: { getTaxpayerIdentities: vi.fn().mockResolvedValue([
+    { effective_date: '2025-01-01', superseded_by_id: null },
+  ]) },
+}))

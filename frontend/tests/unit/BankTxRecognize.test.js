@@ -1,3 +1,4 @@
+import { createLedgerPinia } from '../support/ledger-pinia'
 /**
  * 银行流水「确认性质并生成凭证」（recognize）的界面消费判据。
  *
@@ -8,7 +9,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 
 vi.mock('../../src/api/bankAccounts', () => ({
@@ -82,7 +82,7 @@ const stubs = {
 function mountWith(component) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:c(.*)*', component }] })
   return mount(component, {
-    global: { plugins: [createPinia(), router], stubs, directives: { loading: {} } }
+    global: { plugins: [createLedgerPinia(), router], stubs, directives: { loading: {} } }
   })
 }
 

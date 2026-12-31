@@ -12,18 +12,7 @@ from enum import Enum
 import re
 from typing import Any, Callable
 
-from errors import BusinessError, ErrorCode
-
-
-class ImpactContractError(BusinessError):
-    """Actual-effect contract is inconsistent; never authorize a write on it."""
-
-    def __init__(self, reason: str, details: str):
-        super().__init__(code=ErrorCode.RULE_VIOLATION, data={
-            "details": f"业务实际影响契约未通过：{details}，请核对原次及已授权操作，不会按不明范围入账。",
-            "stage": "impact_contract",
-            "contract_reason": reason,
-        })
+from domain.workspace_scope import ImpactContractError, WorkspaceScope
 
 
 class ImpactKind(str, Enum):
@@ -120,22 +109,6 @@ class LedgerScope:
             )
         ):
             raise ImpactContractError("missing authenticated scope", "实际工作区、实例、恢复代、账号或会话身份缺失")
-
-
-@dataclass(frozen=True)
-class WorkspaceScope:
-    """Real authenticated workspace administrator, not a fake ledger zero/first account."""
-    workspace_id: str
-    instance_id: str
-    restore_epoch: str
-    authenticated_user_id: str
-    session_uid: str
-    role: str
-
-    def __post_init__(self):
-        if not all((self.workspace_id, self.instance_id, self.restore_epoch,
-                    self.authenticated_user_id, self.session_uid)) or self.role != "admin":
-            raise ImpactContractError("missing authenticated workspace administrator", "未核实实际工作区管理员身份")
 
 
 @dataclass(frozen=True)

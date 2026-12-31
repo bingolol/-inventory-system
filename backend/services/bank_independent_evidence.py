@@ -4,6 +4,7 @@ Bank statement observations, balance caches and the reconciliation engine's
 computed book amounts are never substituted for the independent expectation.
 The only shared contract with those reads is persisted source ownership.
 """
+from utils.price import ROUND_HALF_UP
 from collections import Counter,defaultdict
 from decimal import Decimal
 
@@ -22,7 +23,7 @@ def _amount(value):
 
 
 def _money(value):
-    return None if value is None else format(value.quantize(Decimal("0.01")), "f")
+    return None if value is None else format(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
 
 
 def _signed(direction, value):

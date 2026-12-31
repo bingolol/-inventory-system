@@ -3,6 +3,7 @@
 No alternate reversal arithmetic; the existing reversal engine remains responsible
 for balances and exact amounts. The contract verifies its actual effects and links.
 """
+from operation_result import EntityType
 from sqlalchemy import or_
 
 import models
@@ -20,8 +21,8 @@ from services.receivable_status import invoice_linked_customer_sale
 
 
 def _kind(cmd):
-    if type(cmd).__name__ == "ReverseReceipt": return models.Receipt, "receipt", cmd.receipt_id, "收款"
-    return models.Payment, "payment", cmd.payment_id, "付款"
+    if type(cmd).__name__ == "ReverseReceipt": return models.Receipt, EntityType.RECEIPT.value, cmd.receipt_id, "收款"
+    return models.Payment, EntityType.PAYMENT.value, cmd.payment_id, "付款"
 
 
 def _reject(detail):
@@ -114,9 +115,9 @@ def replay_cash_reverse(cmd, db):
 def _source_targets(db, account_id, kind, orig):
     refs = set()
     if kind == "receipt":
-        if orig.settled_entity_type == "sale_order":
+        if orig.settled_entity_type == EntityType.SALE_ORDER.value:
             sale = db.get(models.SaleOrder, orig.settled_entity_id)
-        elif orig.settled_entity_type == "invoice":
+        elif orig.settled_entity_type == EntityType.INVOICE.value:
             sale = invoice_linked_customer_sale(db, account_id, orig.settled_entity_id)
         else: sale = None
         if sale is not None:
@@ -124,12 +125,12 @@ def _source_targets(db, account_id, kind, orig):
             refs.add(RowRef("sale_orders", sale.id))
     elif orig.payment_type == "expense":
         ids = {a.expense_id for a in allocation_rows(db, account_id, orig.id)}
-        if orig.settled_entity_type == "expense": ids.add(orig.settled_entity_id)
+        if orig.settled_entity_type == EntityType.EXPENSE.value: ids.add(orig.settled_entity_id)
         for identity in ids:
             expense = db.get(models.Expense, identity)
             if expense is None or expense.account_id != account_id: raise _reject("付款原费用属于未知账本")
             refs.add(RowRef("expenses", expense.id))
-    elif orig.payment_type == "purchase" and orig.settled_entity_type == "purchase_order":
+    elif orig.payment_type == "purchase" and orig.settled_entity_type == EntityType.PURCHASE_ORDER.value:
         purchase = db.get(models.PurchaseOrder, orig.settled_entity_id)
         if purchase is None or purchase.account_id != account_id: raise _reject("付款原采购属于未知账本")
         refs.add(RowRef("purchase_orders", purchase.id))
@@ -277,7 +278,7 @@ def _observe(db, records, scope):
         return (), (ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT", detail="reverse voucher missing"),)
     reversal_move = original_moves[0]; kind = reversal_move.source_type
     model = models.Receipt if kind == "receipt" else models.Payment
-    if kind not in ("receipt", "payment"):
+    if kind not in (EntityType.RECEIPT.value, EntityType.PAYMENT.value):
         return (), (ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT", detail="reverse source unknown"),)
     # Read actual original source using the genuine authorized scope, without
     # instantiating a new command or accepting a caller-supplied identity.

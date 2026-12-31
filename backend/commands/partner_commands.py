@@ -259,16 +259,8 @@ class DeletePartnerHandler(CommandHandler):
         if count > 0:
             raise BusinessError(code=cfg["error_code"], data={"order_count": count})
 
-        # Current zero/net balance does not establish no historical use.
-        from models_finance import AccountMoveLine, BadDebt, SaleReturn, PurchaseReturn, PurchaseEstimate
-        linked = [(cfg["constraint_model"], cfg["constraint_fk"])]
-        linked.extend([(SaleReturn, "customer_id")] if cmd.partner_type == "customer" else
-                      [(PurchaseReturn, "supplier_id"), (PurchaseEstimate, "supplier_id")])
-        history = any(db.query(model.id).filter(getattr(model, key) == entity.id).first() is not None
-                      for model, key in linked)
-        history = history or any(db.query(model.id).filter_by(partner_type=cmd.partner_type, partner_id=entity.id).first() is not None
-                                 for model in (AccountMoveLine, BadDebt))
-        if history:
+        from crud.partners import has_partner_history
+        if has_partner_history(db, cmd.partner_type, entity.id):
             raise BusinessError(code=cfg["error_code"], data={"order_count": count,
                 "details": "存在历史原单、退货、凭证或往来核销来源；不能删除"})
         db.delete(entity)

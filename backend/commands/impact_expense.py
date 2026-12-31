@@ -69,7 +69,7 @@ def _resolve(cmd, db, scope):
     existing = _prior(cmd,db,scope)
     if existing is not None:
         original=_original(db,scope,existing)
-        refs=[("expense",RowRef(EXPENSE,existing.id)),("voucher",RowRef("account_moves",original.id))]
+        refs=[(EntityType.EXPENSE.value,RowRef(EXPENSE,existing.id)),("voucher",RowRef("account_moves",original.id))]
         linked=get_linked_expense_advance(db,scope.account_id,existing.id)
         if linked is not None:
             refs.append(("advance",RowRef(ADVANCE,linked.id)))
@@ -81,17 +81,17 @@ def _resolve(cmd, db, scope):
     validate_expense_entry(db,scope.account_id,data)
     day=_day(data.expense_date)
     private=data.payment_method=="private_advance"
-    slots={"expense","voucher"}
+    slots={EntityType.EXPENSE.value,"voucher"}
     attrs=(("category",data.category),("functional_category",data.functional_category),
            ("amount_l1",Decimal(str(data.amount))),("payment_method",data.payment_method),
            ("description",data.description),("image_url",data.image_url or ""),
            ("request_id",(data.request_id or "").strip() or None),("is_reversed",False))
     permits=[WritePermit("expense_fact",EXPENSE,Operation.INSERT,WriteRole.FACT,result_slot="expense",
         expected_attrs=attrs,min_count=1,max_count=1),
-        WritePermit("expense_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=("expense",),
+        WritePermit("expense_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=(EntityType.EXPENSE.value,),
             expected_attrs=(("entity_type",SOURCE),("operation","create")),min_count=1,max_count=1),
         WritePermit("new_expense_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,
-            relation_slots=("expense",),expected_attrs=(("entity_type",EXPENSE),("action","create")),
+            relation_slots=(EntityType.EXPENSE.value,),expected_attrs=(("entity_type",EXPENSE),("action","create")),
             min_count=1,max_count=1)]
     payload=expense_journal_source(data)
     permits.extend(journal_plan(db,scope,day,EntityType.EXPENSE,payload,source_type=SOURCE,
@@ -104,7 +104,7 @@ def _resolve(cmd, db, scope):
             WritePermit("expense_paid_cache",EXPENSE,Operation.UPDATE,WriteRole.SETTLEMENT,row_slot="expense",
                 relation_slots=("advance",),fields=frozenset({"payment_status","payment_id"}),min_count=0,max_count=1),
             WritePermit("updated_expense_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,
-                relation_slots=("expense",),expected_attrs=(("entity_type",EXPENSE),("action","update")),
+                relation_slots=(EntityType.EXPENSE.value,),expected_attrs=(("entity_type",EXPENSE),("action","update")),
                 min_count=0,max_count=1)))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),tuple(permits),frozenset(slots))
 
@@ -113,7 +113,7 @@ def _read_result(cmd,db,result,scope):
     from services.personal_advance_link import get_linked_expense_advance
     identity=result["entity_id"]
     row=db.query(models.Expense).filter_by(account_id=scope.account_id,id=identity).first()
-    proofs=[ResultProof("expense",RowRef(EXPENSE,identity),scope,row is not None)]
+    proofs=[ResultProof(EntityType.EXPENSE.value,RowRef(EXPENSE,identity),scope,row is not None)]
     if row is None:return tuple(proofs)
     move=_original(db,scope,row)
     proofs.append(ResultProof("voucher",RowRef("account_moves",move.id),scope,True))

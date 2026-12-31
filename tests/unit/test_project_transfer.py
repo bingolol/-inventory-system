@@ -15,6 +15,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from test_support import command_session as command_fixtures
 
 from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
 from commands.base import dispatch
@@ -32,6 +33,9 @@ from schemas.project import (
     ProjectCostEntryCreate, ProjectCostTransferCreate, ProjectCostTransferReverse,
 )
 from tests.factories import ensure_default_account
+
+
+db = command_fixtures.signed_db
 
 
 def _project(db):
