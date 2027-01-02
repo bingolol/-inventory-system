@@ -1,15 +1,18 @@
 """Fresh company: not selecting an account, not having books, and known zero are different."""
 import asyncio
 import json
-import sys
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from sqlalchemy import text
 
 import models
+from instance_identity import get_runtime_identity
+from test_support.auth import test_auth_headers as authenticated_test_headers
+from test_support.mcp_stdio import isolated_mcp_parameters
 from helpers import get_account_id, make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccountBalance
 from models_reporting import ReportEvidence, ReportExplanationDraft, ReportSourceLink, ReportVersion
@@ -20,18 +23,10 @@ from models_finance import (Ledger, LedgerAccount, EntityQualificationFact, VATD
 
 @asynccontextmanager
 async def _session(db, tmp_path):
-    path = db.get_bind().url.database
-    assert Path(path).name.startswith("test_integration_")
-    boot = (
-        "import asyncio, sys; sys.path.insert(0, 'backend'); import workspace; "
-        "workspace.get_db_path = lambda: sys.argv[1]; "
-        "from mcp_server import server; asyncio.run(server.main())"
-    )
-    params = StdioServerParameters(
-        command=sys.executable, args=["-B", "-c", boot, path],
-        cwd=str(Path(__file__).resolve().parents[2]),
-        env={"INVENTORY_WORKSPACE": str(tmp_path), "PYTHONUTF8": "1"},
-    )
+    # Same physical isolated DB and genuine authenticated session as other
+    # real stdio integration scenarios; startup must not assume a selection.
+    auth = authenticated_test_headers(account_id=get_account_id(), db=db)
+    params = isolated_mcp_parameters(db, auth, tmp_path)
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
@@ -41,6 +36,39 @@ async def _session(db, tmp_path):
                 return json.loads(reply.content[0].text)
 
             yield call
+
+
+async def _select_book(call, context, aid, uid):
+    assert context["identity"] == get_runtime_identity()
+    discovered = next(row for row in context["accounts"] if row["id"] == aid)
+    assert discovered["ledger_uid"] == uid
+    bound = await call("set_current_account", account_id=aid,
+                       instance_id=context["identity"]["instance_id"], ledger_uid=uid)
+    assert bound["current_account"]["id"] == aid
+    assert bound["current_account"]["ledger_uid"] == uid
+
+
+def _legacy_metadata_only_book(db, *, name, code):
+    """Historical fixture only: current CreateAccount always initializes GL."""
+    from crud.base import create_account
+    from finance_integration import get_existing_ledger
+    from workspace import get_test_run_id, get_workspace_root
+
+    assert get_test_run_id()
+    path = Path(db.get_bind().url.database).resolve()
+    assert path.is_relative_to(Path(get_workspace_root()).resolve() / "tmp")
+    assert path.name.startswith("test_integration_")
+    # Reuse the existing integration fixture's metadata/tax-history constructor
+    # without invoking the formal new-account command. No real ledger is erased.
+    account = create_account(
+        db, name=name, code=code, type="company", taxpayer_type="small_scale",
+        urban_tax_rate_tier="county", initial_effective_date=date(2026, 1, 1),
+    )
+    db.commit()
+    assert account.gl_ownership_verified and account.ledger_uid
+    assert get_existing_ledger(db, account.id) is None
+    assert not db.query(Ledger).filter_by(account_uid=account.ledger_uid).first()
+    return account.id, account.ledger_uid
 
 
 def facts(db):
@@ -57,16 +85,31 @@ def facts(db):
 
 
 def test_read_uninitialized_book_is_not_a_zero_or_a_filing(client, db, tmp_path):
-    # Explicitly create a new empty book through the ordinary local API.
+    # A real newly-created company has a standard, known-zero GL now.
     aid0 = get_account_id()
+    created = client.post("/api/accounts", headers=make_headers(account_id=aid0),
+                          json={"name": "虚构标准空账簿", "code": "fictional-june-initialized",
+                                "type": "company", "taxpayer_type": "small_scale",
+                                "urban_tax_rate_tier": "county", "initial_effective_date": "2026-01-01"})
+    assert created.status_code == 200, created.text
+    normal = created.json()
+    ledger = db.query(Ledger).filter_by(account_uid=normal["ledger_uid"]).one()
+    assert db.query(LedgerAccount).filter_by(ledger_id=ledger.id).count() > 0
+    assert not db.query(AccountMove).filter_by(ledger_id=ledger.id).count()
+    initialized = client.get("/api/financial-reports/cwbb-xqykjzz",
+                             headers=make_headers(account_id=normal["id"]),
+                             params={"report_type": "monthly", "date": "2026-06-30"})
+    assert initialized.status_code == 200, initialized.text
+    assert not any(row["code"] == "ledger_missing" for row in initialized.json()["precheck"]["issues"])
+    assert initialized.json()["balance_sheet"][0]["end_amount"] == 0
+    assert initialized.json()["income_statement"][0]["period_amount"] == 0
+
+    # Distinct historical company, verified identity but no initialized GL.
     name = "虚构六月首次建账"
     code = "fictional-june-blank"
-    created = client.post("/api/accounts", headers=make_headers(account_id=aid0),
-                          json={"name": name, "code": code, "type": "company",
-                                "taxpayer_type": "small_scale", "urban_tax_rate_tier": "county"})
-    assert created.status_code == 200, created.text
-    aid = created.json()["id"]
-    assert aid != aid0
+    aid, uid = _legacy_metadata_only_book(db, name=name, code=code)
+    assert aid not in (aid0, normal["id"])
+    assert uid != normal["ledger_uid"]
     headers = make_headers(account_id=aid)
     def get(endpoint, **params):
         reply = client.get("/api/"+endpoint, headers=headers, params=params)
@@ -74,7 +117,7 @@ def test_read_uninitialized_book_is_not_a_zero_or_a_filing(client, db, tmp_path)
         return reply.json()
     selection = dict(report_type="monthly", date="2026-06-30")
     anchor = "monthly:2026-06-01:2026-06-30"
-    assert not db.query(Ledger).filter_by(code=code).first()
+    assert not db.query(Ledger).filter_by(account_uid=uid).first()
     assert get(f"accounts/{aid}/qualification-facts") == []
     assert get("report-versions")["items"] == []
     baseline = facts(db)
@@ -90,8 +133,7 @@ def test_read_uninitialized_book_is_not_a_zero_or_a_filing(client, db, tmp_path)
             absent = await call("get_financial_report", **selection)
             assert absent["error"]["code"] == "ACCOUNT_SELECTION_REQUIRED", absent.get("error")
             assert facts(db) == before
-            assert "error" not in await call("set_current_account", account_id=aid,
-                                             instance_id=ctx["identity"]["instance_id"])
+            await _select_book(call, ctx, aid, uid)
             q = get(f"accounts/{aid}/qualification", ref_date="2026-06-30")
             assert q["status"] == "pending_review" and q["sources"] == [] and q["missing_fields"]
             assert all(q[key] is None for key in ("employee_count", "total_assets", "small_micro_declared"))

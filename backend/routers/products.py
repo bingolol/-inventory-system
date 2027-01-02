@@ -14,7 +14,7 @@ from models import Inventory, Product
 router = APIRouter()
 
 
-@router.get("")
+@router.get("", response_model=PaginatedResponse[schemas.ProductOut])
 @reads(Product.purchase_price_l3)
 @reads(Product.sale_price_l3)
 @reads(Inventory.quantity_l4)

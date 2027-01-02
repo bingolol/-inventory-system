@@ -1,8 +1,9 @@
 """Project material issue: exact stock movement and production-cost source."""
+from enums import AccountMoveState, ProjectCostEntryType
 from decimal import Decimal
 
 import models
-from commands.impact_bank import _day, observe_bank_posting
+from commands.impact_journal import journal_day as _day, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -23,7 +24,7 @@ def _actual(db,scope,entry):
     verify_gl_ownership(db,scope,scope.gl_ledger_id)
     moves=db.query(models.StockMove).filter_by(account_id=scope.account_id,source_type=SOURCE,source_id=entry.id).all()
     move=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=SOURCE,source_id=entry.id,
-        id=entry.voucher_ref,is_reversal=False,state="posted").first()
+        id=entry.voucher_ref,is_reversal=False,state=AccountMoveState.POSTED).first()
     if (len(moves)!=1 or move is None or entry.source_id!=moves[0].id or move.date_l1!=_day(moves[0].move_date_l1)
         or entry.amount_l1!=moves[0].total_cost_l2):
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"项目领用原归集/出库/凭证来源不唯一或金额日期不一致"})
@@ -31,12 +32,12 @@ def _actual(db,scope,entry):
 
 
 def _prior(cmd,db,scope):
-    from commands.project_commands import matching_project_issue
+    from services.project_reads import matching_project_issue
     return matching_project_issue(db,scope.account_id,cmd.data)
 
 
 def _resolve(cmd,db,scope):
-    from commands.project_commands import _get_project,_issue_inventory_account_code
+    from services.project_reads import get_active_project,issue_inventory_account_code
     data=cmd.data
     existing=_prior(cmd,db,scope)
     slots=frozenset({"entry","stock","voucher"})
@@ -45,15 +46,15 @@ def _resolve(cmd,db,scope):
         return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({move.date_l1}),(),slots,
             proven_replay_refs=(("entry",RowRef(ENTRY,existing.id)),("stock",RowRef("stock_moves",stock.id)),
                 ("voucher",RowRef("account_moves",move.id))))
-    project=_get_project(db,scope.account_id,data.project_id)
+    project=get_active_project(db,scope.account_id,data.project_id)
     product=db.query(models.Product).filter_by(account_id=scope.account_id,id=data.product_id).first()
     if product is None:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,data={"product_id":data.product_id})
     if not product.track_inventory_l3:
         raise BusinessError(code=ErrorCode.PROJECT_ISSUE_PRODUCT_INVALID,data={"product_name":product.name,
             "reason_label":"track_inventory=False，无数量账与移动加权成本"})
-    code=_issue_inventory_account_code(db,scope.account_id,product.id)
-    inventory,amount=outbound_permits(db,scope,product,data.quantity,source_type=SOURCE,source_slot="entry",stock_slot="stock")
+    code=issue_inventory_account_code(db,scope.account_id,product.id)
+    inventory,amount=outbound_permits(db,scope,product,data.quantity,move_date=data.issue_date,source_type=SOURCE,source_slot="entry",stock_slot="stock")
     day=data.issue_date; project_ref=RowRef("projects",project.id)
     permits=[
         WritePermit("issue_entry",ENTRY,Operation.INSERT,WriteRole.FACT,result_slot="entry",
@@ -74,7 +75,7 @@ def _resolve(cmd,db,scope):
 
 def _read_result(cmd,db,result,scope):
     entry=db.query(models.ProjectCostEntry).filter_by(account_id=scope.account_id,id=result["entity_id"],
-        project_id=cmd.data.project_id,entry_type="issue_materials").first()
+        project_id=cmd.data.project_id,entry_type=ProjectCostEntryType.ISSUE_MATERIALS).first()
     if entry is None:return ()
     stock,move=_actual(db,scope,entry)
     return (ResultProof("entry",RowRef(ENTRY,entry.id),scope,True),
@@ -86,7 +87,7 @@ def _read_result(cmd,db,result,scope):
 def _observe(db,records,scope):
     stocks=tuple(r for r in records if r.get("table") in ("inventory","stock_moves"))
     common=tuple(r for r in records if r.get("table") not in (ENTRY,"inventory","stock_moves"))
-    writes,failures=observe_bank_posting(db,common,scope,
+    writes,failures=observe_journal_posting(db,common,scope,
         source_models={SOURCE:(models.ProjectCostEntry,ENTRY)},audit_targets={ENTRY_TYPE:ENTRY})
     sw,sf=observe_outbound(db,stocks,scope,source_type=SOURCE,source_model=models.ProjectCostEntry)
     writes,failures=list(writes)+list(sw),list(failures)+list(sf)

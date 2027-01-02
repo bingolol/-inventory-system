@@ -113,6 +113,33 @@ beforeEach(() => {
 })
 
 describe('银行流水页：账内计算余额列', () => {
+  it('真实银行分页的items、ID和资料才能选择与编辑；错信封不读流水、不写银行',async()=>{
+    const bank={id:17,bank_name:'合成银行甲',account_number:'SYN-A-0001',balance:'0.00',description:'合成独立备注'}
+    bankAccountsApi.getBankAccounts.mockResolvedValueOnce({invalid_accounts_envelope:{items:[bank],total:1}})
+    bankTxApi.getBankTransactions.mockResolvedValue({items:[],total:0,summary:{inflow_total:'0.00',outflow_total:'0.00'}})
+    const wrapper=mountWith(BankAccounts)
+    try{
+      await flushPromises()
+      expect(wrapper.find('[data-testid="bank-tx-load-error"]').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('暂无流水记录')
+      expect(bankTxApi.getBankTransactions).not.toHaveBeenCalled()
+      bankAccountsApi.getBankAccounts.mockResolvedValue({total:1,items:[bank]})
+      await wrapper.find('[data-testid="bank-tx-load-error"] button').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="bank-tx-load-error"]').exists()).toBe(false)
+      expect(bankTxApi.getBankTransactions).toHaveBeenCalledWith(bank.id,{page_size:100})
+      const state=wrapper.vm.$.setupState
+      expect(state.currentAccount).toMatchObject(bank)
+      expect(state.statItems[0].label).toBe(bank.bank_name)
+      expect(state.statItems[0].value).toBe('0.00')
+      state.editAccount(state.currentAccount)
+      expect(state.accountForm).toMatchObject({bank_name:bank.bank_name,account_number:bank.account_number,
+        balance:bank.balance,description:bank.description})
+      expect(bankAccountsApi.createBankAccount).not.toHaveBeenCalled()
+      expect(bankAccountsApi.updateBankAccount).not.toHaveBeenCalled()
+    }finally{wrapper.unmount()}
+  })
+
   it('列名是「账内计算余额」，不再叫「余额」', async () => {
     bankTxApi.getBankTransactions.mockResolvedValue({
       total: 1, items: [row(10, '2000.01', 'computed', BASIS)],

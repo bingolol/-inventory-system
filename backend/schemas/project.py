@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -282,6 +282,8 @@ class ProjectCostTransferReverse(BaseModel):
     """红冲一次完工结转（#166）：批次置 reversed，归集行重新未结转，不删凭证/明细。"""
 
     transfer_id: int = Field(..., gt=0, description="要红冲的结转批次 ID")
+    expected_project_id: Optional[int] = Field(
+        None, gt=0, description="当前已核对项目；提供时必须与真实结转批次项目一致")
     reversal_date: Optional[date] = Field(
         None, description="红冲凭证业务日期；缺省沿用原结转日期（与既有冲红口径一致）")
     notes: str = Field(default="", max_length=500)
@@ -317,3 +319,30 @@ class ProjectLaborConfirm(BaseModel):
                 data={"details": "判定依据必填，写明谁、何时、如何确认"},
             )
         return self
+
+
+class CollectableAdvanceCandidate(BaseModel):
+    """Existing original-account advance read fields; null means unavailable."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: int
+    advance_no: str | None
+    advancer_name: str
+    amount: float
+    advance_date: str | None
+    description: str
+    voucher_ref: int | None
+    collected_entry_id: int | None
+    collectable: bool
+
+
+class CollectableAdvancesOut(BaseModel):
+    """Preserve the distinction between a verified empty list and no GL."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    total: int
+    items: list[CollectableAdvanceCandidate]
+    ledger_state: Literal["ready", "not_initialized"]
+    note: str

@@ -269,7 +269,7 @@ class ReportEngine:
         elif source.formula == Formula.SUM_FIELDS:
             return self._resolve_sum(source, ctx)
         elif source.formula == Formula.TAX_BASE_PROFIT:
-            from crud.finance._profit import compute_cumulative_profit
+            from domain.profit_basis import compute_cumulative_profit
             return compute_cumulative_profit(
                 snapshot, snapshot.window_start, snapshot.window_end), [], None
         elif source.formula == Formula.OPENING:

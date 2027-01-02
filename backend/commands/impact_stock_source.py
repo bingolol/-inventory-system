@@ -2,17 +2,17 @@
 from decimal import Decimal
 
 import models
-from commands.impact_bank import _day
+from commands.impact_journal import journal_day
 from commands.impact_contract import (
     ImpactViolation, ObservedWrite, Operation, RowRef, WritePermit, WriteRole,
 )
 
 
-def outbound_permits(db, scope, product, quantity, *, source_type, source_slot, stock_slot):
+def outbound_permits(db, scope, product, quantity, *, move_date, source_type, source_slot, stock_slot):
     """Use the InventoryEngine's own prepare result; never rederive moving-average cost."""
     from engine_inventory import InventoryEngine
     inv, unit_cost, out_qty, out_cost, book_value, remaining_qty, basis = InventoryEngine(db).prepare_outbound_cost(
-        scope.account_id, product, quantity)
+        scope.account_id, product, quantity, move_date=move_date)
     product_ref=RowRef("products",product.id)
     permits=[
         WritePermit("stock_outbound","stock_moves",Operation.INSERT,WriteRole.FACT,
@@ -50,7 +50,7 @@ def observe_outbound(db,records,scope,*,source_type,source_model):
             related.add(RowRef(src_table,source.id))
             attrs=(("source_type",source_type),)+tuple((k,Decimal(str(facts[k]))) for k in
                 ("quantity_l1","unit_cost_l2","total_cost_l2"))
-            day=_day(facts["move_date_l1"]);role=WriteRole.FACT
+            day=journal_day(facts["move_date_l1"]);role=WriteRole.FACT
         elif table=="inventory" and operation=="update":
             matches=[r for r in stocks if r.get("after",{}).get("product_id")==product.id and
                 r.get("after",{}).get("account_id")==scope.account_id and
@@ -58,7 +58,7 @@ def observe_outbound(db,records,scope,*,source_type,source_model):
             if len(matches)!=1:
                 failures.append(ImpactViolation("UNOBSERVED_WRITE",table,ref));continue
             stock=matches[0]
-            related.add(RowRef("stock_moves",stock["row_id"]));day=_day(stock["after"]["move_date_l1"])
+            related.add(RowRef("stock_moves",stock["row_id"]));day=journal_day(stock["after"]["move_date_l1"])
             role=WriteRole.DERIVED
             attrs=tuple((k,Decimal(str(facts[k]))) for k in ("quantity_l4","total_value_l4","average_cost_l4"))
         else:

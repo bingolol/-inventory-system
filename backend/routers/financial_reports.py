@@ -69,6 +69,7 @@ def get_financial_summary(
 def get_cwbb_xqykjzz(
     report_type: str = Query(..., description="报表类型: monthly / quarterly / annual"),
     date: str = Query(..., description="报表日期 (YYYY-MM-DD)"),
+    reconcile: bool = Query(False, description="请求同窗底层字段独立核对；不代替模板逐行预检"),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db)
 ):
@@ -76,5 +77,7 @@ def get_cwbb_xqykjzz(
     from schemas.financial_report import parse_report_selection
     selection = parse_report_selection({'report_type': report_type, 'date': date})
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    report = crud.generate_cwbb_xqykjzz(db, account_id, selection.report_type, selection.date.isoformat(), account)
+    report = crud.generate_cwbb_xqykjzz(
+        db, account_id, selection.report_type, selection.date.isoformat(), account,
+        include_reconciliation=reconcile)
     return report

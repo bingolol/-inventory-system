@@ -21,7 +21,6 @@ export const deriveAmounts = (lines, scope) => api.post('/invoices/derive-amount
 const TAX_REPORT_FIELDS = {
   output_tax: 'output_tax_l1',
   input_tax: 'input_tax_l1',
-  vat_payable_basis: 'vat_payable_l1',
 }
 const INCOME_TAX_REPORT_FIELDS = {
   total_revenue: 'total_revenue_l1',
@@ -37,9 +36,9 @@ export function fromIncomeTaxReport(report) {
 
 // Tax Report
 export const getTaxReport = (year,quarter,scope) => api.get('/tax-report', {...scope,params: { year, quarter } })
-export const getIncomeTaxReport = (year, quarter) => api.get('/income-tax-report', { params: { year, quarter } })
+export const getIncomeTaxReport = (year, quarter, scope) => api.get('/income-tax-report', { ...scope,params: { year, quarter } })
 export const getTaxReportMonthly = (year, month) => api.get('/tax-report/monthly', { params: { year, month } })
-export const taxCheck = (params) => api.get('/tax/check', { params })
+export const taxCheck = (params,scope) => api.get('/tax/check', { ...scope,params })
 export default {
   getInvoices, getInvoice, fetchInvoicePdf, createInvoice, updateInvoice, certifyInvoice, reverseInvoice,
   quickCreateInvoice, deriveAmounts,

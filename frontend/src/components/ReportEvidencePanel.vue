@@ -89,8 +89,8 @@ const statusChain = computed(() => props.version.status_chain || [])
 let alive=true
 const authority=createLedgerScope(),mountedScope=authority.capture()
 const valid=(id)=>alive&&mountedScope.verified&&authority.same(mountedScope)&&props.version.id===id
-let previewVersion=null
-watch([authority.key,()=>props.version.id],()=>{file.value=null;template.value=null;preview.value=null;previewVersion=null;selectedId.value=null},{flush:'sync'})
+let previewVersion=null, previewEpoch=0
+watch([authority.key,()=>props.version.id],()=>{previewEpoch++;file.value=null;template.value=null;preview.value=null;previewVersion=null;selectedId.value=null},{flush:'sync'})
 onBeforeUnmount(() => { alive = false })
 const statusText = { no_evidence: '暂无凭证', documents_only: '仅有资料待核对', user_declared: '用户声明已报送，待回执核实', receipt_confirmed: '成功回执已核对', receipt_failed: '失败回执已核对', receipt_conflict: '同日回执结果冲突，须核对实际报送次序', payment_proof_confirmed: '已有缴款证明，须核对是否缴清', payment_failed: '缴款失败凭证已核对' }
 const kindNames = { historical_report: '历史报表', submission_receipt: '报送回执', payment_receipt: '缴款凭证', user_declaration: '用户报送声明', export_file: '导出文件', archive_record: '归档记录' }
@@ -123,16 +123,32 @@ const download = row => run(async (id,scope) => {
   const result = await downloadReportEvidence(id,row.id,scope)
   if (valid(id)) downloadBlob(result.data, row.filename, '', result.headers['content-disposition'])
 },false)
-function chooseTemplate(event) { template.value = event.target.files[0] || null; preview.value = null;previewVersion=null }
+function chooseTemplate(event) { previewEpoch++;template.value = event.target.files[0] || null; preview.value = null;previewVersion=null }
 const previewExport = () => run(async (id,scope) => {
-  const result = await previewVersionExport(id,template.value,scope)
-  if (valid(id)){previewVersion=id;preview.value=result}
+  const epoch=++previewEpoch, selectedTemplate=template.value
+  previewVersion=null
+  preview.value=null
+  let result
+  try{result=await previewVersionExport(id,selectedTemplate,scope)}
+  catch(error){if(valid(id)&&epoch===previewEpoch&&selectedTemplate===template.value)throw error;return}
+  if(!valid(id)||epoch!==previewEpoch||selectedTemplate!==template.value)return
+  if(result?.version_id!==id || result.report?.account_id!==Number(scope._boundAccountId))
+    throw new Error('模板预检返回的版本或账本与所选固定版本不一致，请重新预检')
+  if(typeof result.ready!=='boolean'||typeof result.fingerprint!=='string'||!result.fingerprint.trim()||
+      !Array.isArray(result.report?.precheck?.issues))
+    throw new Error('模板预检响应缺少已核实的结果、指纹或问题列表，请重新预检')
+  previewVersion=id
+  preview.value=result
 },false)
-const exportSaved = () => run(async (id,scope) => {
-  if(previewVersion!==id||!preview.value?.ready)return
-  const result = await exportVersion(id,template.value,preview.value.fingerprint,scope)
-  if (valid(id)) { downloadBlob(result.data, `财务报表_版本${props.version.id}.xls`, '', result.headers['content-disposition']); emit('changed'); ElMessage.success('文件已回读并关联本版本，尚未报送') }
-})
+const exportSaved = () => {
+  // An unavailable preview must not clear the specific discrepancy message.
+  if(previewVersion!==props.version.id||!preview.value?.ready)return
+  return run(async (id,scope) => {
+    if(previewVersion!==id||!preview.value?.ready)return
+    const result = await exportVersion(id,template.value,preview.value.fingerprint,scope)
+    if (valid(id)) { downloadBlob(result.data, `财务报表_版本${props.version.id}.xls`, '', result.headers['content-disposition']); emit('changed'); ElMessage.success('文件已回读并关联本版本，尚未报送') }
+  })
+}
 </script>
 <style scoped>
 .report-evidence { margin-top: 20px; border-top: 1px solid var(--border-color); padding-top: 12px; min-width: 0; }

@@ -7,8 +7,8 @@ from typing import Optional
 
 from database import get_db
 from models import Expense
-from schemas import ExpenseListResponse
-from schemas.expense import EXPENSE_ACCOUNTING_FIELDS
+from schemas import ExpenseListResponse, OperationResultOut
+from schemas.expense import EXPENSE_ACCOUNTING_FIELDS, ExpenseCreateReceiptOut
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from crud.invoice_linkage import bulk_has_invoice
@@ -16,7 +16,7 @@ from services.expense_entry import build_expense, build_expense_update
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from commands.base import dispatch
-from commands.cash_commands import CreateExpense, UpdateExpense, ReverseExpense, DeleteExpense
+from commands.expense_commands import CreateExpense, UpdateExpense, ReverseExpense, DeleteExpense
 from operation_result import EntityType
 
 router = APIRouter()
@@ -81,7 +81,7 @@ async def get_expenses(
     return ExpenseListResponse(total=total, items=expense_outs, amount_total=amount_total.quantize(Q2, rounding=ROUND_HALF_UP))
 
 
-@router.post("")
+@router.post("", response_model=ExpenseCreateReceiptOut, response_model_exclude_unset=True)
 async def create_expense(
     body: dict = Body(...),
     db: Session = Depends(get_db),
@@ -187,7 +187,7 @@ def _as_date(value):
         return None
 
 
-@router.post("/{expense_id}/reverse")
+@router.post("/{expense_id}/reverse", response_model=OperationResultOut, response_model_exclude_unset=True)
 async def reverse_expense(
     expense_id: int,
     cash_handling: Optional[str] = None,

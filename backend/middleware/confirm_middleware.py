@@ -27,30 +27,10 @@ import json
 import time
 import uuid
 import logging
-from contextlib import contextmanager
 from typing import Optional
 
 logger = logging.getLogger("inventory")
 
-
-@contextmanager
-def _bypass_write_guard():
-    """放行 ORM/SQL/DDL 写拦截（长期机制，非临时）
-
-    ConfirmStore 在以下场景必须直接写 SQL（这些调用发生在 WritePermissionMiddleware 之外，
-    或需要执行 DDL，而 DDL 只能由 maintenance_mode 绕过，contextvar 无效）：
-      1. 模块导入时建表（_init_db，DDL）—— 还在 WritePermissionMiddleware 之外
-      2. AIGatewayMiddleware 调用 put() 暂存待确认请求 —— 还在 WritePermissionMiddleware 之外
-      3. confirm 路由调用 remove/cleanup_expired
-
-    操作均为单条短 SQL，影响窗口极小。这是 ConfirmStore 的核心依赖，不可删除。
-    """
-    from database import set_maintenance_mode
-    set_maintenance_mode(True)
-    try:
-        yield
-    finally:
-        set_maintenance_mode(False)
 
 # ── 配置 ──────────────────────────────────────────────
 
@@ -94,60 +74,45 @@ class ConfirmStore:
     多 worker 也能共享同一份数据。
     """
 
-    def __init__(self):
-        # 不在此处建表 — 表由 database.init_db() 在系统启动时统一创建。
-        # 避免模块导入时（main→confirm_middleware）触发 DDL 拦截。
-        # 首次操作（put/remove/cleanup_expired）前若表不存在会自动创建。
-        self._table_checked = False
+    # 系统启动的正式迁移负责建立两类待确认表；运行时不能补结构。
+
+    @staticmethod
+    def _dml_table():
+        from sqlalchemy import column, table
+        return table("pending_confirms", column("token"), column("method"), column("path"),
+                     column("summary"), column("body"), column("query_string"),
+                     column("headers"), column("created_at"), schema="main")
 
     def _ensure_table(self):
-        """确保 pending_confirms 表存在（幂等懒建表）"""
-        if self._table_checked:
-            return
         from database import _engine
-        from sqlalchemy import inspect, text
-        with _bypass_write_guard(), _engine.connect() as conn:
+        from sqlalchemy import inspect
+        from errors import BusinessError, ErrorCode
+
+        with _engine.connect() as conn:
             if not inspect(conn).has_table("pending_confirms"):
-                conn.execute(text(
-                    "CREATE TABLE IF NOT EXISTS pending_confirms ("
-                    "  token VARCHAR(32) PRIMARY KEY,"
-                    "  method VARCHAR(10) NOT NULL,"
-                    "  path VARCHAR(500) NOT NULL,"
-                    "  summary VARCHAR(500) DEFAULT '',"
-                    "  body BLOB,"
-                    "  query_string BLOB,"
-                    "  headers JSON,"
-                    "  created_at REAL NOT NULL"
-                    ")"
-                ))
-                conn.commit()
-        self._table_checked = True
+                raise BusinessError(code=ErrorCode.INTERNAL_ERROR,
+                                    data={"reason_code": "confirmation_storage_unverified"})
 
     def put(self, token: str, entry: dict):
         self._ensure_table()
-        from database import _engine
+        from database import _engine, control_table_write
         from sqlalchemy import text
-        with _bypass_write_guard(), _engine.connect() as conn:
+        with _engine.connect() as conn, control_table_write(conn, "pending_confirms"):
             # 先删除可能存在的同 token 旧记录（幂等）
-            conn.execute(text("DELETE FROM pending_confirms WHERE token = :t"), {"t": token})
-            conn.execute(text(
-                "INSERT INTO pending_confirms "
-                "(token, method, path, summary, body, query_string, headers, created_at) "
-                "VALUES (:token, :method, :path, :summary, :body, :qs, :headers, :ca)"
-            ), {
-                "token": token,
-                "method": entry["method"],
-                "path": entry["path"],
-                "summary": entry.get("summary", ""),
-                "body": entry.get("body", b""),
-                "qs": entry.get("query_string", b""),
-                "headers": json.dumps([
+            conn.execute(self._dml_table().delete().where(text("token = :t")), {"t": token})
+            conn.execute(self._dml_table().insert().values(
+                token=token,
+                method=entry["method"],
+                path=entry["path"],
+                summary=entry.get("summary", ""),
+                body=entry.get("body", b""),
+                query_string=entry.get("query_string", b""),
+                headers=json.dumps([
                     [k.decode("latin-1") if isinstance(k, bytes) else k,
                      v.decode("latin-1") if isinstance(v, bytes) else v]
                     for k, v in entry.get("headers", [])
                 ]),
-                "ca": entry["created_at"],
-            })
+                created_at=entry["created_at"]))
             conn.commit()
 
     def get(self, token: str) -> Optional[dict]:
@@ -179,10 +144,10 @@ class ConfirmStore:
 
     def remove(self, token: str):
         self._ensure_table()
-        from database import _engine
+        from database import _engine, control_table_write
         from sqlalchemy import text
-        with _bypass_write_guard(), _engine.connect() as conn:
-            conn.execute(text("DELETE FROM pending_confirms WHERE token = :t"), {"t": token})
+        with _engine.connect() as conn, control_table_write(conn, "pending_confirms"):
+            conn.execute(self._dml_table().delete().where(text("token = :t")), {"t": token})
             conn.commit()
 
     def list_pending(self) -> list[dict]:
@@ -211,13 +176,12 @@ class ConfirmStore:
     def cleanup_expired(self):
         """启动时清理过期 token"""
         self._ensure_table()
-        from database import _engine
+        from database import _engine, control_table_write
         from sqlalchemy import text
         now = time.time()
-        with _bypass_write_guard(), _engine.connect() as conn:
-            result = conn.execute(text(
-                "DELETE FROM pending_confirms WHERE :now - created_at > :ttl"
-            ), {"now": now, "ttl": TOKEN_TTL})
+        with _engine.connect() as conn, control_table_write(conn, "pending_confirms"):
+            result = conn.execute(self._dml_table().delete().where(text(":now - created_at > :ttl")),
+                                  {"now": now, "ttl": TOKEN_TTL})
             conn.commit()
             if result.rowcount > 0:
                 logger.info("[ConfirmStore] 启动时清理了 %d 个过期 token", result.rowcount)

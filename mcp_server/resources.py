@@ -147,7 +147,7 @@ def _read_vat_applicable(query: dict) -> dict:
             # 月报纳税人只能逐月判定免税。取本期实际发票/无票销售，不能把没有
             # 申报快照当作零销售；季度查询必须换成具体月份。
             from services.vat_periods import resolve_vat_period, require_cycle_evidence
-            from commands.tax_declaration_commands import compute_vat_declaration_facts
+            from services.tax_declaration_reads import compute_vat_declaration_facts
             resolved = resolve_vat_period(db, account_id, period, taxpayer_type=taxpayer_type)
             require_cycle_evidence(db, account_id, resolved["period_start"], resolved["end_at"].date())
             result = compute_vat_declaration_facts(db, account_id, period, resolved)["vat_result"]

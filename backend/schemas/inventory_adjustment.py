@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 
 
@@ -21,3 +21,44 @@ class InventoryAdjustmentOut(BaseModel):
     created_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
+
+
+class InventoryAdjustmentOriginalReceiptOut(BaseModel):
+    """Exact immutable adjustment receipt; unknown historical facts remain null."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    adjustment_id: int
+    stock_move_id: int
+    product_id: int
+    adjust_date: str
+    delta: str
+    direction: Literal["gain", "loss"]
+    amount: str
+    target_quantity: str | None
+    transition_voucher_id: int
+    approval_voucher_id: int | None
+    approval_date: str | None
+    original_facts_available: bool
+
+
+class InventoryAdjustmentCurrentOut(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+
+    quantity: str
+    total_value: str
+    average_cost: str
+    reversed: bool
+    posting_status: Literal["posted", "reversed", "needs_review"]
+    approval_voucher_id: int | None
+    approval_date: str | None
+
+
+class InventoryAdjustmentReadOut(BaseModel):
+    """Successful ID lookup only. Missing/mismatched original is an error."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    found: Literal[True]
+    original_receipt: InventoryAdjustmentOriginalReceiptOut
+    current: InventoryAdjustmentCurrentOut

@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Optional
 
 from knowledge.report_rows import row_data_keys
+from reports.trace_policy import IS_COMPOSITE_KEYS, cf_codes_for_row, cf_period
 
 
 @dataclass(frozen=True)
@@ -163,8 +164,6 @@ def plan_request(report: dict, statement: str, row: dict, column: str,
     这是「外面只说要看哪一行」的落点：调用方给表、行、列、窗口，这里决定
     要取什么。行次表调整后请求自动跟随，不需要改调用方。
     """
-    from services.report_assembly import cf_codes_for_row, cf_period
-
     line_no = row.get('line_no')
     keys = row_data_keys(statement, line_no)
     flags = {name: False for name in (
@@ -190,7 +189,6 @@ def plan_request(report: dict, statement: str, row: dict, column: str,
         # 所以子键的金额必须一起取回来——不取就会在装配时缺料。
         # 费用行同时要两样：`pnl_amounts` 里的同名键（组合行合并用）与
         # `expense_lines` 的分类分组（本行走特殊装配时用）。
-        from services.report_assembly import IS_COMPOSITE_KEYS
         expanded = []
         for key in keys:
             expanded.extend(IS_COMPOSITE_KEYS.get(key, (key,)))

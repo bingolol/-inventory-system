@@ -5,7 +5,7 @@ from decimal import Decimal
 from account_codes import INVENTORY_GOODS, MAIN_BUSINESS_COST
 from factories import api_create_customer, api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
-from models import Inventory, ReturnAllocation, StockMove
+from models import Inventory, Invoice, OperationLog, ReturnAllocation, StockMove
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from test_support.reconciliation_fixtures import business_snapshot
 
@@ -113,7 +113,35 @@ def test_tail_sale_partial_return_then_resell_keeps_total_cost(client, db):
     assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (1, Decimal("9.98"))
     assert _net(db, MAIN_BUSINESS_COST) == Decimal("190.12")
 
-    _sell(client, customer_id, product_id, [(1, "101.00")])
+    # The returned unit exists only from 6/25 onward. 6/05 cannot borrow it
+    # from the future; keep this actual old-fixture request as a zero-write control.
+    from tests.integration.test_ledger_identity import _physical_snapshot
+    db.rollback()
+    before_resale = dict(_physical_snapshot(db.get_bind()))
+    rejected_attempt = uuid.uuid4().hex
+    refused_resale = client.post("/api/sales/no-invoice", headers=_h(), json={
+        "customer_id": customer_id, "business_date": "2026-06-05",
+        "payment_status": "unpaid", "idempotency_key": rejected_attempt,
+        "items": [{"product_id": product_id, "quantity": 1, "gross_unit_price": "101.00"}],
+    })
+    assert refused_resale.status_code == 422, refused_resale.text
+    assert refused_resale.json()["error"]["code"] == "INVENTORY_COST_BASIS_INVALID"
+    db.rollback()
+    after_resale = dict(_physical_snapshot(db.get_bind()))
+    # No business table changed. The sanctioned, independently committed
+    # rejection audit must be the single append, not discarded from comparison.
+    before_logs, after_logs = before_resale.pop("operation_logs"), after_resale.pop("operation_logs")
+    assert after_resale == before_resale
+    assert after_logs[:-1] == before_logs and len(after_logs) == len(before_logs) + 1
+    log = db.get(OperationLog, after_logs[-1][0])
+    from test_support.auth import TEST_ADMIN_USERNAME
+    assert (log.account_id, log.operation, log.entity_type, log.entity_id, log.operator) == (
+        get_account_id(), "failed", "sale_order", 0, TEST_ADMIN_USERNAME)
+    assert log.business_source is None and log.created_at is not None
+    assert "INVENTORY_COST_BASIS_INVALID" in log.detail and "2026-06-05" in log.detail
+    assert rejected_attempt in log.detail and f"客户 #{customer_id}" in log.detail
+
+    _sell(client, customer_id, product_id, [(1, "101.00")], date="2026-06-26")
     db.expire_all()
     pool = db.query(Inventory).filter_by(account_id=1, product_id=product_id).one()
     assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (0, Decimal("0.00"))
@@ -160,9 +188,9 @@ def test_full_cancellation_restores_exact_total_with_rounded_unit_cost(client, d
     assert business_snapshot(db) == before_repeat
 
 
-def test_final_red_after_partial_return_restores_locked_total(client, db):
+def _final_red_after_partial_return_setup(client, db):
     from tests.integration.test_sale_red_cascade_partial_return import (
-        _no_line_red_correction, _partial_return, _quick_sale_multi_line, _reverse, _switch_to_general,
+        _partial_return, _quick_sale_multi_line, _switch_to_general,
     )
 
     _switch_to_general(client)
@@ -171,8 +199,43 @@ def test_final_red_after_partial_return_restores_locked_total(client, db):
     _buy(client, supplier, product, [(19999, "1.00"), (1, "1.01")])
     blue, order = _quick_sale_multi_line(client, db, [(product, 20000, "2.00", "0.13")])
     _partial_return(client, order, [(product, 1)])
+    return product, blue, order
+
+
+def test_no_line_final_red_after_partial_return_is_refused(client, db):
+    from tests.integration.test_sale_red_cascade_partial_return import (
+        _no_line_red_correction, _reverse,
+    )
+
+    _, blue, _ = _final_red_after_partial_return_setup(client, db)
     red = _no_line_red_correction(
         client, db, blue, net=Decimal("39998.00"), tax=Decimal("5199.74"), gross=Decimal("45197.74"))
+    from tests.integration.test_ledger_identity import _physical_snapshot
+    db.rollback()
+    before = _physical_snapshot(db.get_bind())
+    refused = _reverse(client, blue.id, red.id)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert "不能猜原商品/剩余数量或重复冲回" in refused.json()["error"]["data"]["details"], refused.text
+    db.rollback()
+    assert _physical_snapshot(db.get_bind()) == before
+    assert db.get(Invoice, red.id).booked_date_l1 is None
+
+
+def test_final_red_after_partial_return_restores_locked_total(client, db):
+    from tests.integration.test_sale_red_cascade_partial_return import (
+        _multi_line_red_with_lines, _reverse,
+    )
+
+    product, blue, order = _final_red_after_partial_return_setup(client, db)
+    red = _multi_line_red_with_lines(client, db, blue, [
+        (0, 19999, "-39998.00", "-5199.74", "-45197.74"),
+    ], change_type="correction")
+    red_line, = red.items
+    assert red_line.original_invoice_item_id == blue.items[0].id
+    assert abs(red_line.quantity_l1) == 19999
+    assert red.review_status_l1 == "confirmed"
+    assert red.amount_with_tax_l1 == Decimal("-45197.74")
     result = _reverse(client, blue.id, red.id)
     assert result.status_code == 200, result.text
     db.expire_all()

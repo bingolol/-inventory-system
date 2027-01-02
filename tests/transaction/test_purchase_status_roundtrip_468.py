@@ -8,12 +8,12 @@ import pytest
 from datetime import datetime
 from decimal import Decimal
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 import models_finance
 from commands.base import dispatch
 from commands.orders import (
-    CancelOrder, CreateOrder, RestoreOrder, UpdateOrderFields, UpdateOrderItems,
+    CancelOrder, CreateInvoice, RestoreOrder, UpdateOrderFields, UpdateOrderItems,
 )
 from errors import BusinessError, ErrorCode
 from models import Inventory, PurchaseItem, PurchaseOrder, StockMove
@@ -22,17 +22,25 @@ from tests.factories import make_product, make_supplier
 
 def _make_purchase(db, product, supplier, qty=2, unit_price=50):
     """夹具建采购单：2 件、100 元，创建即完成并入账。"""
-    return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="user",
-        items=[{"product_id": product.id, "quantity_l1": qty,
-                "unit_price_l1": unit_price, "tax_rate_l1": 0}],
-        supplier_id=supplier.id,
-        business_date=datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    from uuid import uuid4
+    total = Decimal(str(unit_price)) * qty
+    # Preserve the invoice-backed purchase scenario via the real parent/child
+    # contract (a caller-supplied invoice number alone no longer authorizes it).
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-468-{uuid4().hex}",
+        direction="in", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total, tax_amount=Decimal("0"),
+        amount_with_tax=total, counterparty_name=supplier.name,
+        seller_name=supplier.name, buyer_name="合成测试企业", partner_id=supplier.id,
+        issue_date=datetime(2026, 6, 18), business_date=datetime(2026, 6, 18),
+        items=[{"product_id": product.id, "quantity": qty,
+                "unit_price": str(unit_price), "tax_rate": "0"}],
+        purchase_order_action="auto_create", payment_method="company", purpose="resale",
     ), db)
+    order = db.query(PurchaseOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id).one()
+    assert order.supplier_id == supplier.id
+    return order
 
 
 def _pool(db, product_id):
@@ -211,7 +219,7 @@ class TestPurchaseStatusRoundTrip:
         product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("100"))
         supplier = make_supplier(db, 1)
         order = PurchaseOrder(
-            account_id=1, order_no="CG-468-PENDING-1",
+            account_id=1, order_no="CG-468-PENDING-1", supplier_id=supplier.id,
             purchase_date_l1=datetime(2026, 6, 18, 10, 0, 0),
             total_price_l1=Decimal("100.00"), tax_amount_l1=Decimal("0"),
             status="pending", order_type="retail",
@@ -240,7 +248,8 @@ class TestPurchaseStatusRoundTrip:
         """历史遗留：状态停在待处理但已有生效凭证的单，再置完成必须拒绝，不得二次入账。"""
         product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("50"))
         supplier = make_supplier(db, 1)
-        from finance_orchestrator import FinanceOrchestrator
+        from engine_inventory import InventoryEngine
+        from engine_finance import FinanceEngine
 
         # 直接构造历史待处理单及其已生效的库存和凭证，保持已入账原单不可改写。
         order = PurchaseOrder(
@@ -253,8 +262,18 @@ class TestPurchaseStatusRoundTrip:
         )
         db.add(order)
         db.flush()
-        FinanceOrchestrator(db, 1).record_purchase_order_completed(order, "user")
+        # Deliberately inconsistent historical fixture, not a supported
+        # command: two tax-free items already received and invoiced in the GL.
+        # The original inventory/cost and AP posting engines seed precisely
+        # one genuine positive movement and voucher, without force or replay.
+        InventoryEngine(db).inbound(
+            account_id=1, product_id=product.id, quantity=2,
+            unit_price=Decimal("50"), source_type="purchase_order",
+            source_id=order.id, operator="user", move_date=order.purchase_date_l1,
+        )
+        FinanceEngine(db, 1).record_purchase(order)
         db.commit()
+        assert _assert_single_set(db, order, product).status == "pending"
 
         with pytest.raises(BusinessError) as locked:
             dispatch(UpdateOrderFields(

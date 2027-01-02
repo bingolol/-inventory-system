@@ -4,7 +4,7 @@
 - ``build_precheck`` 不写库，供页面预览与测试；
 - ``refresh_precheck`` 把未通过与待确认的检查写成 internal_check 警告，
   重复刷新按稳定指纹更新金额和 seen_count，保留用户已有决定；
-- ``export_gate`` 读取已落库警告与用户决定，决定导出是否放行。
+- ``export_gate`` 同时核实时检查与已落库警告/用户决定，是否刷新不改变放行结论。
 
 上期累计来源优先级固定：
 1. ``saved_version``：同一报表类型、本年度内、当前属期之前的最近保存版本；
@@ -30,13 +30,14 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+from enums import ReportDifferenceScope
 from models import Payment
 from models_finance import IncomeTaxDeclaration
 from models_reporting import ReportExplanationDraft, ReportVersion, ReportWarning
 from models_todos import TodoDecision
 from services.report_contract import (
     STATEMENT_LABELS, STATEMENT_PREFIX, anchor_key, classify_difference, format_amount,
-    resolve_report_target, upsert_internal_warning, warning_difference_policy,
+    internal_warning_fingerprint, resolve_report_target, upsert_internal_warning, warning_difference_policy,
     warning_task_key,
 )
 from services.report_versions import current_report
@@ -246,6 +247,15 @@ def resolve_prior_source(db: Session, account_id: int, report: dict) -> dict:
         db, account_id, report)
 
 
+def _verified_system_warning(row: ReportWarning) -> bool:
+    """只有实际内部检查的稳定标识才能自动销案；人工来源标签不是检查身份。"""
+    return (row.source == 'internal_check'
+            and isinstance(row.check_code, str) and bool(row.check_code.strip())
+            and row.fingerprint == internal_warning_fingerprint(
+                row.account_id, row.anchor_key, row.report_type, row.row_code,
+                row.column_code, row.check_code))
+
+
 def _internal_warnings(db: Session, account_id: int, anchor: str) -> dict:
     """内部检查按 check_code + 行/列生成稳定身份，金额变化不新建警告。"""
     rows = db.query(ReportWarning).filter(
@@ -253,7 +263,8 @@ def _internal_warnings(db: Session, account_id: int, anchor: str) -> dict:
         ReportWarning.anchor_key == anchor,
         ReportWarning.source == 'internal_check',
     ).all()
-    return {(row.check_code, row.row_code, row.column_code): row for row in rows}
+    return {(row.check_code, row.row_code, row.column_code): row
+            for row in rows if _verified_system_warning(row)}
 
 
 def _check_payload(*, check_code: str, statement: str, line_no: int, name: str,
@@ -262,7 +273,7 @@ def _check_payload(*, check_code: str, statement: str, line_no: int, name: str,
                    period_amount=None, cumulative_amount=None, prior_amount=None,
                    prior: dict | None = None, missing: list[dict] | None = None,
                    warning: ReportWarning | None = None, sources: list[dict] | None = None,
-                   policy: dict | None = None, scope: str = 'ledger') -> dict:
+                   policy: dict | None = None, scope: str) -> dict:
     return {
         'check_code': check_code,
         'statement': statement,
@@ -356,7 +367,7 @@ def _cumulative_check(statement: str, row: dict, prior: dict, warnings: dict) ->
         expected_value = (period + prior_value).quantize(Q2, rounding=ROUND_HALF_UP)
         difference = (cumulative - expected_value).quantize(Q2, rounding=ROUND_HALF_UP)
         current_value = cumulative
-        policy = classify_difference(difference, scope='ledger')
+        policy = classify_difference(difference, scope=ReportDifferenceScope.LEDGER)
     level = _level_for(policy['level'], warning)
 
     return _check_payload(
@@ -366,7 +377,7 @@ def _cumulative_check(statement: str, row: dict, prior: dict, warnings: dict) ->
                                       difference, prior, missing),
         current_value=current_value, expected_value=expected_value, difference=difference,
         period_amount=period, cumulative_amount=cumulative, prior_amount=prior_value,
-        prior=prior, missing=missing, warning=warning, policy=policy, scope='ledger',
+        prior=prior, missing=missing, warning=warning, policy=policy, scope=ReportDifferenceScope.LEDGER,
         sources=[
             _source(statement, line_no, 'period_amount', '本期', period, '本期发生额'),
             _source(statement, line_no, CHECK_COLUMN, '本年累计', cumulative, '报表本年累计'),
@@ -388,7 +399,7 @@ def _unallocated_profit_check(report: dict, warnings: dict) -> dict:
             column='end_amount', column_label='期末',
             level=_level_for('pending', warning),
             message='未分配利润或净利润行缺失，不能判定跨表衔接，也不按 0 通过',
-            warning=warning, scope='ledger')
+            warning=warning, scope=ReportDifferenceScope.LEDGER)
     end = _known_amount(balance, 'end_amount')
     start = _known_amount(balance, 'start_amount')
     cumulative = _known_amount(income, CHECK_COLUMN)
@@ -398,7 +409,7 @@ def _unallocated_profit_check(report: dict, warnings: dict) -> dict:
         current_value = (end - start).quantize(Q2, rounding=ROUND_HALF_UP)
         expected_value = cumulative
         difference = (current_value - cumulative).quantize(Q2, rounding=ROUND_HALF_UP)
-        policy = classify_difference(difference, scope='ledger')
+        policy = classify_difference(difference, scope=ReportDifferenceScope.LEDGER)
     level = _level_for(policy['level'], warning)
     if level == 'passed':
         message = (f"未分配利润：资产负债表第51行期末 {format_amount(end)} − 年初 "
@@ -418,7 +429,7 @@ def _unallocated_profit_check(report: dict, warnings: dict) -> dict:
         name=balance.get('name') or '未分配利润', column='end_amount', column_label='期末',
         level=level, message=message, current_value=current_value,
         expected_value=expected_value, difference=difference, warning=warning,
-        policy=policy, scope='ledger',
+        policy=policy, scope=ReportDifferenceScope.LEDGER,
         sources=[
             _source('balance_sheet', 51, 'end_amount', '期末', end, '期末未分配利润'),
             _source('balance_sheet', 51, 'start_amount', '年初', start, '年初未分配利润'),
@@ -459,7 +470,7 @@ def _opening_balance_checks(db: Session, account_id: int, report: dict,
             check_code=OPENING_BALANCE_CHECK_CODE, statement='balance_sheet', line_no=0,
             name='年初余额核对', column='start_amount', column_label='年初',
             level=_level_for('pending', warning), message=message, warning=warning,
-            scope='ledger')]
+            scope=ReportDifferenceScope.LEDGER)]
 
     prior_rows = {row.get('line_no'): row for row in version.snapshot.get('balance_sheet') or []}
     if not prior_rows:
@@ -468,7 +479,7 @@ def _opening_balance_checks(db: Session, account_id: int, report: dict,
             check_code=OPENING_BALANCE_CHECK_CODE, statement='balance_sheet', line_no=0,
             name='年初余额核对', column='start_amount', column_label='年初',
             level=_level_for('pending', warning), message=message, warning=warning,
-            scope='ledger')]
+            scope=ReportDifferenceScope.LEDGER)]
 
     checks = []
     compared = 0
@@ -485,7 +496,7 @@ def _opening_balance_checks(db: Session, account_id: int, report: dict,
             continue
         row_warning = warnings.get(
             (OPENING_BALANCE_CHECK_CODE, _line_code('balance_sheet', line_no), 'start_amount'))
-        policy = classify_difference(difference, scope='ledger')
+        policy = classify_difference(difference, scope=ReportDifferenceScope.LEDGER)
         level = _level_for(policy['level'], row_warning)
         checks.append(_check_payload(
             check_code=OPENING_BALANCE_CHECK_CODE, statement='balance_sheet',
@@ -496,7 +507,7 @@ def _opening_balance_checks(db: Session, account_id: int, report: dict,
                      f"相差 {format_amount(difference)}；请核对是否填反或跨年结转，"
                      '不自动交换'),
             current_value=current, expected_value=prior_value, difference=difference,
-            warning=row_warning, policy=policy, scope='ledger',
+            warning=row_warning, policy=policy, scope=ReportDifferenceScope.LEDGER,
             sources=[
                 _source('balance_sheet', line_no, 'start_amount', '年初', current,
                         '当前报表年初余额'),
@@ -513,14 +524,14 @@ def _opening_balance_checks(db: Session, account_id: int, report: dict,
             check_code=OPENING_BALANCE_CHECK_CODE, statement='balance_sheet', line_no=0,
             name='年初余额核对', column='start_amount', column_label='年初',
             level=_level_for('pending', warning), message=message, warning=warning,
-            scope='ledger')]
+            scope=ReportDifferenceScope.LEDGER)]
     message = (f"年初余额与 {version.period_end} 保存版本期末一致，"
                f"共核对 {compared} 行")
     return [_check_payload(
         check_code=OPENING_BALANCE_CHECK_CODE, statement='balance_sheet', line_no=0,
         name='年初余额核对', column='start_amount', column_label='年初',
         level=_level_for('passed', warning), message=message, warning=warning,
-        scope='ledger')]
+        scope=ReportDifferenceScope.LEDGER)]
 
 
 def _issue_target(issue: dict) -> tuple[str, int]:
@@ -558,7 +569,7 @@ def _issue_checks(report: dict, warnings: dict) -> list[dict]:
                           'period_amount': '本期', 'cumulative_amount': '本年累计',
                           'prior_amount': '上年'}.get(column, column),
             level=level, message=issue.get('message') or code,
-            current_value=current, warning=warning, policy=policy, scope='ledger',
+            current_value=current, warning=warning, policy=policy, scope=ReportDifferenceScope.LEDGER,
         ))
     return checks
 
@@ -845,6 +856,28 @@ def prepare_refresh_precheck(db: Session, account_id: int, *, version_id: int | 
     return report,version,resolved_anchor,prior,checks,warnings
 
 
+def _live_check_reopens_warning(check: dict, row: ReportWarning) -> bool:
+    """实际检查变化时，刷新与只读导出门使用同一重开判据。
+
+    认领身份稳定不代表事实永远不变。纯待确认项在同一金额/理由下可保留合法
+    的解决或豁免；已证明差额、或此前说明/决定所据事实已变，则不能沿用旧决定。
+    """
+    level = check['level']
+    if level == 'passed':
+        return False
+    if level == 'must_fix' or (level == 'pending' and row.category == 'explainable'):
+        return True
+    completed = row.status in ('resolved', 'waived')
+    if completed and level != 'pending':
+        return True
+    if completed or (row.status == 'decided' and row.category == 'explainable'):
+        return (row.unit != '元'
+                or format_amount(row.current_value) != check['current_value']
+                or format_amount(row.expected_value) != check['expected_value']
+                or row.source_text != check['message'])
+    return False
+
+
 def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = None,
                      anchor: str | None = None) -> dict:
     """计算预检并把未通过/待确认项写成 internal_check 警告。"""
@@ -861,21 +894,17 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
         key = (check['check_code'], check['line_code'], check['column'])
         current_keys.add(key)
         existing = warnings.get(key)
-        # 有金额差额的检查（必须修正/可解释）重开用户决定；纯待确认项的事实
-        # 不会因刷新改变（如首年账本没有上年年初），用户豁免必须保留。
-        if (existing is not None and existing.status in ('resolved', 'waived')
-                and check['level'] != 'pending'):
+        # 刷新仅持久化实时检查；与导出门共用决定失效判据。
+        if existing is not None and _live_check_reopens_warning(check, existing):
             existing.status = 'open'
         if check["level"]=="must_fix":
             category="must_fix"
             if existing is not None:
                 existing.category="must_fix"
-                existing.status="open"
         elif check["level"]=="pending":
             category="pending_confirm"
             if existing is not None and existing.category=="explainable":
                 existing.category=category
-                existing.status="open"
         else:
             category=existing.category if existing is not None else check.get("category") or "pending_confirm"
         row, is_created = upsert_internal_warning(
@@ -943,8 +972,9 @@ def _confirmed_explanation_ids(db: Session, account_id: int, warning_ids: list[i
 
 
 def export_gate(db: Session, account_id: int, report: dict) -> dict:
-    """导出前置门：只看已落库警告与用户决定；导出仍不代表报送成功。
+    """导出前置门：实时检查与已落库警告、用户决定共同决定是否放行。
 
+    - 实时未通过检查无可信同键决定时阻止，刷新不是放行的前提；
     - open 的警告一律阻止（must_fix 与 pending_confirm/verify 都不放行）；
     - 决定为 must_fix/verify/pending_confirm 的继续阻止；
     - decide 为 explainable 时必须有已确认说明草稿；
@@ -960,7 +990,8 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             'level': 'must_fix', 'message': issue.get('message') or issue.get('code'),
         })
 
-    # 未刷新预检时也不能放过账内实时 must_fix；待确认项刷新成 open 警告后再按决定处理。
+    # 刷新只是记录警告，不是取得门禁判据的开关。未形成可信同键警告的
+    # 未通过检查，按刷新后 open 警告的阻断语义处理，保留实际检查级别。
     live_checks = _all_checks(db, account_id, report, resolved_anchor)[1]
     live_by_key = {
         (check['check_code'], check['line_code'], check['column']): check
@@ -968,12 +999,12 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
     }
     existing = _internal_warnings(db, account_id, resolved_anchor)
     for key, check in live_by_key.items():
-        if check['level'] != 'must_fix' or key in existing:
+        if check['level'] == 'passed' or key in existing:
             continue
         blockers.append({
             'kind': 'live_check', 'code': check['check_code'],
             'check_code': check['check_code'], 'row_code': check['line_code'],
-            'level': 'must_fix', 'message': check['message'],
+            'level': check['level'], 'message': check['message'],
         })
 
     warnings = db.query(ReportWarning).filter(
@@ -995,8 +1026,9 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             'source': row.source, 'message': row.source_text or row.field_label,
         }
         key = (row.check_code, row.row_code, row.column_code)
-        live = live_by_key.get(key) if row.source == 'internal_check' else None
-        if row.source == 'internal_check' and (live is None or live['level'] == 'passed'):
+        verified = _verified_system_warning(row)
+        live = live_by_key.get(key) if verified else None
+        if verified and (live is None or live['level'] == 'passed'):
             counts['resolved'] += 1
             continue
         if row.status == 'open':
@@ -1004,11 +1036,19 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             blockers.append({**base, 'level': 'must_fix',
                              'message': f'警告未处理：{row.source_text or row.field_label}'})
             continue
+        # 同一真实检查将被刷新重开时，未刷新也不得沿用旧决定。这里只读取，
+        # 刷新动作、历史记录和理由仍由现有显式命令维护。
+        if live is not None and _live_check_reopens_warning(live, row):
+            counts['open'] += 1
+            blockers.append({**base, 'level': live['level'],
+                             'message': f"账内实时校验：{live['message']}；"
+                                        '原决定不能放行，请核对后刷新预检'})
+            continue
         if row.status in ('resolved', 'waived'):
             counts[row.status] += 1
-            # 自动消除的历史警告可能没有人工理由。差额重现时优先提示当前须修正的账务。
-            if (row.source == 'internal_check' and live is not None
-                    and live['level'] == 'must_fix'):
+            # 人工内部来源标签不能冒充可自动销案的真实检查。
+            if (row.source == 'internal_check' and not verified
+                    and warning_difference_policy(row)['level'] == 'must_fix'):
                 blockers.append({**base, 'level': 'must_fix',
                                  'message': '账内实时校验仍为必须修正，已解决/豁免决定不能放行；'
                                             '请修正账务后刷新预检'})
@@ -1022,7 +1062,7 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             continue
         counts['explainable' if row.category == 'explainable' else row.category] += 1
         policy = warning_difference_policy(row)
-        if row.source != 'internal_check' and policy['level'] == 'must_fix':
+        if not verified and policy['level'] == 'must_fix':
             blockers.append({**base, 'level': 'must_fix',
                              'message': f"差额 {policy.get('difference') or '未知'} 必须修正："
                                         f"{policy['reason']}；不能按可解释或豁免放行"})

@@ -1,4 +1,6 @@
 """在一个事务内入账无票销售和一笔公司全额收款。"""
+from services.no_invoice_sales import _normalize_idempotency_key, _require_customer
+from services.no_invoice_identity import atomic_receipt_fingerprint, ATOMIC_RECEIPT_KIND
 import hashlib
 import json
 from typing import Any
@@ -7,7 +9,7 @@ from unicodedata import category
 import models
 from commands import idempotency
 from commands.base import Command, CommandHandler, _assert_period_open, dispatch, register
-from commands.cash_commands import CreateReceipt
+from commands.receipt_commands import CreateReceipt
 from commands.confirmation import ConfirmationDecl
 from commands.contract import AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck
 from engine_bank import BankEngine
@@ -21,26 +23,13 @@ from uow import begin_immediate, command_batch_scope, unit_of_work
 from utils.dataclass_compat import dataclass
 
 from ._impact import NO_INVOICE_PAIR_IMPACT
-from ._no_invoice_sale import (
-    CreateNoInvoiceSale, _find_existing, _normalize_idempotency_key,
-    _request_fingerprint, _require_customer, request_date_text,
-)
+from ._no_invoice_sale import CreateNoInvoiceSale, _find_existing
 
 _OPERATION = "record_atomic_receipt_request"
-_KIND = "no_invoice_sale_with_receipt_request_v1"
 _APPROVAL_SUMMARY_MAX = 500
 _APPROVAL_SHOWN_ITEMS = 3
 
 
-def _fingerprint(data):
-    canonical = json.dumps([
-        _request_fingerprint(data.sale),
-        request_date_text(data.receipt_date),
-        data.bank_account_id,
-        format(data.amount, ".2f"),
-        PaymentMethod.COMPANY,
-    ], separators=(",", ":"))
-    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def _record_request(cmd, db, result):
@@ -52,8 +41,8 @@ def _record_request(cmd, db, result):
         entity_id=result["sale_id"],
         detail="记录无票销售及公司全额收款原始请求摘要",
         business_source={
-            "model": EntityType.SALE_ORDER.value, "kind": _KIND,
-            "fingerprint": _fingerprint(cmd.data),
+            "model": EntityType.SALE_ORDER.value, "kind": ATOMIC_RECEIPT_KIND,
+            "fingerprint": atomic_receipt_fingerprint(cmd.data),
             "original": {key: value for key, value in result.items() if key != "current"},
         },
     ),)
@@ -188,6 +177,7 @@ class CreateNoInvoiceSaleWithReceipt(Command):
             summary="{approval_summary}",
             require_all_operators=True,
             reuse_exact_pending=True,
+            approved_new_source_children=frozenset({"CreateNoInvoiceSale", "CreateReceipt"}),
         ),
     )
 
@@ -220,8 +210,8 @@ class CreateNoInvoiceSaleWithReceipt(Command):
             entity_id=order.id, operation=_OPERATION,
         ).all()
         sources = [source for (source,) in rows
-                   if isinstance(source, dict) and source.get("kind") == _KIND]
-        if len(sources) != 1 or sources[0].get("fingerprint") != _fingerprint(self.data):
+                   if isinstance(source, dict) and source.get("kind") == ATOMIC_RECEIPT_KIND]
+        if len(sources) != 1 or sources[0].get("fingerprint") != atomic_receipt_fingerprint(self.data):
             raise _bad(f"幂等键已对应销售单 #{order.id}，原整笔请求无法核对或事实不一致；请先核对原单，不要换键重录",
                        code=ErrorCode.DUPLICATE_ENTRY)
         original = sources[0]["original"]
@@ -285,7 +275,9 @@ def preview_no_invoice_sale_with_receipt(cmd, db):
         with command_batch_scope(db):
             with db.begin_nested() as trial:
                 try:
+                    from commands.impact_runtime import validate_preview_impact_frames
                     _post_pair(cmd, db)
+                    validate_preview_impact_frames(db, trial)
                 finally:
                     trial.rollback()
         return {

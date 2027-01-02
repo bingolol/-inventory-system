@@ -16,9 +16,9 @@ _g40_in_write_path / _g40_sanction_pairs）。脚本只做枚举与计数，不�
   2. 命中调用点数          (.get 字符串键 ∪ 默认参数 ∪ 关键字实参) 落在豁免 (文件,键) 上的调用点；
   3. 其中默认值为业务值的调用点数  第 2 档里默认值确为业务值（词表内字面量/模块常量）的调用点。
 
-另有「键集口径差异」一节：关键字实参/默认参数两档今天用 _g40_model_truth_roots（111 个
-_lN 词根），统一到 _g40_business_keys（392 键）后会多出的命中。本票不统一（属业务修复，
-见 _G40_KEY_SET_GAP），但要求这个差异可枚举、可计数。
+另有历史扩展清单：同一业务键判据已用于字典、关键字实参、参数默认。历史仅_lN键口径
+漏掉的真实位置按「已证ORM筛选 / 未证筛选 / 业务字段值」分别列出，不当作许可或忽略。
+候选提取与实际 G-40 共用 _g40_literal_sites，未证明的查询条件保持可见。
 
 退出码：0 = 正常；2 = 参数非法。
 """
@@ -62,8 +62,6 @@ def _callee(node: ast.Call) -> str:
 
 def sites_from_source(rel: str, source: str) -> list[dict]:
     """单个文件源码里的「形状 × 业务键」调用点（正对照与用例直接传源码，不落盘）。"""
-    business_keys = rules._g40_business_keys()
-    vocab = rules._g40_business_vocab()
     sanctioned = rules._g40_sanction_pairs()
     sites: list[dict] = []
 
@@ -79,7 +77,7 @@ def sites_from_source(rel: str, source: str) -> list[dict]:
                     and isinstance(node.args[0], ast.Constant) \
                     and isinstance(node.args[0].value, str):
                 key = node.args[0].value
-                if not (key in business_keys or key.endswith(rules._G40_ACCOUNT_KEY_SUFFIX)):
+                if not rules._g40_is_business_key(key):
                     continue
                 guessed = rules._g40_business_default(node.args[1], local_names)
                 sites.append({
@@ -87,44 +85,17 @@ def sites_from_source(rel: str, source: str) -> list[dict]:
                     "default": ast.unparse(node.args[1]), "business_default": guessed,
                     "sanctioned": (rel, key) in sanctioned,
                     "in_write_path": rules._g40_in_write_path(rel),
-                    "callee": _callee(node),
+                    "callee": _callee(node), "role": "dict_default",
                 })
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                params = list(zip(reversed(node.args.args), reversed(node.args.defaults)))
-                params += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
-                for arg, default in params:
-                    # 与 _detect_g40 的默认参数档同口径：词表内的字符串字面量才算猜值
-                    if default is None or arg.arg not in business_keys:
-                        continue
-                    if not (isinstance(default, ast.Constant) and isinstance(default.value, str)
-                            and default.value in vocab):
-                        continue
-                    guessed = rules._g40_business_default(default, local_names)
-                    if guessed is None:
-                        continue
-                    sites.append({
-                        "path": rel, "line": node.lineno, "key": arg.arg,
-                        "shape": "default_parameter", "default": ast.unparse(default),
-                        "business_default": guessed,
-                        "sanctioned": (rel, arg.arg) in sanctioned,
-                        "in_write_path": rules._g40_in_write_path(rel),
-                        "callee": f"def {node.name}",
-                    })
-            if isinstance(node, ast.Call):
-                for kw in node.keywords:
-                    if not kw.arg or kw.arg not in business_keys:
-                        continue
-                    if not (isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
-                            and kw.value.value in vocab):
-                        continue
-                    sites.append({
-                        "path": rel, "line": node.lineno, "key": kw.arg,
-                        "shape": "keyword_argument", "default": ast.unparse(kw.value),
-                        "business_default": ast.unparse(kw.value),
-                        "sanctioned": (rel, kw.arg) in sanctioned,
-                        "in_write_path": rules._g40_in_write_path(rel),
-                        "callee": _callee(node),
-                    })
+        for node, key, value, shape, role in rules._g40_literal_sites(tree):
+            sites.append({
+                "path": rel, "line": node.lineno, "key": key, "shape": shape,
+                "default": ast.unparse(value), "business_default": ast.unparse(value),
+                "sanctioned": (rel, key) in sanctioned,
+                "in_write_path": rules._g40_in_write_path(rel),
+                "callee": _callee(node) if isinstance(node, ast.Call) else f"def {node.name}",
+                "role": role,
+            })
     return sites
 
 
@@ -137,20 +108,16 @@ def collect_sites(scope: Path | None = None) -> list[dict]:
 
 
 def key_set_divergence(scope: Path | None = None) -> list[dict]:
-    """键集口径差异：统一到 business_keys 后，关键字实参/默认参数两档会多出的命中。
+    """历史对照：原仅_lN的业务键口径曾漏掉的全部候选和实际角色。
 
-    这是 _G40_KEY_SET_GAP 的可枚举形态——差异本身不修（属业务修复），但必须数得出来。
-    判据：truth_roots（111）里没有、business_keys（392）里有的键，落在实参/默认参数位置。
+    不再是运行判据差异或豁免；所有这些候选进入同一个新守卫。
     """
-    business_keys = rules._g40_business_keys()
     truth_roots = rules._g40_model_truth_roots()[0]
-    vocab = rules._g40_business_vocab()
-    gap_keys = business_keys - truth_roots
     rows: list[dict] = []
     for site in collect_sites(scope):
         if site["shape"] not in ("keyword_argument", "default_parameter"):
             continue
-        if site["key"] not in gap_keys:
+        if site["key"] in truth_roots:
             continue
         if not site["in_write_path"]:
             continue
@@ -204,7 +171,7 @@ def key_shape_gaps(scope: Path | None = None) -> list[dict]:
 def three_counts(sites: list[dict]) -> dict[str, int]:
     """#208 口径的三档计数：豁免条目数 / 命中调用点数 / 其中默认值为业务值的调用点数。"""
     write_path = [s for s in sites if s["in_write_path"]]
-    on_sanction = [s for s in write_path if s["sanctioned"]]
+    on_sanction = [s for s in write_path if s["sanctioned"] and s["role"] != "verified_orm_filter"]
     return {
         "sanction_entries": len(rules._G40_DEFAULT_SANCTIONS),
         "hit_call_sites": len(on_sanction),
@@ -244,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     by_file = Counter()
     biz_by_file = Counter()
     for site in sites:
-        if site["in_write_path"] and site["sanctioned"]:
+        if site["in_write_path"] and site["sanctioned"] and site["role"] != "verified_orm_filter":
             by_file[site["path"]] += 1
             if site["business_default"]:
                 biz_by_file[site["path"]] += 1
@@ -252,7 +219,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {path:52s} {total:3d} / {biz_by_file[path]:3d}")
 
     print()
-    print(f"键集口径差异（统一到 business_keys 后会多出的实参/默认参数命中）: {len(gap)}")
+    print(f"历史窄键对照（现在统一纳入的实参/默认参数候选）: {len(gap)}")
+    print("  角色：" + "，".join(f"{role}={n}" for role, n in Counter(site["role"] for site in gap).most_common()))
     gap_by_file = Counter(site["path"] for site in gap)
     gap_by_key = Counter(site["key"] for site in gap)
     for path, total in sorted(gap_by_file.items()):
@@ -275,14 +243,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.list or True:
         print()
         print("命中豁免的调用点明细：")
-        for site in sorted((s for s in sites if s["in_write_path"] and s["sanctioned"]),
+        for site in sorted((s for s in sites if s["in_write_path"] and s["sanctioned"] and s["role"] != "verified_orm_filter"),
                            key=lambda s: (s["path"], s["line"], s["key"])):
             flag = "业务值" if site["business_default"] else "非业务值"
             print(f"  {site['path']}:{site['line']} [{site['shape']}] {site['key']} = "
                   f"{site['default']}（{flag}，{site['callee']}）")
 
     visible = [s for s in sites
-               if s["in_write_path"] and not s["sanctioned"] and s["business_default"]]
+               if s["in_write_path"] and not s["sanctioned"] and s["business_default"]
+               and s["role"] != "verified_orm_filter"]
     print()
     print(f"判据会直接报红的位置（不在豁免表内，G-40 已拦）：{len(visible)}")
     for site in sorted(visible, key=lambda s: (s["path"], s["line"], s["key"])):
@@ -291,10 +260,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if gap:
         print()
-        print("键集口径差异明细（这些位置今天不红，统一键集后才会红）：")
+        print("历史新增候选明细（已证ORM筛选非猜值；其余仍报红）：")
         for site in sorted(gap, key=lambda s: (s["path"], s["line"], s["key"])):
             print(f"  {site['path']}:{site['line']} [{site['shape']}] {site['key']} = "
-                  f"{site['default']}（{site['callee']}）")
+                  f"{site['default']}（{site['callee']}，{site['role']}）")
     return 0
 
 

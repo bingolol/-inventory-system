@@ -9,8 +9,12 @@ from decimal import Decimal
 import pytest
 
 import models
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from helpers import get_account_id, headers, uniq
+from test_support.command_session import signed_in
+from tests.integration.test_cash_entry_parity import authenticated_cash_mcp  # noqa: F401
+from tests.integration.test_mcp_protocol_layer import approve_card, mcp  # noqa: F401
+from tests.integration.test_source_history_protected_deletions import _snap
 
 
 @pytest.fixture(autouse=True)
@@ -155,27 +159,22 @@ class TestAI改卡片要人确认:
         finally:
             confirmation._auto_confirm.reset(token)
 
-    def _tools(self):
-        from mcp_server import tools
+    def test_未确认时不改库且返回待确认(self, client, mcp, approve_card):
+        from commands.confirmation import ConfirmationRequired
 
-        identity = tools.get_connection_context({})["identity"]
-        tools.set_current_account({"account_id": get_account_id(),
-                                   "instance_id": identity["instance_id"]})
-        return tools
-
-    def test_未确认时不改库且返回待确认(self, client, db):
-        from commands.confirmation import ConfirmationRequired, pending_command_store
-
+        tools, db = mcp
         asset_id = _create(client)
-        tools = self._tools()
+        before = _snap(db)
         with pytest.raises(ConfirmationRequired) as pending:
             tools.update_fixed_asset({"asset_id": asset_id, "useful_life": 6})
 
         assert "固定资产" in pending.value.summary
         assert Decimal(str(_asset(db, asset_id).original_value_l1)) == Decimal("1200.00")
-
         assert _asset(db, asset_id).useful_life_l3 == 12
-        pending_command_store.approve(pending.value.token)
+        assert _snap(db) == before
+        # 真正前端批准接口只许可首次意图，不在批准时修改资产。
+        assert approve_card(pending.value.token)
+        assert _snap(db) == before
         result = tools.update_fixed_asset({
             "asset_id": asset_id, "useful_life": 6,
             "confirm_token": pending.value.token,
@@ -183,23 +182,42 @@ class TestAI改卡片要人确认:
         assert result["ok"] is True
         assert _asset(db, asset_id).useful_life_l3 == 6
         assert Decimal(str(_asset(db, asset_id).original_value_l1)) == Decimal("1200.00")
+        after = _snap(db)
+        assert {name for name in before if before[name] != after[name]} == {"fixed_assets"}
 
-    def test_令牌不能跨资产使用(self, client, db):
+    def test_令牌不能跨资产使用(self, client, mcp, approve_card):
         """确认的是 1 号卡，不能拿去改 2 号卡。"""
-        from commands.confirmation import ConfirmationRequired, pending_command_store
+        from commands.confirmation import ConfirmationRequired
 
+        tools, db = mcp
         first = _create(client)
         second = _create(client, asset_code=uniq("FA-CARD-2"))
-        tools = self._tools()
+        before = _snap(db)
         with pytest.raises(ConfirmationRequired) as pending:
             tools.update_fixed_asset({"asset_id": first, "useful_life": 6})
-        pending_command_store.approve(pending.value.token)
+        assert _snap(db) == before
+        assert approve_card(pending.value.token)
+        assert _snap(db) == before
 
-        with pytest.raises(ConfirmationRequired):
+        with pytest.raises(ConfirmationRequired) as wrong:
             tools.update_fixed_asset({"asset_id": second, "useful_life": 6,
                                       "confirm_token": pending.value.token})
+        assert wrong.value.token != pending.value.token
+        assert _snap(db) == before
         assert _asset(db, second).useful_life_l3 == 12
         assert Decimal(str(_asset(db, second).original_value_l1)) == Decimal("1200.00")
+        assert _asset(db, first).useful_life_l3 == 12
+
+        # 错卡不能消费已批准的原意图；原令牌仍只能修改第一张卡。
+        result = tools.update_fixed_asset({"asset_id": first, "useful_life": 6,
+                                           "confirm_token": pending.value.token})
+        assert result["ok"] is True
+        assert _asset(db, first).useful_life_l3 == 6
+        assert Decimal(str(_asset(db, first).original_value_l1)) == Decimal("1200.00")
+        assert _asset(db, second).useful_life_l3 == 12
+        assert Decimal(str(_asset(db, second).original_value_l1)) == Decimal("1200.00")
+        after = _snap(db)
+        assert {name for name in before if before[name] != after[name]} == {"fixed_assets"}
 
 
 def test_网页人工改卡片不被闸拦(client, db):
@@ -214,14 +232,31 @@ def test_网页人工改卡片不被闸拦(client, db):
 
 def test_命令层直接改也拦住累计折旧(client, db):
     """绕过 HTTP 直接 dispatch 同样被拦：防线在命令层，不在路由。"""
+    import database
     from commands.base import dispatch
     from commands.fixed_asset_commands import UpdateFixedAsset
+    from tests.integration.test_command_contract_replay_378 import _dispatch
 
     asset_id = _create(client)
-    with pytest.raises(BusinessError) as failure:
-        dispatch(UpdateFixedAsset(
-            account_id=get_account_id(), operator="user", asset_id=asset_id,
-            changes={"accumulated_depreciation": "1.00"}), db)
-    assert failure.value.code.value == "VALIDATION_ERROR"
+    command = UpdateFixedAsset(
+        account_id=get_account_id(), operator="user", asset_id=asset_id,
+        changes={"accumulated_depreciation": "1.00"})
+    before = _snap(db)
+    # 同一真实派发入口对匿名请求先拒绝授权，不把 AUTH_REQUIRED 当作派生字段校验。
+    with database.SessionLocal() as actual, pytest.raises(BusinessError) as denied:
+        assert actual.get_bind().url == db.get_bind().url
+        dispatch(command, actual)
+    assert denied.value.code is ErrorCode.AUTH_REQUIRED
+    assert _snap(db) == before
+
+    # 有效签入后仍然必须进入实际派生字段防线；业务连接使用正式物理观察。
+    with signed_in(db, get_account_id()):
+        before = _snap(db)
+        with pytest.raises(BusinessError) as failure:
+            _dispatch(command, db)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert failure.value.data["field"] == "accumulated_depreciation"
+        assert "红冲" in failure.value.data["details"]
+        assert _snap(db) == before
     # 拒绝方式可以有两种（派生字段禁写 / 未知字段），但结果必须是同一个：库值不动
     assert Decimal(str(_asset(db, asset_id).accumulated_depreciation_l4)) == Decimal("0")

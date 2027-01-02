@@ -3,6 +3,7 @@ import pytest
 from decimal import Decimal
 from sqlalchemy import inspect, text
 from helpers import make_headers, get_entity_id
+from tests.integration.test_opening_correction_478 import reviewed_opening_payload
 from factories import api_create_bank_account
 from models import BankAccount, OpeningBalance, OpeningBalanceBankAllocation, BankTransaction
 from models_bank import BankStatement, BankReconciliation
@@ -77,7 +78,7 @@ def _rejected_unchanged(client, db, path, *, body=None, params=None):
 
 def test_pending_earlier_rebuild_zero_opening_then_explicit_split(client, db):
     first = get_entity_id(_ok(client, "/api/opening-balances", opening_payload("2026-07-01","100.00")))
-    active = get_entity_id(_ok(client, "/api/opening-balances", opening_payload("2026-01-01","200.00",force=True)))
+    active = get_entity_id(_ok(client, "/api/opening-balances", reviewed_opening_payload(client, opening_payload("2026-01-01","200.00",force=True), headers=H)))
     assert db.get(OpeningBalance, first).is_reversed
     assert db.get(OpeningBalance, active).bank_allocation_status == "pending"
     assert _net(db) == Decimal("200.00")
@@ -121,9 +122,10 @@ def test_multi_bank_opening_rebuild_preserves_original_allocations(client, db):
         {"bank_account_id":a,"amount":"100.00"},{"bank_account_id":b,"amount":"200.00"},
     ])))
     assert _bank_balances(db)=={a:Decimal("100.00"),b:Decimal("200.00")}
-    new=get_entity_id(_ok(client,"/api/opening-balances",opening_payload("2026-02-01","300.00",force=True,items=[
+    payload=opening_payload("2026-02-01","300.00",force=True,items=[
         {"bank_account_id":a,"amount":"120.00"},{"bank_account_id":b,"amount":"180.00"},
-    ])))
+    ])
+    new=get_entity_id(_ok(client,"/api/opening-balances",reviewed_opening_payload(client,payload,headers=H)))
     assert db.get(OpeningBalance,old).is_reversed
     assert _bank_balances(db)=={a:Decimal("120.00"),b:Decimal("180.00")}
     assert _net(db)==Decimal("300.00") and db.query(AccountMove).count()==3
@@ -201,3 +203,198 @@ def test_exact_statement_replay_and_nonidentical_source(client,db):
     assert repeat["id"]==first["id"] and repeat["idempotent_replay"] and _snap(db)==before
     different=_statement(client,bank,detail="另一原件")
     assert different["id"]!=first["id"] and db.query(BankStatement).count()==2
+
+
+def test_shared_bank_source_read_replay_and_wrong_bank_are_physical_zero_write(client, db, monkeypatch):
+    from database import SessionLocal
+    from commands.bank_reconcile import ImportBankStatement, ReconcileBank, ConfirmBankReconciliation
+    from errors import BusinessError, ErrorCode
+    from helpers import get_account_id, guarded_test_engine
+    from commands.bank_reconciliation_observations import (require_current_reconciliation, read_actual_reconciliation_book)
+    from services.bank_reconciliation_source import assert_reconciliation_source_current, calculate_reconciliation_balances
+    from services.bank_account_source import require_bank_account
+    from services.bank_action_source import require_bank_entry_account
+    from engine_bank import BankEngine
+    from engine_bank_reconcile import BankReconcileEngine
+    from dataclasses import replace
+    from test_support.command_session import signed_in
+    from tests.integration.test_ledger_identity import _physical_snapshot, _new, _scoped
+
+    aid = get_account_id()
+    a, _ = api_create_bank_account(client, H, name="合成源甲")
+    b, _ = api_create_bank_account(client, H, name="合成源乙")
+    _entry(client, a, 100)
+    sa = _statement(client, a, closing="100.00", detail="合成同一源甲")["id"]
+    sb = _statement(client, b, detail="合成另一银行源乙")["id"]
+    result = _ok(client, "/api/bank/reconcile",
+                 params={"period": "2026-03", "bank_account_id": a, "statement_id": sa})
+    foreign = _new(client, "合成银行读源隔离他账")
+    foreign_bank_result = _scoped(client, "POST", "/api/bank-accounts", foreign, json={
+        "bank_name": "合成他账银行", "account_number": "FOREIGN-READ-SOURCE", "balance": 0,
+    })
+    assert foreign_bank_result.status_code == 200, foreign_bank_result.text
+    foreign_bank = foreign_bank_result.json()["id"]
+    engine = guarded_test_engine(db)
+
+    def write_engine_forbidden(*_args, **_kwargs):
+        raise AssertionError("纯银行来源读取不能构造写引擎")
+
+    # All real original records above were created normally. Disallow write
+    # engine construction only inside the actual read/validation boundary.
+    with SessionLocal() as session, signed_in(session, aid), monkeypatch.context() as read_only:
+        read_only.setattr(BankEngine, "__init__", write_engine_forbidden)
+        read_only.setattr(BankReconcileEngine, "__init__", write_engine_forbidden)
+        assert session.get_bind() is engine
+        before = _physical_snapshot(engine)
+        for lock in (False, True):
+            owned = require_bank_account(session, aid, a, lock=lock)
+            assert owned.id == a and owned.account_id == aid
+            assert require_bank_entry_account(session, aid, a, lock=lock).id == a
+            for inaccessible in (foreign_bank, foreign_bank + 1000000):
+                with pytest.raises(BusinessError) as not_owned:
+                    require_bank_account(session, aid, inaccessible, lock=lock)
+                assert not_owned.value.code is ErrorCode.BANK_ACCOUNT_NOT_FOUND
+                assert not_owned.value.data == {"bank_account_id": inaccessible}
+        original = ImportBankStatement(account_id=aid, operator="user", bank_account_id=a,
+                                       period_start="2026-03-01", period_end="2026-03-31",
+                                       closing_balance=Decimal("100.00"),
+                                       basis_source_type="screenshot", basis_source_detail="合成同一源甲",
+                                       basis_confirmed=True, lines=[])
+        assert original.replay_if_already_applied(session)["id"] == sa
+        facts = original.contract.validation[0].run(original, session)
+        assert facts[0].id == a and facts[-1].id == sa
+
+        command = ReconcileBank(account_id=aid, operator="user", bank_account_id=a,
+                                period="2026-03", statement_id=sa)
+        source_bank, statement, reconciliation = command.contract.validation[0].run(command, session)
+        assert source_bank.id == a and source_bank.account_id == aid
+        assert statement.id == sa and reconciliation.id == result["id"]
+        confirmation = ConfirmBankReconciliation(account_id=aid, operator="user",
+                                                  reconciliation_id=reconciliation.id)
+        rec, stmt = require_current_reconciliation(confirmation, session)
+        assert rec.id == reconciliation.id and stmt.id == sa
+        confirmation_bank, confirmed_statement, selected_rec = confirmation.contract.validation[0].run(confirmation, session)
+        assert confirmation_bank.id == a and confirmation_bank.account_id == aid
+        assert confirmed_statement.id == sa and selected_rec.id == rec.id
+        adjusted = calculate_reconciliation_balances(session, rec)
+        assert adjusted == (rec.adjusted_book_l4, rec.adjusted_statement_l4, rec.balanced)
+        assert adjusted == (Decimal("100.00"), Decimal("200.00"), False)
+        actual = read_actual_reconciliation_book(rec)
+        assert actual.amount == Decimal("100.00")
+        assert assert_reconciliation_source_current(session, rec, actual_book=actual).id == sa
+        for wrong_observation in (replace(actual, bank_account_id=b),
+                                  replace(actual, amount=Decimal("101.00"))):
+            with pytest.raises(BusinessError) as wrong_value:
+                assert_reconciliation_source_current(session, rec, actual_book=wrong_observation)
+            assert wrong_value.value.code is ErrorCode.VALIDATION_ERROR
+            assert wrong_value.value.data["reason_code"] == "bank_book_source_changed"
+        # Exact original selection is scoped by both the book and bank. A
+        # foreign-bank original is indistinguishable from an absent original
+        # within that scope; only a visible original can fail eligibility checks.
+        missing = max(sa, sb) + 1000000
+        assert session.get(BankStatement, sb).bank_account_id == b
+        assert session.get(BankStatement, missing) is None
+        for inaccessible in (sb, missing):
+            wrong = ReconcileBank(account_id=aid, operator="user", bank_account_id=a,
+                                  period="2026-03", statement_id=inaccessible)
+            with pytest.raises(BusinessError) as denied:
+                wrong.contract.validation[0].run(wrong, session)
+            assert denied.value.code is ErrorCode.ORDER_NOT_FOUND
+            assert denied.value.data == {"order_type": "银行对账原件", "order_id": inaccessible}
+        wrong_period = ReconcileBank(account_id=aid, operator="user", bank_account_id=a,
+                                     period="2026-04", statement_id=sa)
+        with pytest.raises(BusinessError) as denied:
+            wrong_period.contract.validation[0].run(wrong_period, session)
+        assert denied.value.code is ErrorCode.VALIDATION_ERROR
+        assert denied.value.data["reason_code"] == "statement_period_incomplete"
+        assert _physical_snapshot(engine) == before
+
+    # The actual write endpoint must preserve the same non-disclosure contract,
+    # including zero changes to ALL physical tables and audits on either rejection.
+    for inaccessible in (sb, missing):
+        denied = client.post("/api/bank/reconcile", headers=H, params={
+            "period": "2026-03", "bank_account_id": a, "statement_id": inaccessible})
+        assert denied.status_code == 404, denied.text
+        error = denied.json()["error"]
+        assert error["code"] == "ORDER_NOT_FOUND", error
+        assert error["data"] == {"order_type": "银行对账原件", "order_id": inaccessible}
+        assert _physical_snapshot(engine) == before
+    denied = client.post("/api/bank/reconcile", headers=H, params={
+        "period": "2026-04", "bank_account_id": a, "statement_id": sa})
+    assert denied.status_code == 422, denied.text
+    error = denied.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR" and error["data"]["reason_code"] == "statement_period_incomplete"
+    assert _physical_snapshot(engine) == before
+    replay = _ok(client, "/api/bank/reconcile", params={
+        "period": "2026-03", "bank_account_id": a, "statement_id": sa})
+    assert replay["idempotent_replay"] and replay["id"] == result["id"] and replay["statement_id"] == sa
+    assert _physical_snapshot(engine) == before
+
+    # A real subsequent posted bank fact makes the earlier observation stale.
+    # Its original stored 100 remains unchanged; fresh independent book is 101.
+    _entry(client, a, 1)
+    with SessionLocal() as session, signed_in(session, aid):
+        before = _physical_snapshot(engine)
+        actual_rec = session.get(BankReconciliation, result["id"])
+        assert read_actual_reconciliation_book(actual_rec).amount == Decimal("100.00")
+        with pytest.raises(BusinessError) as stale:
+            confirmation.contract.validation[0].run(confirmation, session)
+        assert stale.value.code is ErrorCode.VALIDATION_ERROR
+        assert stale.value.data["reason_code"] == "bank_book_source_changed"
+        assert _physical_snapshot(engine) == before
+
+
+def test_reconciliation_matching_does_not_overwrite_new_statement_snapshot(client, db, monkeypatch):
+    """An inconsistent newly created L1 snapshot is rejected, not repaired by matching."""
+    from engine_bank_reconcile import BankReconcileEngine
+    from tests.integration.test_ledger_identity import _physical_snapshot
+
+    bank, _ = api_create_bank_account(client, H, name="合成期末原件快照")
+    tx = _entry(client, bank, 100)["entity_id"]
+    original = _ok(client, "/api/bank/statement", {
+        "bank_account_id": bank, "period_start": "2026-03-01", "period_end": "2026-03-31",
+        "opening_balance": "0.00", "closing_balance": "100.00",
+        "basis_source_type": "system_query", "basis_source_detail": "合成实际期末原件",
+        "basis_confirmed": True, "lines": [{"transaction_date": "2026-03-15",
+                                           "amount": "100.00", "description": "合成已登记结息"}],
+    })["id"]
+    params = {"period": "2026-03", "bank_account_id": bank, "statement_id": original}
+    path = "/api/bank/reconcile"
+
+    def snapshot():
+        db.rollback()
+        return _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
+
+    before = snapshot()
+    create = BankReconcileEngine.create_reconciliation
+
+    def wrong_snapshot(self, *args, **kwargs):
+        rec = create(self, *args, **kwargs)
+        assert self.created_new_reconciliation and rec.statement_balance_l1 == Decimal("100.00")
+        # Simulate an internal writer bug between the actual constructor and
+        # matching. No prior bank original or committed financial row is edited.
+        rec.statement_balance_l1 = Decimal("101.00")
+        return rec
+
+    with monkeypatch.context() as injecting_bad_snapshot:
+        injecting_bad_snapshot.setattr(BankReconcileEngine, "create_reconciliation", wrong_snapshot)
+        rejected = client.post(path, headers=H, params=params)
+    assert rejected.status_code == 409, rejected.text
+    error = rejected.json()["error"]
+    assert error["code"] == "DATA_INTEGRITY_ERROR"
+    assert error["data"]["statement_id"] == original
+    assert "原件期末余额" in error["data"]["details"]
+    assert snapshot() == before
+
+    # The same real bank original and legitimate request remain usable.
+    result = _ok(client, path, params=params)
+    assert result["statement_id"] == original and result["bank_account_id"] == bank
+    assert result["statement_balance"] == result["book_balance"] == 100
+    assert result["balanced"] is True
+    db.expire_all()
+    saved, = db.query(BankReconciliation).filter_by(bank_account_id=bank).all()
+    assert saved.id == result["id"] and saved.statement_balance_l1 == Decimal("100.00")
+    source = client.get(f"/api/bank/statement/{original}", headers=H)
+    assert source.status_code == 200, source.text
+    assert source.json()["closing_balance"] == 100
+    assert source.json()["lines"][0]["matched_tx_ids"] == [tx]

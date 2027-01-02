@@ -6,7 +6,7 @@ import models
 from factories import api_create_product, api_create_supplier, headers
 from mcp_server import server
 from models_finance import AccountMove, AccountMoveLine
-from tests.integration.test_cash_entry_parity import _set_account
+from tests.integration.test_cash_entry_parity import _set_account, authenticated_cash_mcp  # noqa: F401
 
 
 def _call(facts, preview):
@@ -14,7 +14,7 @@ def _call(facts, preview):
     return json.loads((result if isinstance(result, list) else result.content)[0].text)
 
 
-def test_personal_purchase_uses_original_documents_not_shortcut(client, db, fresh_tables):
+def test_personal_purchase_uses_original_documents_not_shortcut(client, db, authenticated_cash_mcp):
     supplier = "虚构材料经销商"
     api_create_supplier(client, headers(), name=supplier)
     pid, _ = api_create_product(client, headers(), name="材料101", track_inventory=True)

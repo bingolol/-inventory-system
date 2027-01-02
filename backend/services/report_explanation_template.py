@@ -1,10 +1,13 @@
 """#29 说明草稿模板：本地确定性拼接，不调外部服务、不写库。"""
 from __future__ import annotations
 
+from enums import ReportVerification
+
 from sqlalchemy.orm import Session
 
 from errors import BusinessError, ErrorCode
 from enums import ReportSourceKind
+from knowledge.resolver import ELIGIBLE_STATUSES
 from models_reporting import ReportWarning
 from models_todos import TodoDecision
 from source_ref import SourceRef
@@ -88,13 +91,13 @@ def _source_refs(db: Session, warning: ReportWarning, version) -> list[dict]:
         # 外部页面没有系统内主键，按报表族的字符串定位符落标识（#203 第 11 条的复合键例外）
         refs.append(SourceRef.report(
             ReportSourceKind.USER_STATEMENT, warning.source_url).to_dict(
-            role='evidence', verification='unverified',
+            role='evidence', verification=ReportVerification.UNVERIFIED,
             note=f"税务网页：{warning.source_url}（查阅 {warning.source_date or '日期未记'}）",
         ))
     if version is not None:
         refs.append(SourceRef.report(
             ReportSourceKind.REPORT_VERSION, version.id).to_dict(
-            role='baseline', verification='system_query', note='固定报表版本',
+            role='baseline', verification=ReportVerification.SYSTEM_QUERY, note='固定报表版本',
         ))
     return refs
 
@@ -109,9 +112,9 @@ def _difference(system_amount, page_amount):
 def format_rule_refs(rule_refs) -> str:
     """格式化规则依据；历史 superseded 也算已解析，缺失/待核实才提示补充。"""
     resolved = [ref for ref in rule_refs
-                if ref['status'] in ('active', 'superseded')]
+                if ref['status'] in ELIGIBLE_STATUSES]
     parts = [f"{ref['id']} {ref['title']}" for ref in resolved]
-    if any(ref['status'] not in ('active', 'superseded') for ref in rule_refs):
+    if any(ref['status'] not in ELIGIBLE_STATUSES for ref in rule_refs):
         parts.append('规则待补充')
     return '、'.join(parts) if parts else '规则待补充'
 

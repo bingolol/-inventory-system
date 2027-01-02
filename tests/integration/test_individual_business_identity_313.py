@@ -9,7 +9,7 @@ from datetime import date
 import pytest
 
 import models
-from enums import IncomeTaxMethod, VatFilingCycle
+from enums import IncomeTaxMethod, TaxpayerType, VatFilingCycle
 from errors import BusinessError, ErrorCode
 from policy.entity_profile import build_profile
 from schemas.account import AccountCreate, AccountUpdate
@@ -185,10 +185,11 @@ def test_service_rejects_unknown_income_tax_method(db):
     from services.accounts import update_account_profile
 
     account = create_account(db, "虚构个体户", code=_code("SVC313"), type="individual_business",
-                             urban_tax_rate_tier="county",
+                             taxpayer_type=TaxpayerType.SMALL_SCALE, urban_tax_rate_tier="county",
                              income_tax_method=IncomeTaxMethod.DEEMED,
                              vat_filing_cycle=VatFilingCycle.QUARTERLY)
     with pytest.raises(BusinessError) as failure:
-        update_account_profile(db, account.id, account.name, income_tax_method="estimated")
+        update_account_profile(db, account.id, account.name, income_tax_method="estimated",
+                               operator="fixture-tax-profile")
     assert failure.value.code is ErrorCode.VALIDATION_ERROR
     assert account.income_tax_method_l3 == IncomeTaxMethod.DEEMED

@@ -8,6 +8,7 @@ from test_support import command_session as command_fixtures
 import models
 from commands.base import dispatch
 from commands.month_end import ReopenPeriod
+from test_support.period_source import explicit_test_period_id
 from engine_period_close import PeriodCloseEngine
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountPeriod, Ledger
@@ -88,7 +89,7 @@ class TestIsPeriodClosedReadsEffectiveMoves:
 
 class TestMonthCloseWithoutPnl:
     def test_close_marks_period_closed_without_zero_voucher(self, db, ledger):
-        result = PeriodCloseEngine(db).execute(1, PERIOD)
+        result = PeriodCloseEngine(db).execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
 
         assert result["status"] == "ok"
         assert db.query(AccountMove).filter(
@@ -103,7 +104,7 @@ class TestMonthCloseWithoutPnl:
 class TestReopenPeriod:
     def test_reopen_reverses_close_and_restores_pnl(self, db, ledger):
         _seed_pnl(db, ledger)
-        PeriodCloseEngine(db).execute(1, PERIOD)
+        PeriodCloseEngine(db).execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
         original = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
             AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
@@ -133,7 +134,7 @@ class TestReopenPeriod:
 
     def test_reopen_writes_audit_record_with_reason(self, db, ledger):
         _seed_pnl(db, ledger)
-        PeriodCloseEngine(db).execute(1, PERIOD)
+        PeriodCloseEngine(db).execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
 
         result = dispatch(_reopen_cmd(reason="更正 6 月漏记销售退回"), db)
 
@@ -153,8 +154,15 @@ class TestReopenPeriod:
     def test_reopen_after_force_rerun_reverses_latest_close(self, db, ledger):
         _seed_pnl(db, ledger)
         engine = PeriodCloseEngine(db)
-        engine.execute(1, PERIOD)
-        engine.execute(1, PERIOD, force=True)
+        engine.execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
+        source_period_id = explicit_test_period_id(db, 1, PERIOD)
+        with pytest.raises(BusinessError) as rejected:
+            engine.execute(1, PERIOD, force=True, account_period_id=source_period_id)
+        assert rejected.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+        db.commit()
+        reopened = dispatch(_reopen_cmd(), db)
+        assert reopened["account_period_id"] == source_period_id
+        engine.execute(1, PERIOD, account_period_id=source_period_id)
         effective = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
             AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
@@ -171,10 +179,10 @@ class TestReopenPeriod:
     def test_reclose_after_reopen_works_without_force(self, db, ledger):
         _seed_pnl(db, ledger)
         engine = PeriodCloseEngine(db)
-        engine.execute(1, PERIOD)
+        engine.execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
         dispatch(_reopen_cmd(), db)
 
-        again = engine.execute(1, PERIOD)
+        again = engine.execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
 
         assert again["status"] == "ok"
         assert again["net_profit"] == 600.0
@@ -184,7 +192,7 @@ class TestReopenPeriod:
 
     def test_reopen_requires_reason(self, db, ledger):
         _seed_pnl(db, ledger)
-        PeriodCloseEngine(db).execute(1, PERIOD)
+        PeriodCloseEngine(db).execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
         db.commit()
 
         with pytest.raises(BusinessError) as caught:

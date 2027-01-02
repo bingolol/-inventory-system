@@ -39,14 +39,14 @@ beforeEach(() => {
 
 afterEach(() => page?.unmount())
 
-async function open(getResponse) {
+async function open(getResponse, query = '') {
   bankApi.getReconciliation.mockImplementation(getResponse)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/bank', component: BankReconcile }],
   })
   const {pinia}=fixtureLedger()
-  await router.push('/bank?period=2026-03')
+  await router.push('/bank?period=2026-03' + query)
   await router.isReady()
   page = mount(BankReconcile, { global: { plugins: [pinia, router, ElementPlus] } })
   await flushPromises()
@@ -90,6 +90,39 @@ it('shows unimported only on a successful empty response, not a read failure', a
   expect(runButton().element.disabled).toBe(true)
 })
 
+it('银行列表错误信封不能猜银行；重新读取真实编号、名称及账号后才核对',async()=>{
+  bankAccountsApi.getBankAccounts.mockResolvedValue({invalid_accounts_envelope:{items:[bank1],total:1}})
+  await open(async(_period,bank)=>evidence(bank,[6]))
+  expect(page.text()).toContain('银行账户读取失败')
+  expect(bankApi.getReconciliation).not.toHaveBeenCalled()
+  expect(runButton().element.disabled).toBe(true)
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[bank1],total:1})
+  await page.vm.$.setupState.refreshSelection()
+  await flushPromises()
+  expect(page.vm.$.setupState.selectedBank).toMatchObject({id:bank1.id,bank_name:bank1.bank_name,account_number:bank1.account_number})
+  expect(bankApi.getReconciliation.mock.lastCall[1]).toBe(bank1.id)
+  expect(bankApi.reconcileBank).not.toHaveBeenCalled()
+})
+
+it.each(['bank_account_id','id'])('原件返回错误%s不能冒充选中原件，重读真实归属后保留null/0',async field=>{
+  const actual={...statement(6,1),opening_balance:null,closing_balance:0,basis_source_detail:'合成真实原文依据'}
+  bankApi.getBankStatement.mockResolvedValue({...actual,[field]:99})
+  await open(async()=>evidence(1,[6]))
+  expect(page.find('[data-testid="reconcile-load-error"]').exists()).toBe(true)
+  expect(page.find('[data-testid="reconcile-original-evidence"]').exists()).toBe(false)
+  expect(runButton().element.disabled).toBe(true)
+  bankApi.getBankStatement.mockResolvedValue(actual)
+  await page.vm.$.setupState.refreshSelection()
+  await flushPromises()
+  const original=page.get('[data-testid="reconcile-original-evidence"]').text()
+  expect(original).toContain('#6')
+  expect(original).toContain('2026-03-01 至 2026-03-31')
+  expect(original).toContain('未核实 / ¥0.00')
+  expect(original).toContain('合成真实原文依据')
+  expect(original).toContain('已人工核对')
+  expect(bankApi.reconcileBank).not.toHaveBeenCalled()
+})
+
 it('two banks and two eligible originals require explicit choices, post binds exact identifiers',async()=>{
   bankAccountsApi.getBankAccounts.mockResolvedValue({items:[bank1,bank2]})
   bankApi.getBankStatement.mockImplementation(async id=>statement(id,2))
@@ -104,6 +137,14 @@ it('two banks and two eligible originals require explicit choices, post binds ex
   expect(runButton().element.disabled).toBe(true)
   page.vm.$.setupState.selectedStatementId=103
   await flushPromises()
+  expect(runButton().element.disabled).toBe(false)
+})
+
+it('a selected bank and original bind the exact reconciliation request',async()=>{
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[bank1,bank2]})
+  bankApi.getBankStatement.mockImplementation(async id=>statement(id,2))
+  await open(async(_period,bank,selected)=>evidence(bank,[102,103],{can_reconcile:Boolean(selected),
+    ...(selected?{statement_id:selected}:{})}), '&bank_account_id=2&statement_id=103')
   expect(runButton().element.disabled).toBe(false)
   bankApi.reconcileBank.mockResolvedValueOnce({id:77})
   await runButton().trigger('click')
@@ -142,4 +183,76 @@ it('successful write with failed GET leaves only pending read, manual reread can
   expect(page.text()).toContain('调节表摘要')
   expect(page.text()).toContain('已保留原件 #7')
   expect(bankApi.reconcileBank).toHaveBeenCalledTimes(1)
+})
+
+it('opens a todo bank and original only after both are proven in this ledger', async () => {
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[bank1, bank2]})
+  bankApi.getBankStatement.mockImplementation(async id => statement(id, 2))
+  await open(async (_period, bank, original) => {
+    expect(bank).toBe(2)
+    return evidence(2, [7, 8], original ? {statement_id:original} : {})
+  }, '&bank_account_id=2&statement_id=8&line=4')
+  await flushPromises()
+  expect(bankApi.getReconciliation).toHaveBeenCalledWith('2026-03', 2, 8, expect.anything())
+})
+
+it('never substitutes another bank or original for an inaccessible todo target', async () => {
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[bank1]})
+  await open(async () => evidence(1, [6]), '&bank_account_id=99&statement_id=6')
+  await flushPromises()
+  expect(bankApi.getReconciliation).not.toHaveBeenCalled()
+  page.unmount()
+  await open(async (_period, bank) => {
+    expect(bank).toBe(1)
+    return evidence(1, [6, 7])
+  }, '&bank_account_id=1&statement_id=99')
+  await flushPromises()
+  expect(bankApi.getReconciliation.mock.calls.some(call => [6, 7, 99].includes(call[2]))).toBe(false)
+})
+
+it('does not reinterpret malformed bank or statement IDs as an absent target', async () => {
+  await open(async () => evidence(1, [6]), '&bank_account_id=1e2&statement_id=6')
+  await flushPromises()
+  expect(bankApi.getReconciliation).not.toHaveBeenCalled()
+  page.unmount()
+  await open(async () => evidence(1, [6]), '&bank_account_id=1&statement_id=invalid')
+  await flushPromises()
+  expect(bankApi.getReconciliation.mock.calls.some(call => call[2] === 6)).toBe(false)
+})
+
+it('rechecks the requested original when another todo opens in the same bank', async () => {
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[bank1, bank2]})
+  bankApi.getBankStatement.mockImplementation(async id => statement(id, 2))
+  const router = await open(async (_period, bank, original) => {
+    expect(bank).toBe(2)
+    return evidence(2, [7, 8], original ? {statement_id:original} : {})
+  }, '&bank_account_id=2&statement_id=7')
+  await router.push('/bank?period=2026-03&bank_account_id=2&statement_id=8')
+  await flushPromises()
+  expect(bankApi.getReconciliation).toHaveBeenCalledWith('2026-03', 2, 8, expect.anything())
+})
+
+it.each([
+  ['错误确认状态',s=>{s.basis_confirmed='false'}],
+  ['缺确认状态',s=>delete s.basis_confirmed],
+  ['缺期初金额',s=>delete s.opening_balance],
+  ['非法期末金额',s=>{s.closing_balance=false}],
+  ['缺期间',s=>delete s.period_end],
+  ['缺依据',s=>delete s.basis_source_detail],
+])('%s不能以完整原件显示或执行；真实null余额/确认仍如实显示',async(_label,mutate)=>{
+  const bad=statement(6,1); mutate(bad)
+  bankApi.getBankStatement.mockResolvedValue(bad)
+  await open(async()=>evidence(1,[6]))
+  expect(page.find('[data-testid="reconcile-load-error"]').exists()).toBe(true)
+  expect(page.find('[data-testid="reconcile-original-evidence"]').exists()).toBe(false)
+  expect(runButton().element.disabled).toBe(true)
+  bankApi.getBankStatement.mockResolvedValue({...statement(6,1),opening_balance:null,closing_balance:0,
+    basis_confirmed:null,basis_source_detail:null})
+  await page.vm.$.setupState.refreshSelection()
+  await flushPromises()
+  const original=page.get('[data-testid="reconcile-original-evidence"]').text()
+  expect(original).toContain('未核实 / ¥0.00')
+  expect(original).toContain('未登记原依据')
+  expect(original).not.toContain('已人工核对')
+  expect(bankApi.reconcileBank).not.toHaveBeenCalled()
 })

@@ -4,11 +4,11 @@ from database import get_db
 from errors import BusinessError, ErrorCode
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
-from utils import Q2
+from utils import Q2, get_or_404
 from utils.price import ROUND_HALF_UP
 import schemas, crud
 from commands.base import dispatch
-from routers._commands import write_transaction
+from routers._commands import write_command_batch
 from commands.orders import (
     DeleteOrder, can_edit_order,
     CancelOrder,
@@ -34,13 +34,29 @@ router.include_router(build_no_invoice_attempt_router(
 ))
 
 
+def _purchase_master_name(db, order, model, identity, label):
+    """The actual non-null historical master must belong to this purchase ledger."""
+    try:
+        return get_or_404(db, model, identity, order.account_id).name
+    except BusinessError as error:
+        # utils.get_or_404 has the existing supplier-specific message under
+        # ORDER_NOT_FOUND, rather than a standalone supplier enum response.
+        is_missing_master = ((model is models.Product and error.code == ErrorCode.PRODUCT_NOT_FOUND)
+                             or (model is models.Supplier and error.code == ErrorCode.ORDER_NOT_FOUND))
+        if not is_missing_master:
+            raise
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+            "details": f"采购单 #{order.id} 原{label}主档归属无法在本账核实，请核对历史关联",
+        }) from None
+
+
 def _build_purchase_out(db, order, invoiced: bool = False):
     items = []
     for item in order.items:
         items.append(schemas.PurchaseItemOut(
             id=item.id,
             product_id=item.product_id,
-            product_name=item.product.name if item.product else None,
+            product_name=_purchase_master_name(db, order, models.Product, item.product_id, "商品"),
             quantity=item.quantity_l1,
             unit_price=item.unit_price_l1,
             tax_rate=item.tax_rate_l1,
@@ -54,7 +70,8 @@ def _build_purchase_out(db, order, invoiced: bool = False):
         can_edit=can_edit_order(db, order),
         order_no=order.order_no,
         supplier_id=order.supplier_id,
-        supplier_name=order.supplier.name if order.supplier else None,
+        supplier_name=(_purchase_master_name(db, order, models.Supplier, order.supplier_id, "供应商")
+                       if order.supplier_id is not None else None),
         order_type=order.order_type if order.order_type is not None else OrderType.RETAIL,
         total_price=order.total_price_l1,
         payment_method=order.payment_method,
@@ -147,7 +164,7 @@ def get_purchase(purchase_id: int, account_id: int = Depends(get_account_id), db
 
 @router.put("/{purchase_id}")
 def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with write_transaction(db):
+    with write_command_batch(db):
         try:
             order = None
             has_items = data.items is not None
@@ -289,6 +306,7 @@ def confirm_suspended_purchase(
         account_id=account_id,
         operator=operator,
         order_id=purchase_id,
+        expected_state=OrderStatus.SUSPENDED,
     ), db)
 
     if not order:

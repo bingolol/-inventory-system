@@ -12,6 +12,7 @@ import Inventory from '../../src/views/Inventory.vue'
 import InventoryGoods from '../../src/views/InventoryGoods.vue'
 import FinancialReports from '../../src/views/FinancialReports.vue'
 import ReportVersionPanel from '../../src/components/ReportVersionPanel.vue'
+import actualVersionWire from './fixtures/reportVersionDetailActual.json'
 
 vi.mock('../../src/api/invoices', () => ({
   default: {
@@ -75,7 +76,7 @@ import fixedAssetsApi from '../../src/api/fixedAssets'
 import bankReconcileApi from '../../src/api/bankReconcile'
 import bankAccountsApi from '../../src/api/bankAccounts'
 import productsApi from '../../src/api/products'
-import { listReportVersions, getReportVersion } from '../../src/api/reportVersions'
+import { listReportVersions, getReportVersion, saveReportVersion } from '../../src/api/reportVersions'
 
 // 透传/定位目标的替身：把收到的 prop 暴露成 data 属性，便于断言透传值
 function propCaptureStub(testid, propName, attrName) {
@@ -484,13 +485,15 @@ describe('财务报表待办定位（?tab=&version=）', () => {
       ],
     })
     getReportVersion.mockResolvedValue({
+      ...actualVersionWire.empty,
       id: 5,
+      account_id: 1,
       period_start: '2025-09-01',
       period_end: '2025-09-30',
       stale: false,
       basis_note: '小企业会计准则口径',
       differences: [],
-      status_chain: [],
+      status_chain: actualVersionWire.empty.status_chain,
     })
 
     const wrapper = await mountWithRoute(ReportVersionPanel, {
@@ -526,5 +529,127 @@ describe('财务报表待办定位（?tab=&version=）', () => {
     expect(getReportVersion).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="report-version-detail"]').exists()).toBe(false)
     wrapper.unmount()
+  })
+})
+
+describe('固定版本读回与选择必须是同一原件',()=>{
+  const actual={...actualVersionWire.empty,id:5,account_id:1,period_start:'2025-09-01',period_end:'2025-09-30',stale:false,
+    basis_note:'真实原版本',differences:[],status_chain:actualVersionWire.empty.status_chain}
+  async function openVersion(){
+    listReportVersions.mockResolvedValue({items:[actual]})
+    return mountWithRoute(ReportVersionPanel,{query:{version:'5'},routePath:'/financial-reports',
+      props:{reportType:'monthly',date:'2025-09-30',fingerprint:'fp-1'},stubs:{ReportEvidencePanel:true}})
+  }
+  it('首次读取错版本不得发布详情，重新读取同ID恢复',async()=>{
+    getReportVersion.mockResolvedValue({...actual,id:6,basis_note:'另一原件'})
+    const w=await openVersion()
+    try{
+      await flushPromises()
+      expect(getReportVersion).toHaveBeenCalledWith(5,testBinding)
+      expect(w.find('[data-testid="report-version-detail"]').exists()).toBe(false)
+      expect(w.find('[role="alert"]').exists()).toBe(true)
+      getReportVersion.mockResolvedValueOnce(actual)
+      await w.vm.$.setupState.readSelected();await flushPromises()
+      expect(w.get('[data-testid="report-version-detail"]').text()).toContain('真实原版本')
+      expect(w.text()).not.toContain('另一原件')
+    }finally{w.unmount()}
+  })
+  it('资料刷新错版本不替代所选原件，合法刷新同ID保留新证据',async()=>{
+    getReportVersion.mockResolvedValue(actual)
+    const w=await openVersion()
+    try{
+      await flushPromises()
+      expect(w.get('[data-testid="report-version-detail"]').text()).toContain('真实原版本')
+      getReportVersion.mockResolvedValueOnce({...actual,id:6,basis_note:'另一原件'})
+      await w.vm.$.setupState.refreshDetail();await flushPromises()
+      expect(w.find('[data-testid="report-version-detail"]').exists()).toBe(false)
+      expect(w.find('[role="alert"]').exists()).toBe(true)
+      getReportVersion.mockResolvedValueOnce({...actual,basis_note:'真实同版本新证据'})
+      await w.vm.$.setupState.readSelected();await flushPromises()
+      expect(w.get('[data-testid="report-version-detail"]').text()).toContain('真实同版本新证据')
+    }finally{w.unmount()}
+  })
+})
+
+describe('实际报表版本列表选择器四键合同',()=>{
+  const rows=[
+    {id:12,period_start:'2026-07-01',period_end:'2026-09-30',stale:false},
+    {id:11,period_start:'2026-07-01',period_end:'2026-09-30',stale:true},
+  ]
+  async function selector(items){
+    listReportVersions.mockResolvedValueOnce({items})
+    const w=await mountWithRoute(ReportVersionPanel,{routePath:'/financial-reports',
+      props:{reportType:'quarterly',date:'2026-09-30',fingerprint:'synthetic-fingerprint'},
+      stubs:{ReportEvidencePanel:true,
+        'el-select':{template:'<div><slot/></div>'},
+        'el-option':{props:['label','value'],template:'<span data-testid="version-option" :data-value="value">{{label}}</span>'},
+      }})
+    await flushPromises()
+    expect(listReportVersions).toHaveBeenCalledWith(testBinding)
+    expect(getReportVersion).not.toHaveBeenCalled()
+    return w
+  }
+  function assertOptions(w){
+    expect(w.findAll('[data-testid="version-option"]').map(x=>[x.attributes('data-value'),x.text()]))
+      .toEqual([['12','版本12 · 2026-07-01至2026-09-30'],['11','版本11 · 2026-07-01至2026-09-30 · 已过期']])
+  }
+  it('真实父组件模板区分真实新旧版本ID、属期及过期事实',async()=>{
+    const w=await selector(rows)
+    try{assertOptions(w)}finally{w.unmount()}
+  })
+  // These are contract-test counterexamples, not a claim that the production
+  // component rejects malformed list responses: the actual HTTP field proof
+  // above and expected rendered contract fail on each removed field.
+  it.each(['id','period_start','period_end','stale'])('真实模板合同检测旧版本缺%s',async(field)=>{
+    const bad={...rows[1]};delete bad[field]
+    const w=await selector([rows[0],bad])
+    try{expect(()=>assertOptions(w)).toThrow()}finally{w.unmount()}
+  })
+})
+
+describe('固定版本详情实际账本与最新读回',()=>{
+  const actual={...actualVersionWire.empty,id:5,account_id:1,report_type:'monthly',date:'2025-09-30',period_start:'2025-09-01',period_end:'2025-09-30',stale:false,basis_note:'当前原件',differences:[],status_chain:actualVersionWire.empty.status_chain}
+  async function open(){
+    listReportVersions.mockResolvedValue({items:[actual]})
+    getReportVersion.mockResolvedValue(actual)
+    const w=await mountWithRoute(ReportVersionPanel,{query:{version:'5'},routePath:'/financial-reports',
+      props:{reportType:'monthly',date:'2025-09-30',fingerprint:'fp-1'},stubs:{ReportEvidencePanel:true}})
+    await flushPromises()
+    return w
+  }
+  it('相同数字版本ID但异账详情不能发布',async()=>{
+    const w=await open()
+    try{
+      getReportVersion.mockResolvedValueOnce({...actual,account_id:2,basis_note:'其他账套原件'})
+      await w.vm.$.setupState.readSelected();await flushPromises()
+      expect(w.find('[data-testid="report-version-detail"]').exists()).toBe(false)
+      expect(w.text()).not.toContain('其他账套原件')
+    }finally{w.unmount()}
+  })
+  it('同一版本并发刷新，后一次真实证据不能被先一次旧证据替换',async()=>{
+    const w=await open()
+    try{
+      let resolve
+      getReportVersion.mockReturnValueOnce(new Promise(r=>{resolve=r}))
+      const waiting=w.vm.$.setupState.refreshDetail()
+      getReportVersion.mockResolvedValueOnce({...actual,basis_note:'最新证据'})
+      await w.vm.$.setupState.refreshDetail();await flushPromises()
+      resolve({...actual,basis_note:'过期证据'});await waiting;await flushPromises()
+      expect(w.get('[data-testid="report-version-detail"]').text()).toContain('最新证据')
+      expect(w.text()).not.toContain('过期证据')
+    }finally{w.unmount()}
+  })
+  it('保存回读相同数字版本ID但异账不能发布成功详情',async()=>{
+    const w=await open()
+    try{
+      w.vm.$.setupState.basisNote='明确核算依据'
+      saveReportVersion.mockResolvedValueOnce({...actual,id:7,basis_note:'明确核算依据'})
+      getReportVersion.mockResolvedValueOnce({...actual,id:7,account_id:2,basis_note:'错误账套'})
+      await w.vm.$.setupState.save();await flushPromises()
+      expect(saveReportVersion).toHaveBeenCalledWith({report_type:'monthly',date:'2025-09-30',basis_note:'明确核算依据',expected_fingerprint:'fp-1'},testBinding)
+      expect(w.find('[data-testid="report-version-detail"]').exists()).toBe(false)
+      expect(w.text()).not.toContain('错误账套')
+      expect(w.text()).toContain('实际版本待核')
+    }finally{w.unmount()}
   })
 })

@@ -6,6 +6,7 @@ from dependencies import Pagination, DateRange
 from errors import BusinessError, ErrorCode
 import schemas, crud
 from commands import dispatch, CreatePersonalTransaction, UpdatePersonalTransaction, DeletePersonalTransaction
+from schemas.personal import PersonalTransactionCreateOut
 
 router = APIRouter()
 
@@ -54,7 +55,7 @@ def list_transactions(
     }
 
 
-@router.post("", response_model=schemas.PersonalTransactionOut)
+@router.post("", response_model=PersonalTransactionCreateOut)
 def create_transaction(data: schemas.PersonalTransactionCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     tx = dispatch(CreatePersonalTransaction(
         account_id=account_id,

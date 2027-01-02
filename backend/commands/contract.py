@@ -108,7 +108,7 @@ class CommandContract:
     audit_waiver: str = ""
     # 不可逆操作声明：声明后，命令执行前必须有人在前端确认（闸在 dispatch）
     confirmation: Optional["ConfirmationDecl"] = None
-    # Required actual effect declaration for the shared authenticated transaction.
+    # Required at registration and dispatch, including explicit READ_ONLY effects.
     impact: Optional[ImpactDecl] = None
 
     def __post_init__(self):
@@ -133,7 +133,7 @@ class CommandContract:
 
 
 def declared_contract(cmd_type: type) -> Optional[CommandContract]:
-    """命令声明的契约；未声明返回 None（仅存量清单内允许）。"""
+    """命令声明的契约；未声明返回 None 仅供诊断，不能注册或派发。"""
     contract = getattr(cmd_type, "contract", None)
     if contract is None:
         return None
@@ -158,14 +158,14 @@ def _check_key_path(cmd_type: type, key: str) -> None:
             f"{cmd_type.__name__} 的幂等键路径 {key!r} 首段 {head!r} 不是命令字段")
 
 
-def assert_declared(cmd_type: type) -> Optional[CommandContract]:
+def assert_declared(cmd_type: type) -> CommandContract:
     """注册期与派发期共用的声明检查。
 
-    返回契约（可能为 None，表示存量未迁移）；声明缺失、声明与实现不一致、
-    或存量清单外的新命令没交声明单，一律抛 RuntimeError——编程错误不留给运行时。
+    每个注册及执行的命令都必须交完整契约及实际影响声明。
+    缺失不允许以存量、顶层或只读为理由跳过；编程错误不留给运行时。
     """
     from .contract_baseline import (
-        AUDIT_IN_HANDLER, LEGACY_COMMANDS, VALIDATION_IN_HANDLER,
+        AUDIT_IN_HANDLER, VALIDATION_IN_HANDLER,
     )
 
     contract = declared_contract(cmd_type)
@@ -173,16 +173,13 @@ def assert_declared(cmd_type: type) -> Optional[CommandContract]:
     name = cmd_type.__name__
 
     if contract is None:
-        if name not in LEGACY_COMMANDS:
-            raise RuntimeError(
-                f"{name} 未声明写命令契约：新命令必须交声明单——"
-                "validation（或无需校验的理由）、idempotency（键 + 重放钩子）、"
-                "audit（或本批不迁移审计的理由）")
-        if has_hook:
-            raise RuntimeError(
-                f"{name} 实现了 replay_if_already_applied 却没声明幂等键："
-                "键与钩子必须成对，否则「什么时候会重放」无处可查")
-        return None
+        raise RuntimeError(
+            f"{name} 未声明写命令契约：必须交 validation、idempotency、audit "
+            "以及实际影响 impact 声明单")
+    if not isinstance(contract.impact, ImpactDecl):
+        raise RuntimeError(
+            f"{name} 缺少实际影响声明 ImpactDecl：所有命令必须声明影响范围，"
+            "确实无写入时也必须显式声明 READ_ONLY")
 
     if contract.validation_waiver.strip() and name not in VALIDATION_IN_HANDLER:
         raise RuntimeError(
@@ -208,12 +205,12 @@ def assert_declared(cmd_type: type) -> Optional[CommandContract]:
     return contract
 
 
-def write_audit(cmd: Any, db: Any, contract: Optional[CommandContract], result: Any, *, replay=False) -> int:
+def write_audit(cmd: Any, db: Any, contract: CommandContract, result: Any, *, replay=False) -> int:
     """把命令现场组装的审计记录写进唯一 log_op sink；返回落库条数。
 
     审计与业务在同一事务：这里抛错会让整笔写入回滚，不允许「业务成功、日志丢了」。
     """
-    callback = None if contract is None else contract.replay_audit if replay else contract.audit
+    callback = contract.replay_audit if replay else contract.audit
     if callback is None:
         return 0
     records = list(callback(cmd, db, result) or ())

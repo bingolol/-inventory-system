@@ -1,7 +1,10 @@
 """Isolated HTTP regression. Run this file with --browser for the built UI."""
+import logging
 
 import sys, re
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.launcher.test_bank_reconciliation_revision_211eb04 import (
@@ -81,7 +84,7 @@ def test_bank_book_net_zero_change():
                 ("book_paid_not_bank", 13),
                 ("book_received_not_bank", 13),
             ]
-            print("net zero protected", confirm_first)
+            logger.info('%s %s', "net zero protected", confirm_first)
 
 
 def select(p, c, name, path):
@@ -233,7 +236,7 @@ def lifecycle(browser, c):
 
         other = {**data, "reason": "下一张业务"}
         r = c.post(old, json=other)
-        print(kind, "新单", r.status_code, r.json().get("error", {}).get("code"))
+        logger.info('%s %s %s %s', kind, "新单", r.status_code, r.json().get("error", {}).get("code"))
 
         assert r.status_code == 409
         discard = dialog.get_by_role("button", name=re.compile("放弃.*未入账"))
@@ -248,7 +251,7 @@ def lifecycle(browser, c):
         assert released.value.status == 200, released.value.text()
         assert ok(c, "GET", old)["attempt"] is None
         assert post(old, **other)["created"]
-        print(kind, "discarded and next reserved")
+        logger.info('%s %s', kind, "discarded and next reserved")
     p.close()
 
 
@@ -338,7 +341,7 @@ def invoice(browser, c, purpose):
     moves = ok(c, "GET", "finance/journal/moves")["items"]
     assert len(moves) == 1 and moves[0]["state"] == "posted"
     expect(d).not_to_be_visible()
-    print("purchase posted", purpose, response.request.post_data_json["amount_with_tax"])
+    logger.info('%s %s %s', "purchase posted", purpose, response.request.post_data_json["amount_with_tax"])
     p.close()
 
 
@@ -415,11 +418,12 @@ def expense(browser, c, refresh=False):
         expect(dialog).not_to_be_visible()
         assert len(payloads) == 2 and payloads[0] == payloads[1]
         assert facts() == first
-    print(name, facts())
+    logger.info('%s %s', name, facts())
     p.close()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if "--browser" in sys.argv:
         from playwright.sync_api import sync_playwright
 

@@ -16,11 +16,13 @@ from commands.bank_reconcile import (
     ConfirmBankReconciliation, GenerateReconciliationEntry, ConfirmReconciliationFee,
 )
 from errors import BusinessError, ErrorCode, semantic_details_error
-from commands.bank_commands import CreateBankEntry
+from commands.bank_transaction_commands import CreateBankEntry
 from services.reconciliation_inputs import current_inputs, fee_suggestion, original_seed
 from enums import BankEntryKind, EVIDENCE_SOURCE_TYPE_PATTERN
 from lineage import reads
 from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
+from schemas.bank_reconciliation import BankReconciliationReadOut, BankStatementReadOut
+from schemas.action_receipts import ReconciliationRevisionOut, ReconciliationFeeConfirmationOut
 
 router = APIRouter()
 
@@ -73,7 +75,7 @@ def import_bank_statement(
         raise semantic_details_error(ErrorCode.VALIDATION_ERROR, "导入对账单失败")
 
 
-@router.get("/bank/statement/{stmt_id}")
+@router.get("/bank/statement/{stmt_id}", response_model=BankStatementReadOut)
 @reads(BankStatement.opening_balance_l1)
 @reads(BankStatement.closing_balance_l1)
 @reads(BankStatementLine.amount_l1)
@@ -152,7 +154,7 @@ def reconcile_bank(
 
 # book_balance / adjusted_* 三个 L4 是引擎算好的展示值：出口层只把它们读进响应，
 # 不参与任何计算，所以这里的 @reads 是合法声明（作域分层见 lineage.SCOPES）
-@router.get("/bank/reconciliation")
+@router.get("/bank/reconciliation", response_model=BankReconciliationReadOut)
 @reads(BankReconciliation.statement_balance_l1)
 @reads(BankReconciliation.book_balance_l4)
 @reads(BankReconciliation.adjusted_book_l4)
@@ -282,7 +284,7 @@ class ReviseBankReconciliationBody(BaseModel):
     seed: Optional[List[dict]] = None
 
 
-@router.post("/bank/reconciliation/{rec_id}/revise")
+@router.post("/bank/reconciliation/{rec_id}/revise", response_model=ReconciliationRevisionOut)
 def revise_reconciliation(rec_id:int, body:ReviseBankReconciliationBody,
     account_id:int=Depends(get_account_id), operator:str=Depends(get_operator), db:Session=Depends(get_db)):
     rec=get_or_404(db,BankReconciliation,rec_id,account_id)
@@ -302,7 +304,7 @@ class ConfirmFeeKindBody(BaseModel):
     basis:str = Field(...,min_length=1,max_length=2000)
 
 
-@router.post("/bank/reconciliation/{rec_id}/items/{item_id}/confirm-fee")
+@router.post("/bank/reconciliation/{rec_id}/items/{item_id}/confirm-fee", response_model=ReconciliationFeeConfirmationOut)
 def confirm_fee_kind(rec_id:int,item_id:int,body:ConfirmFeeKindBody,
     account_id:int=Depends(get_account_id),operator:str=Depends(get_operator),db:Session=Depends(get_db)):
     return dispatch(ConfirmReconciliationFee(account_id=account_id,operator=operator,reconciliation_id=rec_id,

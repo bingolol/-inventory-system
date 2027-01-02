@@ -17,7 +17,7 @@ from decimal import Decimal
 
 import pytest
 
-from account_codes import BANK_DEPOSITS, CASH_ON_HAND, FINANCIAL_EXPENSES
+from account_codes import BANK_DEPOSITS, CASH_ON_HAND, FINANCIAL_EXPENSES, MAIN_BUSINESS_INCOME, OTHER_PAYABLES
 
 PERIOD_START = datetime(2026, 6, 1)
 PERIOD_END = datetime(2026, 6, 30, 23, 59, 59)
@@ -85,16 +85,16 @@ def _refs_key(refs):
     return keys
 
 
-def _add_bank_txn(db, *, amount, direction, item_code, day=15, description='流水'):
+def _add_bank_txn(db, *, amount, direction, item_code, day=15, description='流水', account_id=1):
     from models import BankAccount, BankTransaction
-    bank = db.query(BankAccount).filter(BankAccount.account_id == 1).first()
+    bank = db.query(BankAccount).filter(BankAccount.account_id == account_id).first()
     if bank is None:
-        bank = BankAccount(account_id=1, bank_name='测试银行', account_number='6222',
+        bank = BankAccount(account_id=account_id, bank_name='测试银行', account_number='6222',
                            balance_l4=Decimal('0'))
         db.add(bank)
         db.flush()
     txn = BankTransaction(
-        account_id=1, bank_account_id=bank.id, transaction_type=direction,
+        account_id=account_id, bank_account_id=bank.id, transaction_type=direction,
         amount_l1=Decimal(amount), balance_after_l4=Decimal('0'),
         transaction_date_l1=datetime(2026, 6, day), description=description,
         flow_category_l2='operating', cash_flow_item_code_l2=item_code,
@@ -407,3 +407,112 @@ def test_month_opening_excludes_first_day_and_is_shared_with_draft(db, ledger_id
     assert check["balance_check"] == {"identity": "self_evident", "matched": True}
     assert check["independent_verified"] == sum(
         f["identity"] == "independent" for f in check["fields"])
+
+
+@pytest.mark.parametrize("bank_owner", [1, 2], ids=["same-ledger", "other-ledger"])
+@pytest.mark.parametrize("cash_item_code,counter_code,expected_cash", [
+    ("CF01", FINANCIAL_EXPENSES, "CF01"),  # 现金真相自带的显式码优先
+    (None, MAIN_BUSINESS_INCOME, "CF01"),                 # 已过账现金凭证的对方科目
+    (None, OTHER_PAYABLES, None),                   # 没有确认依据，不得借银行认领填数
+], ids=["explicit-cash", "posted-cash", "pending-cash"])
+def test_bank_claim_numeric_id_collision_does_not_classify_cash(
+    db, ledger_id, bank_owner, cash_item_code, counter_code, expected_cash,
+):
+    """两种真实表主键可重复；同账或跨账的银行判断均不是现金流水依据。"""
+    from factories import ensure_default_account
+    from models import Account, BankTransactionClassification
+    from models_finance import Ledger
+    from services.report_statements import read_cash_flow_statement
+
+    ensure_default_account(db, account_id=2, code="cf362-other")
+    bank_ledger = db.query(Ledger.id).filter_by(
+        account_uid=db.get(Account, bank_owner).ledger_uid).one()[0]
+
+    cash = _add_cash_txn(db, amount="21.00", direction="inflow", item_code=cash_item_code)
+    bank = _add_bank_txn(db, account_id=bank_owner, amount="80.00", direction="inflow", item_code="CF02")
+    assert cash.id == bank.id, "独立真实表的主键须故意碰撞才能复现"
+    db.add(BankTransactionClassification(
+        account_id=bank_owner, bank_transaction_id=bank.id, cash_flow_item_code_l1="CF14",
+        basis_l1="已核对借款回单", operator="历史认领人", is_active=True,
+    ))
+    _add_move(db, ledger_id, date(2026, 6, 16), [
+        (CASH_ON_HAND, Decimal("21.00"), Decimal("0")),
+        (counter_code, Decimal("0"), Decimal("21.00")),
+    ], source_type="cash_flow", source_id=cash.id, name="HISTORICAL-CASH")
+    _add_move(db, bank_ledger, date(2026, 6, 15), [
+        (BANK_DEPOSITS, Decimal("80.00"), Decimal("0")),
+        (FINANCIAL_EXPENSES, Decimal("0"), Decimal("80.00")),
+    ], source_type="bank_entry", source_id=bank.id, name="HISTORICAL-BANK")
+    db.commit()
+
+    statement = read_cash_flow_statement(db, 1, PERIOD_START, PERIOD_END)
+    assert statement["cf_details"]["CF01"] == (Decimal("21.00") if expected_cash else 0)
+    assert statement["cf_details"]["CF14"] == (Decimal("80.00") if bank_owner == 1 else 0)
+    assert statement["cf_details"]["CF02"] == 0  # 合法银行认领高于银行显式码
+    sources = {code: _refs_key(refs) for code, refs in statement["detail_sources"].items()}
+    expected_sources = {
+        code: refs for code, refs in (
+            ("CF01", {("cash_flow", cash.id)} if expected_cash else set()),
+            ("CF14", {("bank_entry", bank.id)} if bank_owner == 1 else set()),
+        ) if refs
+    }
+    assert sources == expected_sources
+    assert _refs_key(statement["classification_issues"]) == (
+        set() if expected_cash else {("cash_flow", cash.id)})
+    assert statement["cash_balance_diff"] == (Decimal("0.00") if expected_cash else Decimal("-21.00"))
+
+    # 跨账时原银行自身也必须仍然正确：不能靠全局禁用人工认领「修复」。
+    bank_statement = read_cash_flow_statement(db, bank_owner, PERIOD_START, PERIOD_END)
+    assert bank_statement["cf_details"]["CF14"] == Decimal("80.00")
+    assert _refs_key(bank_statement["detail_sources"]["CF14"]) == {("bank_entry", bank.id)}
+
+
+def test_cross_owner_claim_cannot_confirm_either_ledger(db, ledger_id):
+    """模拟历史异常：认领标签和实际FK所属账不一致，两个账都不得采用该判断。"""
+    from crud.finance._snapshot import LedgerSnapshot
+    from crud.finance.cash_flow_classifier import (
+        classify_confirmed_bank_transaction, classify_confirmed_cash_flow,
+    )
+    from errors import BusinessError, ErrorCode
+    from factories import ensure_default_account
+    from models import BankTransactionClassification
+    from services.report_statements import read_cash_flow_statement
+
+    ensure_default_account(db, account_id=2, code="cf362-wrong-owner")
+    bank = _add_bank_txn(db, amount="80.00", direction="inflow", item_code="CF02")
+    cash = _add_cash_txn(db, amount="21.00", direction="inflow", item_code="CF01")
+    assert bank.id == cash.id
+    db.add(BankTransactionClassification(
+        account_id=2, bank_transaction_id=bank.id, cash_flow_item_code_l1="CF14",
+        basis_l1="历史错误账套标签", operator="历史认领人", is_active=True,
+    ))
+    db.commit()
+
+    # 先走既有公开报表读入口，基线必须因实际金额错分而红，而不是缺新函数。
+    report_a = read_cash_flow_statement(db, 1, PERIOD_START, PERIOD_END)
+    report_b = read_cash_flow_statement(db, 2, PERIOD_START, PERIOD_END)
+    assert report_a["cf_details"]["CF02"] == Decimal("80.00")
+    assert report_a["cf_details"]["CF01"] == Decimal("21.00")
+    assert report_a["cf_details"]["CF14"] == 0
+    assert report_b["net_cash_flow"] == 0
+    assert report_b["detail_sources"] == {}
+    assert report_b["classification_issues"] == []
+
+    from services.bank_source import read_active_bank_classifications
+
+    assert read_active_bank_classifications(db, 1, [bank.id]) == []
+    assert read_active_bank_classifications(db, 2, [bank.id]) == []
+    snapshot_a = _snapshot(db)
+    snapshot_b = LedgerSnapshot(db, 2, bs_cutoff=PERIOD_END,
+                                period_start=PERIOD_START, period_end=PERIOD_END)
+    assert classify_confirmed_bank_transaction(snapshot_a, bank) == "CF02"
+    assert classify_confirmed_cash_flow(snapshot_a, cash) == "CF01"
+    with pytest.raises(BusinessError) as wrong_type:
+        classify_confirmed_bank_transaction(snapshot_a, cash)
+    assert wrong_type.value.code == ErrorCode.DATA_INTEGRITY_ERROR
+    with pytest.raises(BusinessError) as wrong_bank_owner:
+        classify_confirmed_bank_transaction(snapshot_b, bank)
+    assert wrong_bank_owner.value.code == ErrorCode.DATA_INTEGRITY_ERROR
+    with pytest.raises(BusinessError) as wrong_cash_owner:
+        classify_confirmed_cash_flow(snapshot_b, cash)
+    assert wrong_cash_owner.value.code == ErrorCode.DATA_INTEGRITY_ERROR

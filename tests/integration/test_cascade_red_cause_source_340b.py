@@ -22,7 +22,7 @@ from enums import InvoiceDirection, InvoiceType, OrderStatus, OrderType, Payment
 from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from commands.orders import ReverseInvoice
-from commands.orders._invoice import ReverseInvoiceHandler
+from commands.orders._invoice_reversal import ReverseInvoiceHandler
 from commands.orders._sale import return_sale_order
 
 
@@ -82,7 +82,7 @@ def _make_completed_sale_order(db, order_id, quantity=10):
     db.commit()
 
     unit_cost = InventoryEngine(db).outbound(
-        account_id=ACCOUNT_ID, product_id=PRODUCT_ID, quantity=quantity,
+        operator="fixture-stock", account_id=ACCOUNT_ID, product_id=PRODUCT_ID, quantity=quantity,
         source_type="sale_order", source_id=order_id,
         move_date=datetime(2026, 6, 15),
     )

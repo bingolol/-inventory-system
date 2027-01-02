@@ -12,20 +12,16 @@ import pytest
 
 from errors import BusinessError, ErrorCode
 from helpers import get_account_id
+from tests.integration.test_cash_entry_parity import authenticated_cash_mcp, _set_account  # noqa: F401
 
 
 @pytest.fixture
-def mcp(fresh_tables):
-    """选中默认账本，返回 tools 模块。"""
-    from mcp_server import account_context, tools
+def mcp(authenticated_cash_mcp):
+    """Use an authenticated host and its actual discovered ledger identity."""
+    from mcp_server import tools
 
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                               "instance_id": identity["instance_id"]})
-    try:
-        yield tools
-    finally:
-        account_context._current_account_id = 0
+    _set_account()
+    yield tools
 
 
 def _create_expense(tools, index):
@@ -150,30 +146,37 @@ def test_unknown_tool_suggests_close_names(mcp):
     assert mcp.suggest_tool_names("完全不相干的名字") == []
 
 
-def test_recent_operations_order_by_time_not_cross_table_id(mcp, db):
+def test_recent_operations_order_by_time_not_cross_table_id(mcp, db, client):
     """「撤销刚才那笔」按发生时间选，不按跨表 id 大小选。
 
     三笔费用（id 1→3）之后再录一笔收款（id 1）：旧排序按 id 会把费用 #3
     当成最近一笔，撤销就撤错了对象。
     """
-    tools = mcp
-    for index in range(3):
-        _create_expense(tools, index)
-    # 直接落一笔收款行：这里只验证排序与撤销目标，不重复走收款业务校验。
-    # 创建时间显式写死，不靠 sleep 拉开先后。
     from datetime import datetime, timedelta
 
     import models
+    from factories import api_create_customer, api_create_product
+    from tests.integration.test_cancel_cash_refund_476 import H, _new_paid_sale, _seed_opening
 
-    now = datetime.now()
-    db.load_history(*[
-        (db.get(models.Expense, expense_id), {"created_at": now - timedelta(seconds=10 - offset)})
-        for offset, expense_id in enumerate((1, 2, 3))
-    ])
-    db.add(models.Receipt(account_id=get_account_id(), receipt_type="sale",
-                          amount_l1=500, receipt_method="company",
-                          receipt_date_l1=datetime(2026, 12, 2), created_at=now))
-    db.commit()
+    tools = mcp
+    product, _ = api_create_product(client, H, track_inventory=False)
+    customer, _ = api_create_customer(client, H)
+    bank = _seed_opening(client)
+    for index in range(3):
+        _create_expense(tools, index)
+    _sale, receipt, _amount = _new_paid_sale(
+        client, product_id=product, customer_id=customer, bank_id=bank)
+    # Reorder only the timestamps of genuine posted documents in an isolated
+    # historical snapshot; the actual receipt and its source remain valid.
+    now = datetime.now() + timedelta(hours=1)
+    receipt_log = db.query(models.OperationLog).filter_by(
+        account_id=get_account_id(), entity_type="receipt", entity_id=receipt, operation="create").one()
+    db.load_history(
+        *[(db.get(models.Expense, expense_id), {"created_at": now - timedelta(seconds=10 - offset)})
+          for offset, expense_id in enumerate((1, 2, 3))],
+        (db.get(models.Receipt, receipt), {"created_at": now}),
+        (receipt_log, {"created_at": now}),
+    )
 
     operations = tools.list_recent_operations({"limit": 2})["operations"]
     assert operations[0]["type"] == "receipt"
@@ -181,3 +184,4 @@ def test_recent_operations_order_by_time_not_cross_table_id(mcp, db):
 
     target = tools.UNDO_LAST_OPERATION.prepare({})["target"]
     assert target["type"] == "receipt"
+    assert target["id"] == receipt

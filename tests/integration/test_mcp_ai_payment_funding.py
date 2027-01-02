@@ -12,6 +12,7 @@ from mcp_server import server
 from models_finance import AccountMove
 from tests.integration.test_cash_entry_parity import (
     HEADERS, _create_expense, _payment_payload, _seed_bank, _set_account,
+    authenticated_cash_mcp,  # noqa: F401 - pytest fixture shared with calendar dates
 )
 
 
@@ -32,7 +33,7 @@ def _snapshot(db, *bank_ids):
 
 
 @pytest.fixture
-def scenario(client, db, fresh_tables):
+def scenario(client, db, authenticated_cash_mcp):
     first = _seed_bank(client)
     actual = _seed_bank(client)
     other = get_account_id() + 200

@@ -263,8 +263,14 @@ async function calculateMultiRateAmounts(form, mode) {
   }
   try {
     const response = await deriveAmounts([line])
-    const result = response.results?.[0] || response.data?.results?.[0]
-    if (!result) {
+    const result = Array.isArray(response?.results) && response.results.length === 1 ? response.results[0] : null
+    // Axios already unwraps the HTTP body; derive-amounts returns {results}.
+    // Never treat null/empty/missing amounts as confirmed numeric zero.
+    const money = ['amount_without_tax','tax_amount','amount_with_tax']
+    if (!result || !money.every(key => {
+      const value=result[key]
+      return (typeof value==='number'||(typeof value==='string'&&value.trim()!==''))&&Number.isFinite(Number(value))
+    })) {
       ElMessage.warning('金额推导失败，请检查票面金额和税额')
       return null
     }

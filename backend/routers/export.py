@@ -5,6 +5,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, UploadFile, File, Form
 from typing import List, Literal
 from fastapi.responses import StreamingResponse
+from fastapi.encoders import jsonable_encoder
+from schemas.action_receipts import TemplatePreviewOut
 from errors import BusinessError, ErrorCode
 from sqlalchemy.orm import Session
 from database import get_db
@@ -296,7 +298,7 @@ def export_cwbb_xqykjzz(
     raise BusinessError(code=ErrorCode.REPORT_TEMPLATE_REQUIRED)
 
 
-@router.post('/cwbb-xqykjzz/preview')
+@router.post('/cwbb-xqykjzz/preview', response_model=TemplatePreviewOut)
 async def preview_selected_template(
     template: UploadFile = File(...), report_type: Literal['monthly', 'quarterly', 'annual'] = Form(...),
     date: str = Form(...), account_id: int = Depends(get_account_id), db: Session = Depends(get_db),
@@ -306,8 +308,8 @@ async def preview_selected_template(
     content = await template.read(5 * 1024 * 1024 + 1)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     report = crud.generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
-    return preview_template(content, template.filename, report,
-                            export_gate(db, account_id, report))
+    return jsonable_encoder(preview_template(content, template.filename, report,
+                            export_gate(db, account_id, report)))
 
 
 @router.post('/cwbb-xqykjzz')

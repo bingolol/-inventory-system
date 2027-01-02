@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from account_dep import get_account_id
+from commands.reconciliation_observations import read_actual_cache_observations
 from commands.reconciliation_summary import build_reconciliation_summary
+from commands.month_end_precheck import read_month_end_preview_status
 from database import get_db
-from lineage import reads
-from models import BankAccount, Inventory
 from services.correction_flow import (
     build_correction_list,
     preview_correction,
@@ -22,10 +22,6 @@ router = APIRouter()
 
 
 @router.get("/independent-reconciliation")
-@reads(Inventory.quantity_l4)
-@reads(Inventory.average_cost_l4)
-@reads(Inventory.total_value_l4)
-@reads(BankAccount.balance_l4)
 def independent_reconciliation(
     as_of: Optional[date] = Query(default=None, description="截止日期 YYYY-MM-DD；不传按当前全量核对"),
     start_date: Optional[date] = Query(
@@ -45,24 +41,13 @@ def independent_reconciliation(
     按截止日期核对时缓存是当前值，不参与历史口径比较。
     start_date/end_date 只限定现金流分项的核对期间，其余分项仍按 as_of/全量核对。
     """
-    inventory_snapshot = None
-    bank_balance_snapshot = None
-    if as_of is None:
-        inv_rows = db.query(Inventory).filter(Inventory.account_id == account_id).all()
-        inventory_snapshot = {
-            row.product_id: {
-                "quantity": row.quantity_l4,
-                "average_cost": row.average_cost_l4,
-                "total_value": row.total_value_l4,
-            }
-            for row in inv_rows
-        }
-        bank_rows = db.query(BankAccount).filter(BankAccount.account_id == account_id).all()
-        bank_balance_snapshot = {row.id: row.balance_l4 for row in bank_rows}
+    actual = read_actual_cache_observations(
+        db, account_id, include_current=as_of is None,
+    )
     return reconcile(
         db, account_id, as_of=as_of,
-        inventory_snapshot=inventory_snapshot,
-        bank_balance_snapshot=bank_balance_snapshot,
+        inventory_snapshot=actual.inventory_snapshot,
+        bank_balance_snapshot=actual.bank_balance_snapshot,
         cash_flow_start=start_date,
         cash_flow_end=end_date,
     )
@@ -195,6 +180,7 @@ def correction_recheck(
     """更正后复核受影响的后续月份（只读）：列出清除情况与剩余差异。"""
     return recheck_correction(
         db, account_id, anomaly_key=anomaly_key,
+        read_month_end_preview=read_month_end_preview_status,
         correction_month=correction_month, start_month=start_month,
         end_month=end_month,
     )

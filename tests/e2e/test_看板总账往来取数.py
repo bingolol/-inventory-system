@@ -120,6 +120,13 @@ def ar_ap_activity(client, account_id):
     assert product.status_code in (200, 201), product.text
     product_id = get_entity_id(product.json())
 
+    customer = client.post("/api/customers", json={
+        "name": f"看板往来客户{tag}", "confirm_duplicate_name": False,
+    })
+    assert customer.status_code == 200, customer.text
+    customer_id = get_entity_id(customer.json())
+    assert customer_id
+
     sale = client.post("/api/invoices/quick", json={
 
         "certification_status": 'n_a',
@@ -129,6 +136,7 @@ def ar_ap_activity(client, account_id):
         "amount_with_tax": str(SALE_AMOUNT), "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": f"看板往来客户{tag}", "seller_name": "本公司",
         "buyer_name": f"看板往来客户{tag}",
+        "partner_id": customer_id,
         "issue_date": date.today().isoformat(), "sale_order_action": "auto_create",
         "business_date": date.today().isoformat(),
         "items": [{"product_id": product_id, "quantity": 1,

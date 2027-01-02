@@ -8,13 +8,13 @@ from typing import Mapping, Sequence
 
 import yaml
 
-from enums import KNOWLEDGE_TARGET_TYPE_VALUES
+from enums import KNOWLEDGE_RULE_STATUS_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES, KnowledgeRuleStatus
 from knowledge.registry import POLICY_FACT_KEYS
 from knowledge.targets import expected_target_map, validate_target
 
 DOMAINS = ('accounting', 'tax')
 SCOPES = ('global', 'ledger')
-STATUSES = ('draft', 'active', 'superseded', 'retired')
+STATUSES = KNOWLEDGE_RULE_STATUS_VALUES
 SOURCE_TYPES = (
     'law', 'regulation', 'official_guidance', 'project_doc', 'internal_decision',
 )
@@ -201,7 +201,7 @@ def validate_rule(rule: RuleSpec) -> None:
     _validate_learning_card(rule.learning_card, rule)
 
     fact_keys = rule.conditions.get('policy_fact_keys') or []
-    if rule.domain == 'tax' and rule.status == 'active':
+    if rule.domain == 'tax' and rule.status == KnowledgeRuleStatus.ACTIVE:
         _require(bool(fact_keys), f'{rule.rule_id}: active 税种规则必须引用 #40 政策事实键')
     unknown_facts = set(fact_keys) - POLICY_FACT_KEYS
     _require(not unknown_facts, f'{rule.rule_id}: 未知政策事实键 {unknown_facts}')
@@ -212,7 +212,7 @@ def validate_rule(rule: RuleSpec) -> None:
     primary = [source for source in rule.sources if source.is_primary]
     _require(len(primary) == 1, f'{rule.rule_id}: 必须有且只有一条 primary 来源')
 
-    if rule.status == 'active':
+    if rule.status == KnowledgeRuleStatus.ACTIVE:
         _require(len(rule.links) > 0, f'{rule.rule_id}: active 规则至少一个关联目标')
         if rule.domain == 'tax' and rule.verification_status == 'verified':
             official = [source for source in rule.sources if _source_is_official(source)]
@@ -261,7 +261,7 @@ def validate_catalog(catalog: Catalog, require_coverage: bool = True) -> Catalog
         validate_rule(rule)
         _require(rule.key not in rule_keys, f'规则版本重复: {rule.key}')
         rule_keys.add(rule.key)
-        if rule.status in ('active', 'superseded'):
+        if rule.status in (KnowledgeRuleStatus.ACTIVE, KnowledgeRuleStatus.SUPERSEDED):
             for link in rule.links:
                 targets.add((link.target_type, link.target_key))
 
@@ -276,7 +276,7 @@ def validate_catalog(catalog: Catalog, require_coverage: bool = True) -> Catalog
     # 否则目标期末无法唯一解析。
     active_starts = {}
     for rule in catalog.rules:
-        if rule.status != 'active':
+        if rule.status != KnowledgeRuleStatus.ACTIVE:
             continue
         key = (rule.rule_id, rule.scope_key, rule.effective_from)
         _require(key not in active_starts,

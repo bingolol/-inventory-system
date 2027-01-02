@@ -3,11 +3,12 @@
 No alternate reversal arithmetic; the existing reversal engine remains responsible
 for balances and exact amounts. The contract verifies its actual effects and links.
 """
+from enums import AccountMoveState
 from operation_result import EntityType
 from sqlalchemy import or_
 
 import models
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, journal_day as _day, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -37,31 +38,16 @@ def _original_source(db, scope, model, kind, identity, label):
     orig = db.get(model, identity) if type(identity) is int and identity > 0 else None
     if orig is None or orig.account_id != scope.account_id or orig.amount_l1 <= 0:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": label, "order_id": identity})
-    day = _day(getattr(orig, f"{kind}_date_l1"))
-    verify_gl_ownership(db, scope, scope.gl_ledger_id)
-    original = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id, source_type=kind,
-                    source_id=orig.id, is_reversal=False, state="posted").all()
-    if len(original) != 1 or _day(original[0].date_l1) != day:
-        raise _reject("原收付款与原凭证日期、来源不一致或不唯一")
-    move = original[0]
+    # 人工现金写入仍走统一暂停闸；缺实际资金来源不能伪装为银行或垫付。
     tx = db.get(models.BankTransaction, orig.bank_transaction_id) if orig.bank_transaction_id else None
-    advance = get_linked_advance(db, scope.account_id, orig.id) if kind == "payment" else None
-    if tx is not None:
-        if (tx.account_id != scope.account_id or (orig.bank_account_id and tx.bank_account_id != orig.bank_account_id)
-                or tx.source_type != kind or tx.source_id != orig.id or tx.amount_l1 != orig.amount_l1
-                or tx.transaction_type != ("inflow" if kind == "receipt" else "outflow")
-                or _day(tx.transaction_date_l1) != day):
-            raise _reject("原收付款与原银行流水归属、期间、方向或金额不一致")
-        bank = db.get(models.BankAccount, tx.bank_account_id)
-        if bank is None or bank.account_id != scope.account_id:
-            raise _reject("实际原资金账户不可核实")
-    elif kind != "payment" or orig.payment_method != "private_advance" or not advance:
+    advance = get_linked_advance(db, scope.account_id, orig.id) if kind == EntityType.PAYMENT.value else None
+    if tx is None and not (kind == EntityType.PAYMENT.value and orig.payment_method == "private_advance" and advance):
         from services.manual_cash_policy import require_manual_cash_writes_enabled
         require_manual_cash_writes_enabled()
-        raise _reject("原收付款资金来源未核实")
-    if advance and (advance.account_id != scope.account_id or advance.amount_l2 != orig.amount_l1
-                    or _day(advance.advance_date_l1) != day):
-        raise _reject("原付款垫付明细来源不一致")
+    from services.cash_original_evidence import require_original_cash_evidence
+    verify_gl_ownership(db, scope, scope.gl_ledger_id)
+    move, tx, advance, day = require_original_cash_evidence(
+        db, scope.account_id, orig, ledger_id=scope.gl_ledger_id)
     return orig, move, tx, advance, day
 
 
@@ -73,7 +59,7 @@ def _mirror(cmd, db, scope, orig, move, tx):
 def _mirror_source(db, scope, orig, move, tx, model, kind, label):
     mirrors = db.query(model).filter_by(account_id=scope.account_id, description=f"冲销{label} #{orig.id}").filter(model.amount_l1 < 0).all()
     reverts = db.query(AccountMove).filter_by(ledger_id=move.ledger_id, source_type=kind, source_id=orig.id,
-                   reversed_entry_id=move.id, is_reversal=True, state="posted").all()
+                   reversed_entry_id=move.id, is_reversal=True, state=AccountMoveState.POSTED).all()
     if not mirrors and not reverts:
         return None
     if (len(mirrors) != 1 or len(reverts) != 1 or mirrors[0].amount_l1 != -orig.amount_l1
@@ -223,7 +209,7 @@ def _resolve(cmd, db, scope):
             row_refs=frozenset({ref}), fields=fields, relation_slots=("mirror",), max_count=len(fields)),
             WritePermit(f"settled_audit_{ref.table}_{ref.id}", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
              relation_refs=frozenset({ref}), expected_attrs=(("entity_type", ref.table),), max_count=len(fields))))
-    permits.extend(_bank_journal_permits(db, scope, day, original=move, source_type=kind, source_slot="original"))
+    permits.extend(journal_layout_permits(db, scope, day, original=move, source_type=kind, source_slot="original"))
     permits.extend(reversal_settlement_permits(db, scope, move))
     return ImpactPlan(type(cmd).__name__, scope, ImpactKind.REVERSAL, frozenset({day}), tuple(permits), frozenset(slots), source_refs=frozenset({root}))
 
@@ -290,7 +276,7 @@ def _observe(db, records, scope):
     own_tables = {model.__tablename__, "bank_transactions", "bank_accounts", "personal_advances", "expenses", "purchase_orders", "sale_orders",
                   "expense_payment_allocations", "audit_logs", "account_partial_reconciles"}
     journal = tuple(r for r in records if r.get("table") not in own_tables and not (r.get("table") == "account_move_lines" and r.get("operation") == "update"))
-    writes, failures = map(list, observe_bank_posting(db, journal, scope, source_models={kind:(model,model.__tablename__)}, audit_targets={kind:model.__tablename__}))
+    writes, failures = map(list, observe_journal_posting(db, journal, scope, source_models={kind:(model,model.__tablename__)}, audit_targets={kind:model.__tablename__}))
     targets = _source_targets(db, scope.account_id, kind, orig)
     settlement_writes, settlement_errors, _ = observe_reversal_settlement(db, records, scope, move, reversal_move)
     writes.extend(settlement_writes)

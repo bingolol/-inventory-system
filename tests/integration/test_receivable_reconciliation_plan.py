@@ -10,7 +10,7 @@ from decimal import Decimal
 import pytest
 
 from engine_receivable import ReceivableEngine
-from models import Account, Invoice, Receipt, SaleOrder
+from models import Account, Customer, Invoice, Receipt, SaleOrder
 from models_finance import (
     AccountMove, AccountMoveLine, AccountPartialReconcile, Ledger, LedgerAccount,
 )
@@ -34,7 +34,12 @@ def _dt(day: date):
 
 @pytest.fixture
 def plan_env(db):
-    ledger = Ledger(name="预演测试账本", type="company", code=f"plan_{uuid.uuid4().hex[:8]}")
+    account = Account(name="预演测试账本", code=f"plan_{uuid.uuid4().hex[:12]}",
+                      type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3="city")
+    db.add(account)
+    db.flush()
+    ledger = Ledger(name=account.name, type="company", code=account.code,
+                    account_uid=account.ledger_uid)
     db.add(ledger)
     db.flush()
     accounts = {}
@@ -45,21 +50,21 @@ def plan_env(db):
         ("222101", "应交增值税-销项税额", "liability"),
         ("1002", "银行存款", "asset"),
     ):
-        account = LedgerAccount(
-            ledger_id=ledger.id, code=code, name=name,
-            account_type=account_type, is_leaf=True,
-        )
-        db.add(account)
+        row = LedgerAccount(ledger_id=ledger.id, code=code, name=name,
+                            account_type=account_type, is_leaf=True)
+        db.add(row)
         db.flush()
-        accounts[code] = account
-    account = db.query(Account).first()
-    assert account is not None
+        accounts[code] = row
+    db.add_all(Customer(account_id=account.id, name=f"客户{i}") for i in (1, 2))
+    db.flush()
     return ledger, accounts, account
 
 
 def _add_sale(db, env, *, key, day, amount, customer_id=1,
               status="completed", payment_status="unpaid"):
     ledger, accounts, account = env
+    customer_name = f"客户{customer_id}"
+    customer_id = db.query(Customer.id).filter_by(account_id=account.id, name=customer_name).one()[0]
     sale_order = SaleOrder(
         account_id=account.id, order_no=f"XS-PLAN-{key}",
         customer_id=customer_id, order_type="sale",
@@ -107,6 +112,7 @@ def _add_receipt(db, env, *, key, day, amount, sale_order_id=0,
                  customer_id=1, related_type="sale_order", doc_amount=None,
                  is_reversal=False):
     ledger, accounts, account = env
+    customer_id = db.query(Customer.id).filter_by(account_id=account.id, name=f"客户{customer_id}").one()[0]
     receipt = Receipt(
         account_id=account.id, receipt_type="sale",
         settled_entity_type=related_type, settled_entity_id=sale_order_id,
@@ -524,3 +530,20 @@ class TestReconciliationRollback:
         assert changed.plan_hash != first.plan_hash, (
             "金额变化后 plan_hash 未变，计划对金额不敏感")
         assert changed.to_dict()["total_proposed"] != first.to_dict()["total_proposed"]
+
+
+def test_missing_action_cannot_confirm_a_proposed_allocation(db, plan_env):
+    sale, _invoice, _move, _line = _add_sale(
+        db, plan_env, key="missing-action", day=date(2026, 6, 15), amount="101.00")
+    receipt, _move, _line = _add_receipt(
+        db, plan_env, key="missing-action", day=date(2026, 6, 20),
+        amount="101.00", sale_order_id=sale.id)
+    plan = _plan(db, plan_env, confirmations=[{
+        "receipt_id": receipt.id, "sale_order_id": sale.id, "amount": "101.00",
+        "confirmed_by": "bigboss", "confirmed_at": "2026-06-30T00:00:00",
+        "evidence": "合成银行回单",
+    }])
+    item = _one(plan, receipt.id)
+    assert item.status == PLAN_PROPOSED
+    assert item.allocations[0].status == ALLOCATION_PROPOSED
+    assert db.query(AccountPartialReconcile).count() == 0

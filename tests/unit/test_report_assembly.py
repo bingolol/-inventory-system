@@ -128,7 +128,7 @@ def test_balance_sheet_inventory_falls_back_to_stock_then_opening():
     """无凭证行时回退库存流水；仍为空挂期初存货，不虚构逐笔来源。"""
     stock_source = DictFactSource(
         stock_facts=[report_assembly.StockFact(product_id=7, quantity=Decimal('2'),
-                                               value=Decimal('50'))],
+                                               value=Decimal('50'), product_source_verified=True)],
         opening_facts={'inventory_value_l1': OpeningFacts(
             amount=Decimal('113.00'), date='2026-01-01', ref_id=7)},
     )
@@ -146,6 +146,24 @@ def test_balance_sheet_inventory_falls_back_to_stock_then_opening():
     _assert_field_set(components)
     difference, coverage = _assert_equation(Decimal('113.00'), components)
     assert difference == 0 and coverage == 'complete'
+
+
+def test_inventory_components_keep_amount_but_require_proven_product_source():
+    from source_ref import collect_source_gaps
+    source = DictFactSource(stock_facts=[
+        report_assembly.StockFact(product_id=7, quantity=Decimal('2'), value=Decimal('50'),
+                                  product_source_verified=True),
+        report_assembly.StockFact(product_id=99, quantity=Decimal('1'), value=Decimal('30'),
+                                  product_source_verified=False),
+    ])
+    components = _assemble('balance_sheet', 9, source, Decimal('80.00'))
+    assert sum(Decimal(item['amount']) for item in components) == Decimal('80.00')
+    assert components[0]['sources'][0]['source_id'] == '7'
+    unknown = components[1]
+    assert unknown['amount'] == '30.00' and unknown['sources'] == []
+    assert '#99' not in unknown['label']
+    assert unknown['source_gap']['code'] == 'unresolvable_source'
+    assert any(item['code'] == 'unresolvable_source' for item in collect_source_gaps(components))
 
 
 def test_balance_sheet_tax_payable_drops_zero_vat_net():

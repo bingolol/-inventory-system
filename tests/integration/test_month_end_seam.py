@@ -11,7 +11,7 @@
 4. **MCP 自研判据全部收编**：`batch_depreciate` / `month_end_close` / 红冲前置提示三处
    原本各写一份 `source_type=period_close` 计数，现在都调唯一入口。
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -23,6 +23,7 @@ from models import Expense
 from models_finance import AccountMove, AccountPeriod, Ledger
 from operation_result import EntityType
 from services.accounting_periods import is_period_closed
+from utils.period import period_bounds
 from tests.unit.test_engine_period_close import post_manual_move
 
 HEADERS = make_headers(operator="user")
@@ -61,9 +62,9 @@ def _close_via_period_table(db, month=CLOSED_MONTH, state="closed"):
             AccountPeriod.ledger_id == ledger_id,
             AccountPeriod.name == month).first():
         return
-    year, mon = (int(part) for part in month.split("-"))
-    start = date(year, mon, 1)
-    end = date(year + (mon == 12), 1 if mon == 12 else mon + 1, 1)
+    # AccountPeriod stores inclusive real accounting dates, not the exclusive
+    # right boundary of a query window. Use the same canonical monthly bounds.
+    start, end = period_bounds(month)
     db.add(AccountPeriod(ledger_id=ledger_id, name=month,
                          date_start=start, date_end=end, state=state))
     db.commit()
@@ -364,6 +365,50 @@ class TestIdempotentReplayBeatsGate:
         assert db.query(Expense).filter(
             Expense.request_id == "probe-replay-003").count() == 0, \
             "被闸门拒的新写入不得落库"
+
+
+    def test_malformed_closed_period_range_fails_closed_without_new_business(self, client, closed_april):
+        """The former fixture's next-month first day is invalid historical evidence."""
+        from models_finance import AccountMoveLine
+        from sqlalchemy import select
+
+        db = closed_april
+        month = "2026-04"
+        start, end = period_bounds(month)
+        ledger_id = _ledger(db).id
+        period = db.query(AccountPeriod).filter_by(ledger_id=ledger_id, name=month).one()
+        assert period.date_start == start and period.date_end == end and period.state == "closed"
+        bad_id = period.id
+        # Explicit synthetic damage to the real fixture row, even when run
+        # after other class-scoped cases. Never create a second ambiguous row.
+        period.date_end = end + timedelta(days=1)
+        db.commit()
+        try:
+            assert period.date_end == date(2026, 5, 1)
+            tables = (Expense.__table__, AccountMove.__table__, AccountMoveLine.__table__)
+            before = tuple(tuple(tuple(row) for row in db.execute(select(table).order_by(table.c.id)))
+                           for table in tables)
+            with pytest.raises(BusinessError) as caught:
+                is_period_closed(db, 1, date(2026, 4, 10))
+            assert caught.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+            db.rollback()
+
+            blocked = client.post("/api/expenses", json=_expense_payload("2026-04-10",
+                request_id="probe-malformed-period", description="会计期间异常不得猜测并写入"), headers=HEADERS)
+            assert blocked.status_code == 409, blocked.text
+            assert _error(blocked)["code"] == "DATA_INTEGRITY_ERROR"
+            db.expire_all()
+            assert tuple(tuple(tuple(row) for row in db.execute(select(table).order_by(table.c.id)))
+                         for table in tables) == before
+            original = db.get(AccountPeriod, bad_id)
+            assert original.date_start == start and original.date_end == date(2026, 5, 1)
+            assert original.state == "closed"
+        finally:
+            # Restore only our synthetic damage before another class case.
+            db.rollback()
+            original = db.get(AccountPeriod, bad_id)
+            original.date_end = end
+            db.commit()
 
 
     def test_direct_handler_call_also_replays(self, db, closed_april):

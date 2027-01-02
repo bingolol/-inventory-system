@@ -5,12 +5,13 @@ import pytest
 from sqlalchemy import inspect, text
 
 import models
-from commands.account_commands import CreateAccount, CreateAccountHandler
+from commands.account_commands import CreateAccount
 from crud.base import create_account, validate_empty_account_retirement
 from services.accounts import update_account_profile
 from crud.finance.tax_declarations import resolve_declaration_periods
 from database import Base
 from errors import BusinessError, ErrorCode
+from enums import TaxpayerType
 from migrations import auto_migrate
 from policy import business_date
 from policy.entity_profile import load_profile
@@ -88,7 +89,7 @@ class TestInitialHistory:
 
     def test_create_account_writes_confirmed_initial_history(self, db):
         """不传 initial_effective_date 时，初始历史的生效日默认取建账当天。"""
-        account = create_account(db, "新账本", code="new-account", taxpayer_type="small_scale",
+        account = create_account(db, "新账本", type="company", code="new-account", taxpayer_type="small_scale",
                                  urban_tax_rate_tier="city")
         rows = _history(db, account.id)
         assert len(rows) == 1
@@ -123,7 +124,7 @@ class TestInitialHistory:
         assert resolve_identity_record(db, account, date(2026, 2, 10))["taxpayer_type_l3"] == "general"
 
     def test_create_account_honors_initial_effective_date(self, db):
-        account = create_account(db, "重建账本", code="rebuild-baseline",
+        account = create_account(db, "重建账本", type="company", code="rebuild-baseline", taxpayer_type=TaxpayerType.SMALL_SCALE,
                                  initial_effective_date=date(2025, 12, 1),
                                  urban_tax_rate_tier="city")
         row = _history(db, account.id)[0]
@@ -144,7 +145,7 @@ class TestInitialHistory:
         ]
         for kwargs, missing in cases:
             with pytest.raises(BusinessError) as failure:
-                update_account_profile(db, account.id, account.name, "general", **kwargs)
+                update_account_profile(db, account.id, account.name, "general", operator="fixture-tax-profile", **kwargs)
             assert failure.value.code is ErrorCode.VALIDATION_ERROR
             assert "修改纳税人类型必须提供生效日期和依据" in failure.value.message
             assert missing in failure.value.message
@@ -154,14 +155,15 @@ class TestInitialHistory:
     def test_update_account_ignores_date_when_type_unchanged(self, db):
         account = _account(db)
         update_account_profile(db, account.id, "改名账本", "small_scale",
-                       effective_date=date(2026, 2, 10), basis="未变更")
+                       effective_date=date(2026, 2, 10), basis="未变更", operator="fixture-tax-profile")
         assert account.name == "改名账本"
         assert _history(db, account.id) == []
 
     def test_update_account_records_change_with_dates(self, db):
         account = _account(db)
         update_account_profile(db, account.id, account.name, "general",
-                       effective_date=date(2026, 2, 10), basis="变更登记通知书")
+                       effective_date=date(2026, 2, 10), basis="变更登记通知书",
+                       operator="fixture-tax-profile")
         rows = _history(db, account.id)
         assert [row.taxpayer_type_l3 for row in rows] == ["small_scale", "general"]
         assert [row.is_initial for row in rows] == [True, False]
@@ -170,8 +172,8 @@ class TestInitialHistory:
         assert rows[1].effective_period == "2026-02"
 
     def test_empty_account_retirement_validation_preserves_initial_history(self, db):
-        account = create_account(db, "待删账本", code="delete-history",
-                                 urban_tax_rate_tier="city")
+        account = create_account(db, "待删账本", type="company", code="delete-history",
+                                 taxpayer_type=TaxpayerType.SMALL_SCALE, urban_tax_rate_tier="city")
         original = _history(db, account.id)
         assert len(original) == 1 and original[0].is_initial
         validate_empty_account_retirement(db, account)
@@ -416,7 +418,11 @@ class TestHistoricalResolution:
         assert segment_failure.value.data["reason"] == "unconfirmed"
 
         # 确认后同一条记录才可参与判定：段切分变成推断段 + 已确认变更段两段
-        confirm_identity_record(db, inferred.id, account_id=account.id)
+        with pytest.raises(BusinessError) as missing_basis:
+            confirm_identity_record(db, inferred.id, account_id=account.id)
+        assert missing_basis.value.code is ErrorCode.VALIDATION_ERROR
+        assert inferred.confirmation_status == "unconfirmed"
+        confirm_identity_record(db, inferred.id, account_id=account.id, basis="合成主管机关核实通知")
         segments = identity_segments(db, account, date(2025, 1, 1), date(2026, 3, 1))
         assert len(segments) == 2, segments
         assert [(seg.taxpayer_type, seg.start) for seg in segments] == [
@@ -623,13 +629,22 @@ class TestIdentitySelfService:
             resolve_identity_record(db, account, date(2026, 10, 30))
         assert failure.value.data["reason"] == "unconfirmed"
 
-        confirmed = confirm_identity_record(db, pending.id, account_id=account.id)
-        assert confirmed.id == pending.id
+        with pytest.raises(BusinessError) as missing_basis:
+            confirm_identity_record(db, pending.id, account_id=account.id)
+        assert missing_basis.value.code is ErrorCode.VALIDATION_ERROR
+        assert pending.confirmation_status == "unconfirmed"
+        confirmed = confirm_identity_record(db, pending.id, account_id=account.id,
+                                            basis="合成税务机关实际核实通知")
+        assert confirmed.id != pending.id
+        assert pending.confirmation_status == "unconfirmed"
+        assert pending.confirmed_at is None
+        assert pending.superseded_by_id == confirmed.id
+        assert confirmed.basis == "合成税务机关实际核实通知"
         assert confirmed.confirmation_status == "confirmed"
         assert confirmed.confirmed_at is not None
         assert account.taxpayer_type_l3 == "small_scale"
         resolved = resolve_identity_record(db, account, date(2026, 10, 30))
-        assert resolved["record_id"] == pending.id
+        assert resolved["record_id"] == confirmed.id
         assert resolved["taxpayer_type_l3"] == "small_scale"
 
     def test_confirm_already_confirmed_record_is_rejected(self, db):
@@ -723,10 +738,24 @@ class TestIdentitySegments:
 class TestCreationPaths:
     """真实建账入口与待办身份读取。"""
 
-    def test_create_account_command_writes_initial_history(self, db):
-        account = CreateAccountHandler().handle(
-            CreateAccount(account_id=0, name="命令账本", code="cmd-account",
-                          taxpayer_type="general", urban_tax_rate_tier="city", type='company', operator='user'), db)
+    def test_create_account_command_writes_initial_history(self, command_session):
+        db = command_session
+        from tests.factories import ensure_default_account
+        from commands.base import dispatch
+        from instance_identity import get_runtime_identity
+        from ledger_authority import bind_workspace_authority, workspace_authority_scope
+        from test_support.auth import ensure_test_admin, issue_test_token
+        existing = ensure_default_account(db, account_id=1, code="workspace-admin")
+        user = ensure_test_admin(db, account_id=existing.id)
+        token = issue_test_token(db, user)
+        cmd = CreateAccount(account_id=0, name="命令账本", code="cmd-account",
+                            taxpayer_type="general", urban_tax_rate_tier="city", type='company', operator='user')
+        with pytest.raises(BusinessError) as missing_auth:
+            dispatch(cmd, db)
+        assert missing_auth.value.code is ErrorCode.AUTH_REQUIRED
+        proof = bind_workspace_authority(get_runtime_identity()["instance_id"], token)
+        with workspace_authority_scope(proof):
+            account = dispatch(cmd, db)
         rows = _history(db, account.id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("general", True)]
         assert rows[0].confirmation_status == "confirmed"

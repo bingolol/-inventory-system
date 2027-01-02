@@ -345,9 +345,13 @@ const historyLoading = computed(() => historyResource.status.value === 'loading'
 const bankResource=httpReadResource({
   key:ledgerKey,label:'期初分户银行账户',
   async request(){
-    const key=ledgerKey()
-    const raw=await bankAccountsApi.getBankAccounts()
-    return {key,items:decodeFields(raw,{items:'array'},{label:'银行账户'}).items}
+    const current=scopeBinding()
+    const raw=await bankAccountsApi.getBankAccounts(current.api)
+    const items=decodeFields(raw,{items:'array'},{label:'银行账户'}).items
+    if(items.some(row=>!positiveId(row?.id) || !sameBoundAccount(row,current) ||
+      typeof row.bank_name!=='string' || !row.bank_name.trim() || typeof row.account_number!=='string') ||
+      new Set(items.map(row=>row.id)).size!==items.length)throw Error('银行账户原件或所属账本待核')
+    return {key:current.key,items}
   },decode:value=>value,
 })
 const bankStatus=computed(()=>bankResource.status.value==='success' && bankResource.data.value?.key!==ledgerKey() ? 'loading' : bankResource.status.value)
@@ -405,6 +409,28 @@ const groups = [
 
 const OPENING_FIELDS = groups.flatMap(g => g.fields.map(f => f.key))
 
+function positiveId(value){return Number.isSafeInteger(value)&&value>0}
+function sameBoundAccount(row,current){
+  return positiveId(row?.account_id)&&String(row.account_id)===current?.api?._boundAccountId
+}
+function openingCents(value){
+  if(typeof value!=='string'&&typeof value!=='number')return null
+  const text=String(value)
+  const negative=text.startsWith('-')
+  const cents=moneyCents(negative?text.slice(1):text)
+  return cents===null?null:negative?-cents:cents
+}
+function sameOpeningAmounts(row,expected,allowUnknown=false){
+  return !!row && !!expected && OPENING_FIELDS.every(key=>
+    Object.hasOwn(row,key)&&Object.hasOwn(expected,key)&&
+    (expected[key]===null?allowUnknown&&row[key]===null:
+      openingCents(expected[key])!==null&&openingCents(row[key])===openingCents(expected[key])))
+}
+function sameOpeningIdentity(row,current,id,date){
+  return positiveId(id)&&row?.id===id&&sameBoundAccount(row,current)&&
+    typeof date==='string'&&row.date===date
+}
+
 function totalsOf(row) {
   const values=Object.fromEntries(OPENING_FIELDS.map(key=>[key,amountOrNull(row[key])]))
   const sum=(keys)=>keys.every(key=>Number.isFinite(values[key])) ? keys.reduce((n,key)=>n+values[key],0) : null
@@ -449,9 +475,11 @@ const writingOpening=computed(()=>!accountStore.currentLedgerWritable || saving.
 const bindAllocation=computed(()=>bankAllocationReview(bindRecord.value?.bank_balance,bindBankItems.value,bankAccounts.value,{
   readReady:bankStatus.value==='success',allowPending:false,
 }))
-const canBindRecord=computed(()=>ownScope(bankBinding) && historyReady.value && historyList.value.some(row=>
-  row.id===bindRecord.value?.id && row.bank_allocation_status==='pending' && row.can_bind===true &&
-  moneyCents(row.bank_balance)===moneyCents(bindRecord.value.bank_balance) &&
+const canBindRecord=computed(()=>ownScope(bankBinding) && historyReady.value &&
+  positiveId(bindRecord.value?.journal_move_id) && sameBoundAccount(bindRecord.value,bankBinding) &&
+  historyList.value.some(row=>sameOpeningIdentity(row,bankBinding,bindRecord.value.id,bindRecord.value.date) &&
+  row.bank_allocation_status==='pending' && row.can_bind===true &&
+  sameOpeningAmounts(row,bindRecord.value,true) &&
   row.journal_move_id===bindRecord.value.journal_move_id))
 
 const recordDialogTitle = computed(() => (
@@ -472,9 +500,75 @@ const correctionBalanced = computed(() =>
 function payloadOf(form,allocation,force) {
   return {...form,bank_items:allocation.payload,force}
 }
+const PREVIEW_TOTALS=['bank_balance','inventory_value','total_assets','total_liabilities','total_equity']
+function previewTotals(row){
+  if(!OPENING_FIELDS.every(key=>openingCents(row?.[key])!==null))return null
+  const totals=totalsOf(row)
+  const rounded=value=>Number.isFinite(value)&&Number.isSafeInteger(Math.round(value*100))?Math.round(value*100):null
+  const values=[openingCents(row.bank_balance),openingCents(row.inventory_value),
+    rounded(totals.assets),rounded(totals.liabilities),rounded(totals.equity)]
+  return values.every(value=>value!==null)?values:null
+}
+function previewEnvelope(result,payload){
+  if(!result||typeof result.can_apply!=='boolean'||typeof result.requires_confirm!=='boolean'||
+     typeof result.has_existing!=='boolean'||typeof result.balanced!=='boolean'||
+     !['replace','create','blocked'].includes(result.action) ||
+     result.date!==payload.date||result.after?.date!==payload.date||
+     !Array.isArray(result.existing_openings)||!Array.isArray(result.blocked_reasons)||
+     !Array.isArray(result.check_failures)||!Array.isArray(result.affected_periods)||
+     !result.affected_periods.length||result.affected_periods.some(period=>typeof period!=='string'||!/^\d{4}-\d{2}$/.test(period))||
+     [...result.blocked_reasons,...result.check_failures].some(reason=>typeof reason?.message!=='string'||!reason.message.trim())||
+     result.existing_openings.some(row=>!positiveId(row?.id)||typeof row.date!=='string'))return false
+  const beforeKeys=PREVIEW_TOTALS.map(key=>'opening_'+key).concat('inventory_quantity')
+  const afterKeys=PREVIEW_TOTALS.concat('inventory_quantity')
+  const displayFields=(row,keys)=>!!row&&keys.every(key=>Object.hasOwn(row,key)&&
+    (row[key]===null||typeof row[key]==='string'&&openingCents(row[key])!==null))
+  return displayFields(result.after,afterKeys)&&
+    (result.before===null?result.changes===null:
+      displayFields(result.before,beforeKeys)&&displayFields(result.changes,afterKeys))&&
+    (result.can_apply?result.action!=='blocked':result.action==='blocked')
+}
+function previewDisplaysActualFacts(result,payload){
+  const fresh=previewTotals(payload)
+  const previous=historyList.value.map(previewTotals)
+  if(!fresh||previous.some(row=>!row))return false
+  const sums=PREVIEW_TOTALS.map((_,i)=>previous.reduce((total,row)=>total+row[i],0))
+  if(!PREVIEW_TOTALS.every((key,i)=>openingCents(result.after[key])===fresh[i]&&
+    openingCents(result.before?.['opening_'+key])===sums[i]&&
+    openingCents(result.changes?.[key])===fresh[i]-sums[i]))return false
+  if(!['total_assets','total_liabilities','total_equity'].every((key,i)=>openingCents(result[key])===fresh[i+2]))return false
+  const quantities=[result.before?.inventory_quantity,result.after.inventory_quantity,result.changes?.inventory_quantity].map(openingCents)
+  return quantities.every(value=>value!==null)&&quantities[1]-quantities[0]===quantities[2]&&
+    sameBankPlan(result.after.bank_items,payload.bank_items)
+}
+function reviewedCorrection(result,payload,current) {
+  const review=result?.review, rows=result?.existing_openings
+  if(!previewEnvelope(result,payload)||result.can_apply!==true||result.requires_confirm!==true||
+     result.balanced!==true||result.blocked_reasons.length||result.check_failures.length||
+     result.impact!==null||result.impact_summary!==null||
+     !previewDisplaysActualFacts(result,payload)||
+     result?.date!==payload.date || result?.after?.date!==payload.date ||
+     result?.action!=='replace' || result?.has_existing!==true ||
+     String(review?.account_id)!==current.api._boundAccountId ||
+     review?.ledger_uid!==current.api._boundLedgerUid ||
+     !Array.isArray(rows) || !rows.length || !Array.isArray(review?.expected_current_ids) ||
+     !/^auto:opening-preview:[0-9a-f]{64}$/.test(review?.expected_preview_fingerprint || ''))return false
+  const exactAmount=(actual,expected)=>moneyCents(actual)!==null && moneyCents(actual)===moneyCents(expected)
+  if(!exactAmount(result.after.bank_balance,payload.bank_balance) ||
+     !exactAmount(result.after.inventory_value,payload.inventory_value))return false
+  const ids=rows.map(row=>row.id)
+  const validIds=ids.every(id=>Number.isSafeInteger(id)&&id>0)&&new Set(ids).size===ids.length
+  const historyIds=historyList.value.map(row=>row.id)
+  return validIds && ids.includes(activeRecord.value?.id) &&
+    JSON.stringify(ids)===JSON.stringify(review.expected_current_ids) &&
+    JSON.stringify([...ids].sort((a,b)=>a-b))===JSON.stringify([...historyIds].sort((a,b)=>a-b)) &&
+    rows.every(row=>historyList.value.some(old=>sameOpeningIdentity(old,current,row.id,row.date) &&
+      exactAmount(row.bank_balance,old.bank_balance) && exactAmount(row.inventory_value,old.inventory_value)))
+}
 const canConfirmCorrection = computed(() =>
   correctionPreview.value?.can_apply === true && correctionPreview.value?.requires_confirm === true &&
   correctionAllocation.value.valid && ownScope(activeBinding) && ownScope(previewBinding) &&
+  historyReady.value && reviewedCorrection(correctionPreview.value,payloadOf(correctionForm.value,correctionAllocation.value,true),activeBinding) &&
   previewBinding?.payload === JSON.stringify(payloadOf(correctionForm.value,correctionAllocation.value,true)) &&
   !writingOpening.value && !openingNeedsReview.value)
 
@@ -562,6 +656,11 @@ async function previewCorrection() {
     const {force: _force, ...previewPayload}=payload
     const result=await financeApi.previewOpeningCorrection(previewPayload,current.api)
     if(ownScope(current) && JSON.stringify(payloadOf(correctionForm.value,correctionAllocation.value,true))===JSON.stringify(payload)){
+      if(!previewEnvelope(result,payload)||(result.can_apply===true && !reviewedCorrection(result,payload,current))){
+        previewBinding=null
+        ElMessage.warning('期初预演与当前账套、日期或原记录不一致，请刷新并重新核对。')
+        return
+      }
       previewBinding={...current,payload:JSON.stringify(payload)}
       correctionPreview.value=result
     }
@@ -574,23 +673,34 @@ async function confirmCorrection() {
   if (!canConfirmCorrection.value) return
   const current=activeBinding
   const payload=payloadOf(correctionForm.value,correctionAllocation.value,true)
+  const review=correctionPreview.value.review
+  const expected={expected_current_ids:[...review.expected_current_ids],
+    expected_preview_fingerprint:review.expected_preview_fingerprint}
   try {
     await ElMessageBox.confirm(
-      `确认按预览结果更正期初？原期初 #${activeRecord.value.id} 与原凭证保留为历史，新期初只生效一次。`,
+      `确认按预览结果更正期初？原期初 ${expected.expected_current_ids.map(id=>'#'+id).join('、')} 与原凭证保留为历史，新期初只生效一次。`,
       '确认更正期初',
       { confirmButtonText: '确认更正', cancelButtonText: '取消', type: 'warning' }
     )
   } catch { return }
-  if(!ownScope(current) || !canConfirmCorrection.value || JSON.stringify(payload)!==JSON.stringify(payloadOf(correctionForm.value,correctionAllocation.value,true)))return
+  if(!ownScope(current) || !canConfirmCorrection.value || correctionPreview.value.review!==review ||
+     JSON.stringify(payload)!==JSON.stringify(payloadOf(correctionForm.value,correctionAllocation.value,true)))return
   correcting.value = true
   try {
-    const response=await financeApi.createOpeningBalance(payload,current.api)
+    const response=await financeApi.createOpeningBalance({...payload,...expected},current.api)
     if(!ownScope(current))return
     recordDialogVisible.value = false
     resetForm()
     await readCreatedOpening(current,response,payload,'期初更正成功')
   } catch (e) {
-    if(ownScope(current))await handleOpeningFailure(e,'期初更正失败，请检查输入数据是否正确')
+    if(ownScope(current)){
+      if(e?.response?.data?.error?.code==='OPENING_BALANCE_PREVIEW_STALE'){
+        previewBinding=null
+        correctionPreview.value=null
+        recordDialogVisible.value=false
+      }
+      await handleOpeningFailure(e,'期初更正失败，请检查输入数据是否正确')
+    }
   } finally { correcting.value = false }
 }
 
@@ -603,15 +713,29 @@ function openBankBinding(row) {
   recordDialogVisible.value=false
   bindDialogVisible.value=true
 }
-function equalAllocation(record,payload) {
-  if(!Array.isArray(record?.bank_items))return false
-  const canonical=rows=>rows.map(x=>[x.bank_account_id,moneyCents(x.amount)]).sort((a,b)=>a[0]-b[0])
-  return JSON.stringify(canonical(record.bank_items))===JSON.stringify(canonical(payload))
+function bankPlan(rows,actual=false){
+  if(!Array.isArray(rows)||rows.some(row=>!positiveId(row?.bank_account_id)||
+    moneyCents(row.amount)===null||moneyCents(row.amount)<=0||(actual&&!positiveId(row.allocation_id)))||
+    new Set(rows.map(row=>row.bank_account_id)).size!==rows.length||
+    (actual&&new Set(rows.map(row=>row.allocation_id)).size!==rows.length))return null
+  return rows.map(row=>[row.bank_account_id,moneyCents(row.amount),...(actual?[row.allocation_id]:[])]).sort((a,b)=>a[0]-b[0])
+}
+function sameBankPlan(left,right){
+  const actual=bankPlan(left),expected=bankPlan(right)
+  return actual!==null&&expected!==null&&JSON.stringify(actual)===JSON.stringify(expected)
+}
+function equalAllocation(record,payload){
+  return bankPlan(record?.bank_items,true)!==null&&sameBankPlan(record.bank_items,payload)
+}
+function sameAllocationEvidence(left,right){
+  const a=bankPlan(left?.bank_items,true),b=bankPlan(right?.bank_items,true)
+  return a!==null&&b!==null&&JSON.stringify(a)===JSON.stringify(b)
 }
 async function confirmBinding(){
   if(!canBindRecord.value || !bindAllocation.value.valid || writingOpening.value || openingNeedsReview.value)return
   const current=bankBinding,id=bindRecord.value.id,payload=bindAllocation.value.payload
-  const originalVoucher=bindRecord.value.journal_move_id
+  const original={...bindRecord.value}
+  const originalVoucher=original.journal_move_id
   try{
     await ElMessageBox.confirm('只将已有期初银行存款总额明确分配给实际银行账户，不新建收款或第二张期初凭证。确认原文依据与各户金额一致？',
       '确认期初分户',{confirmButtonText:'确认分户',cancelButtonText:'取消',type:'warning'})
@@ -628,8 +752,15 @@ async function confirmBinding(){
     const reread=await financeApi.getOpeningBalanceById(id,current.api)
     if(!ownScope(current))return
     const listRow=historyList.value.find(row=>row.id===id)
-    if(result.opening_id===id && reread.id===id && reread.bank_allocation_status==='allocated' &&
-      equalAllocation(reread,payload) && listRow?.bank_allocation_status==='allocated' && equalAllocation(listRow,payload) && bankStatus.value==='success'){
+    const sourceMatches=row=>sameOpeningIdentity(row,current,id,original.date)&&
+      sameOpeningAmounts(row,original,true)&&row.bank_allocation_evidence_status==='known'&&
+      row.bank_allocation_status==='allocated'&&row.journal_move_id===originalVoucher&&equalAllocation(row,payload)
+    const receiptEvidence={bank_items:Array.isArray(result?.bank_items)?result.bank_items.map(row=>({
+      allocation_id:row?.allocation_id,bank_account_id:row?.bank_account_id,amount:row?.amount})):null}
+    if(result?.opening_id===id && result.opening_reversed===false &&
+      result.bank_allocation_status==='allocated'&&typeof result.idempotent_replay==='boolean'&&
+      equalAllocation(receiptEvidence,payload)&&reread?.id===id&&sourceMatches(reread)&&sourceMatches(listRow)&&
+      sameAllocationEvidence(receiptEvidence,reread)&&sameAllocationEvidence(reread,listRow)&&bankStatus.value==='success'){
       ElMessage.success('已明确分户，原期初仍只生效一次')
     }else markOpeningReview()
   }catch(e){if(ownScope(current))await handleOpeningFailure(e,'分户失败，请核对原期初与银行账户')}
@@ -662,18 +793,20 @@ async function readCreatedOpening(current,response,payload,message){
   try{
     await loadData()
     if(!ownScope(current))return
-    const id=response?.entity_id
-    if(!Number.isInteger(id) || !historyReady.value || bankStatus.value!=='success'){markOpeningReview();return}
+    const id=response?.entity_id,receipt=response?.data
+    const expected=payload.bank_items.length?'allocated':moneyCents(payload.bank_balance)===0?'not_applicable':'pending'
+    const matches=row=>sameOpeningIdentity(row,current,id,payload.date)&&sameOpeningAmounts(row,payload)&&
+      row.bank_allocation_status===expected&&row.bank_allocation_evidence_status==='known'&&
+      positiveId(row.journal_move_id)&&equalAllocation(row,payload.bank_items)
+    if(!historyReady.value||bankStatus.value!=='success'||response?.success!==true||
+       response.operation!=='create'||response.entity_type!=='opening_balance'||!matches(receipt)||
+       typeof receipt.existing_fact_readback!=='boolean'){markOpeningReview();return}
     const detail=await financeApi.getOpeningBalanceById(id,current.api)
     if(!ownScope(current))return
     const found=historyList.value.find(row=>row.id===id)
-    const expected=payload.bank_items.length?'allocated':moneyCents(payload.bank_balance)===0?'not_applicable':'pending'
-    if(detail?.id===id && found?.bank_allocation_status===expected && detail.bank_allocation_status===expected &&
-       detail.date===payload.date && found.date===payload.date &&
-       moneyCents(found.bank_balance)===moneyCents(payload.bank_balance) &&
-       moneyCents(detail.bank_balance)===moneyCents(payload.bank_balance) &&
-       detail.journal_move_id!=null && found.journal_move_id===detail.journal_move_id &&
-       equalAllocation(found,payload.bank_items) && equalAllocation(detail,payload.bank_items))ElMessage.success(message)
+    if(detail?.id===id&&matches(detail)&&matches(found)&&detail.journal_move_id===receipt.journal_move_id&&
+       found.journal_move_id===receipt.journal_move_id&&sameAllocationEvidence(receipt,detail)&&sameAllocationEvidence(detail,found))
+      ElMessage.success(receipt.existing_fact_readback?'已核对现有同事实期初，未重复登记':message)
     else markOpeningReview()
   }catch(e){if(ownScope(current))markOpeningReview()}
 }
@@ -701,10 +834,11 @@ async function handleSave() {
   const payload=payloadOf(form.value,formAllocation.value,false)
   saving.value = true
   try {
-    let response
     try {
-      response=await financeApi.createOpeningBalance(payload,current.api)
+      const response=await financeApi.createOpeningBalance(payload,current.api)
       if(!ownScope(current))return
+      resetForm()
+      await readCreatedOpening(current,response,payload,'保存成功')
     } catch (e) {
       if(!ownScope(current))return
       const errorInfo = e?.response?.data?.error
@@ -731,8 +865,6 @@ async function handleSave() {
       ).catch(() => {})
       return
     }
-    resetForm()
-    await readCreatedOpening(current,response,payload,'保存成功')
   } catch (e) {
     if(ownScope(current))await handleOpeningFailure(e,'保存失败，请检查输入数据是否正确并确保借贷平衡')
   }

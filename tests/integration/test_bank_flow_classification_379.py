@@ -183,3 +183,97 @@ def test_claim_records_audit_trail(client, db):
     assert claim.basis_l1 == "6 月对账单第 3 笔"
     assert claim.operator, '认领人必须有值'
     assert claim.created_at is not None
+
+
+def test_claim_reclaim_revoke_only_changes_typed_bank_source(client, db, fresh_tables):
+    """正式认领入口不改变同数字主键的历史现金流水；正反都走真实报表 HTTP。"""
+    from datetime import datetime
+    from decimal import Decimal
+    from models import CashFlowTransaction
+    from models_finance import AccountMove, AccountMoveLine
+
+    txn_id = _create_txn(client, amount=80, description="真实银行待确认",
+                         reference="CLAIM-TYPED-COLLISION")
+    # 已禁新录现金，合成已存历史是这里唯一需要直插的前置，不模拟认领写入。
+    db.add(CashFlowTransaction(
+        id=txn_id, account_id=1, type="inflow", amount_l1=Decimal("21.00"),
+        flow_category_l2="operating", cash_flow_item_code_l2="CF01",
+        transaction_date_l1=datetime(2026, 6, 19), description="历史现金货款",
+        is_reversed=False,
+    ))
+    db.commit()
+    cash_id = db.get(CashFlowTransaction, txn_id).id
+    initial_bank = db.get(BankTransaction, txn_id)
+    bank_facts = (initial_bank.account_id, initial_bank.bank_account_id, initial_bank.amount_l1,
+                  initial_bank.transaction_type, initial_bank.transaction_date_l1,
+                  initial_bank.cash_flow_item_code_l2, initial_bank.description, initial_bank.is_reversed)
+    assert cash_id == txn_id
+
+    def assert_report(bank_code):
+        report = _statement(client)
+        assert Decimal(str(report["cf_details"]["CF01"])) == Decimal("21.00")
+        assert Decimal(str(report["cf_details"]["CF02"])) == (80 if bank_code == "CF02" else 0)
+        assert Decimal(str(report["cf_details"]["CF14"])) == (80 if bank_code == "CF14" else 0)
+        expected_sources = {
+            code: refs for code, refs in (
+                ("CF01", {("cash_flow", cash_id)}),
+                (bank_code, {("bank_entry", txn_id)} if bank_code is not None else set()),
+            ) if refs
+        }
+        assert {
+            code: {(row["source_type"], int(row["source_id"])) for row in refs}
+            for code, refs in report["detail_sources"].items()
+        } == expected_sources
+        assert {(row["source_type"], int(row["source_id"]))
+                for row in report["classification_issues"]} == (
+                    {("bank_entry", txn_id)} if bank_code is None else set())
+
+    assert_report(None)
+    claim_path = f"/api/bank-transactions/{txn_id}/classify"
+    other = client.post("/api/accounts", json={
+        "name": "现金流归类独立合成账", "type": "company", "code": "claim-owner-other",
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+        "initial_effective_date": "2024-10-01",
+    }, headers={"X-Account-ID": "1"})
+    assert other.status_code == 200, other.text
+    other_id = other.json()["id"]
+    fact_counts = tuple(db.query(model).count() for model in (
+        BankTransaction, CashFlowTransaction, AccountMove, AccountMoveLine))
+    denied = client.post(claim_path, json={"cash_flow_item_code": "CF14", "basis": "错误账套"},
+                         headers={"X-Account-ID": str(other_id)})
+    assert denied.status_code == 404, denied.text
+    assert denied.json()["error"]["code"] == "BANK_TRANSACTION_NOT_FOUND", denied.text
+    db.expire_all()
+    assert db.query(BankTransactionClassification).filter_by(bank_transaction_id=txn_id).count() == 0
+    assert tuple(db.query(model).count() for model in (
+        BankTransaction, CashFlowTransaction, AccountMove, AccountMoveLine)) == fact_counts
+    assert_report(None)
+
+    for code in ("CF02", "CF14"):
+        response = client.post(claim_path, json={"cash_flow_item_code": code, "basis": "核对回单"},
+                               headers={"X-Account-ID": "1"})
+        assert response.status_code == 200, response.text
+        assert_report(code)
+    response = client.delete(claim_path, params={"reason": "撤销归类判断"},
+                             headers={"X-Account-ID": "1"})
+    assert response.status_code == 200, response.text
+    assert_report(None)
+
+    db.expire_all()
+    cash = db.get(CashFlowTransaction, cash_id)
+    assert (cash.account_id, cash.amount_l1, cash.type, cash.cash_flow_item_code_l2,
+            cash.transaction_date_l1, cash.description, cash.is_reversed) == (
+                1, Decimal("21.00"), "inflow", "CF01", datetime(2026, 6, 19), "历史现金货款", False)
+    bank = db.get(BankTransaction, txn_id)
+    assert (bank.account_id, bank.bank_account_id, bank.amount_l1,
+            bank.transaction_type, bank.transaction_date_l1, bank.cash_flow_item_code_l2,
+            bank.description, bank.is_reversed) == bank_facts
+    assert tuple(db.query(model).count() for model in (
+        BankTransaction, CashFlowTransaction, AccountMove, AccountMoveLine)) == fact_counts
+    claims = db.query(BankTransactionClassification).filter_by(
+        account_id=1, bank_transaction_id=txn_id).order_by(BankTransactionClassification.id).all()
+    assert [(claim.cash_flow_item_code_l1, claim.is_active) for claim in claims] == [
+        ("CF02", False), ("CF14", False)]
+    assert "CF14" in claims[0].revoked_reason
+    assert claims[1].revoked_reason == "撤销归类判断"
+    assert all(claim.operator and claim.revoked_at is not None for claim in claims)

@@ -5,8 +5,9 @@
 命令层（确认闸 + 审计日志），并拦住「改到已申报期间之前」这种会让已申报
 税额口径悄悄漂移的操作。
 """
+from services.taxpayer_history import parse_effective_date
 
-from datetime import date, datetime
+from datetime import date
 from schemas.account import AccountUpdate
 from typing import Any
 
@@ -17,7 +18,8 @@ from commands.confirmation import ConfirmationDecl
 from commands.impact_taxpayer_identity import ACCOUNT_TAX_PROFILE_IMPACT,TAXPAYER_IDENTITY_IMPACT
 from enums import ACCOUNT_SETUP_TAXPAYER_TYPES
 from errors import BusinessError, ErrorCode
-from services.taxpayer_history import record_type_change, recorded_taxpayer_type, validate_identity_change
+from services.taxpayer_history import (record_type_change, recorded_taxpayer_type, validate_identity_change,
+    identity_record_payload)
 from utils.dataclass_compat import dataclass
 
 # 操作日志的实体类型：身份不是业务单据，用独立取值与单据类日志区分开
@@ -26,37 +28,6 @@ LOG_ENTITY_TYPE = "taxpayer_identity"
 _TYPE_LABELS = {"small_scale": "小规模纳税人", "general": "一般纳税人"}
 
 
-def _parse_effective_date(raw: Any) -> date:
-    """生效日期只接受日级；缺值、只到月份、格式不对都在写库前拒绝。"""
-    if not raw:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "生效日期必填（YYYY-MM-DD，必须写明具体生效日）",
-                  "field": "effective_date"},
-            ai_instruction="STOP_RETRYING. 生效日期必须具体到日，不要用月份或今天顶替。",
-        )
-    if isinstance(raw, datetime):
-        return raw.date()
-    if isinstance(raw, date):
-        return raw
-    text = str(raw).strip()
-    if len(text) == 7:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": (
-                "生效日期必须为 YYYY-MM-DD，不接受仅月份 YYYY-MM；"
-                "请写明具体生效日，不用 1 号代替"
-            ), "field": "effective_date", "value": text},
-        )
-    try:
-        return datetime.strptime(text, "%Y-%m-%d").date()
-    except ValueError:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": (
-                f"生效日期必须为 YYYY-MM-DD（如 2026-06-17），收到：{text}"
-            ), "field": "effective_date", "value": text},
-        ) from None
 
 
 def _require_legal_type(cmd: "SwitchTaxpayerType", db: Any) -> None:
@@ -78,7 +49,7 @@ def _require_legal_type(cmd: "SwitchTaxpayerType", db: Any) -> None:
 
 
 def _require_effective_date(cmd: "SwitchTaxpayerType", db: Any) -> None:
-    _parse_effective_date(cmd.effective_date)
+    parse_effective_date(cmd.effective_date)
 
 
 def _require_account_exists(cmd: "SwitchTaxpayerType", db: Any) -> None:
@@ -92,7 +63,7 @@ def _require_not_before_declared_periods(cmd: "SwitchTaxpayerType", db: Any) -> 
     """Use the same historical guard as the real web account and correction paths."""
     account = db.query(models.Account).filter_by(id=cmd.account_id).first()
     if account is not None:
-        validate_identity_change(db, account, cmd.taxpayer_type, _parse_effective_date(cmd.effective_date), cmd.basis)
+        validate_identity_change(db, account, cmd.taxpayer_type, parse_effective_date(cmd.effective_date), cmd.basis)
 
 
 def _require_identity_admin(cmd,db):
@@ -133,7 +104,7 @@ class SwitchTaxpayerType(Command):
 @register(SwitchTaxpayerType)
 class SwitchTaxpayerTypeHandler(CommandHandler):
     def handle(self, cmd: SwitchTaxpayerType, db: Any) -> Any:
-        effective = _parse_effective_date(cmd.effective_date)
+        effective = parse_effective_date(cmd.effective_date)
         account = db.query(models.Account).filter(
             models.Account.id == cmd.account_id).one()
 
@@ -186,7 +157,7 @@ class UpdateAccountTaxProfileHandler(CommandHandler):
         audit_values={key:{'before':safe(getattr(account,key)),'after':safe(value)} for key,value in changes.items()}
         apply_profile_configuration(db,account,changes)
         switched=None
-        if cmd.data.taxpayer_type is not None and cmd.data.taxpayer_type!=account.taxpayer_type_l3:
+        if cmd.data.taxpayer_type is not None and cmd.data.taxpayer_type!=recorded_taxpayer_type(account):
             switched=dispatch(SwitchTaxpayerType(account_id=cmd.account_id,operator=cmd.operator,taxpayer_type=cmd.data.taxpayer_type,
                     effective_date=cmd.data.effective_date.isoformat(),basis=cmd.data.basis),db)
         return {'account_id':account.id,'profile_changes':audit_values,'identity':switched}
@@ -223,9 +194,9 @@ class ConfirmTaxpayerIdentityHandler(CommandHandler):
         from services.taxpayer_history import confirm_identity_record
         row=confirm_identity_record(db,cmd.record_id,account_id=cmd.account_id,basis=cmd.basis)
         account=db.get(models.Account,cmd.account_id)
-        return {'record_id':row.id,'superseded_record_id':cmd.record_id,'account_id':row.account_id,'taxpayer_type':row.taxpayer_type_l3,
+        return {'record_id':row.id,'superseded_record_id':cmd.record_id,'account_id':row.account_id,'taxpayer_type':identity_record_payload(row)["taxpayer_type_l3"],
                 'effective_date':row.effective_date.isoformat(),'basis':row.basis,'confirmation_status':row.confirmation_status,
-                'confirmed_at':row.confirmed_at.isoformat(),'account_taxpayer_type':account.taxpayer_type_l3}
+                'confirmed_at':row.confirmed_at.isoformat(),'account_taxpayer_type':recorded_taxpayer_type(account)}
 
 
 @dataclass(kw_only=True)
@@ -244,5 +215,5 @@ class CorrectTaxpayerIdentityHandler(CommandHandler):
     def handle(self,cmd,db):
         from services.taxpayer_history import correct_identity_record
         row=correct_identity_record(db,cmd.record_id,account_id=cmd.account_id,effective_date=cmd.effective_date,taxpayer_type=cmd.taxpayer_type,basis=cmd.basis.strip())
-        return {'correction_id':row.id,'superseded_record_id':cmd.record_id,'account_id':row.account_id,'taxpayer_type':row.taxpayer_type_l3,
+        return {'correction_id':row.id,'superseded_record_id':cmd.record_id,'account_id':row.account_id,'taxpayer_type':identity_record_payload(row)["taxpayer_type_l3"],
                 'effective_date':row.effective_date.isoformat(),'basis':row.basis,'confirmation_status':row.confirmation_status}

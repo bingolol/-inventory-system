@@ -18,6 +18,7 @@ from typing import Iterable
 
 from sqlalchemy.orm import Session
 
+from enums import ReportBaselineStatus, ReportDifferenceScope, ReportExplanationStatus
 from errors import BusinessError, ErrorCode
 from models_reporting import (
     ReportBaselineDecision, ReportExplanationDraft, ReportSourceLink, ReportWarning,
@@ -129,7 +130,7 @@ def classify_difference(difference, *, scope: str, rounding_source: str | None =
       >0.01 或来源未知时必须修正；
     - 任何情况都不把差额并入本期数凑平，也不把 0.01 说成税法容差。
     """
-    if scope not in ('ledger', 'external'):
+    if scope not in (ReportDifferenceScope.LEDGER, ReportDifferenceScope.EXTERNAL):
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': f'不支持的差额核对范围 {scope}'})
     if difference is None:
@@ -139,11 +140,11 @@ def classify_difference(difference, *, scope: str, rounding_source: str | None =
     if amount == 0:
         return {'level': 'passed', 'category': None, 'difference': format_amount(amount),
                 'reason': '差额为 0'}
-    if scope == 'external' and abs(amount) <= CENT and rounding_source:
+    if scope == ReportDifferenceScope.EXTERNAL and abs(amount) <= CENT and rounding_source:
         return {'level': 'pending', 'category': 'pending_confirm',
                 'difference': format_amount(amount),
                 'reason': f'对外核对差额在 0.01 元内，且有明确换算来源（{rounding_source}），需人工确认，不自动通过'}
-    if scope == 'ledger':
+    if scope == ReportDifferenceScope.LEDGER:
         reason = '账内金额来自同一套 Decimal 数据，任何非 0 差额都必须修正'
     elif abs(amount) > CENT:
         reason = '对外差额超过 0.01 元，超出换算尾差范围，必须修正'
@@ -174,8 +175,8 @@ def _rounding_source(row: ReportWarning) -> str | None:
 def warning_difference_policy(row: ReportWarning) -> dict:
     """按警告来源套用 0.01 策略：内部检查按账内，外部提示按对外核对。"""
     if row.source == 'internal_check':
-        return classify_difference(_warning_difference(row), scope='ledger')
-    return classify_difference(_warning_difference(row), scope='external',
+        return classify_difference(_warning_difference(row), scope=ReportDifferenceScope.LEDGER)
+    return classify_difference(_warning_difference(row), scope=ReportDifferenceScope.EXTERNAL,
                                rounding_source=_rounding_source(row))
 
 
@@ -379,7 +380,7 @@ def _confirmed_warning_ids(db: Session, account_id: int, warning_ids: list[int])
     rows = db.query(ReportExplanationDraft.warning_id).filter(
         ReportExplanationDraft.account_id == account_id,
         ReportExplanationDraft.warning_id.in_(warning_ids),
-        ReportExplanationDraft.status == 'confirmed',
+        ReportExplanationDraft.status == ReportExplanationStatus.CONFIRMED,
     ).all()
     return {row[0] for row in rows}
 
@@ -600,17 +601,17 @@ def create_baseline(db: Session, account_id: int, data, operator: str) -> dict:
     if data.supersedes_id is not None:
         old = _load_baseline(db, account_id, data.supersedes_id)
         old_version=load_version(db,account_id,old.baseline_version_id)
-        if (old.status!="active" or old.scope!=data.scope or (old_version.report_type,old_version.period_start,old_version.period_end)
+        if (old.status!=ReportBaselineStatus.ACTIVE or old.scope!=data.scope or (old_version.report_type,old_version.period_start,old_version.period_end)
                 !=(version.report_type,version.period_start,version.period_end)):
             raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,data={"details":"旧基准必须为同一报表属期及范围的有效决定"})
         revision = old.revision + 1
-        old.status = 'superseded'
+        old.status = ReportBaselineStatus.SUPERSEDED
     row = ReportBaselineDecision(
         account_id=account_id, period=version.period_end,
         baseline_version_id=version.id, baseline_source=data.baseline_source,
         decision_type=data.decision_type, scope=data.scope,
         difference_items=data.difference_items, evidence_refs=data.evidence_refs,
-        status='active', revision=revision, supersedes_id=data.supersedes_id,
+        status=ReportBaselineStatus.ACTIVE, revision=revision, supersedes_id=data.supersedes_id,
         note=data.note, operator=operator,
     )
     db.add(row)
@@ -738,7 +739,7 @@ def prepare_explanation(db: Session, account_id: int, data):
     if data.supersedes_id is not None:
         old = _load_explanation(db, account_id, data.supersedes_id)
         if (old.anchor_key!=anchor or old.target_key!=target_key or old.warning_id!=data.warning_id
-                or old.baseline_decision_id!=data.baseline_decision_id or old.status=="archived"):
+                or old.baseline_decision_id!=data.baseline_decision_id or old.status==ReportExplanationStatus.ARCHIVED):
             raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,data={"details":"说明修订必须承接同一实际原对象和锚点"})
         revision = old.revision + 1
 
@@ -747,15 +748,15 @@ def prepare_explanation(db: Session, account_id: int, data):
 
 def create_explanation(db: Session, account_id: int, data, operator: str) -> dict:
     anchor,version_id,target_key,revision,old=prepare_explanation(db,account_id,data)
-    if old is not None and old.status=="draft":
-        old.status="archived"
+    if old is not None and old.status==ReportExplanationStatus.DRAFT:
+        old.status=ReportExplanationStatus.ARCHIVED
 
     row = ReportExplanationDraft(
         account_id=account_id, anchor_key=anchor, version_id=version_id,
         warning_id=data.warning_id, baseline_decision_id=data.baseline_decision_id,
         target_key=target_key, title=data.title,
         body_markdown=data.body_markdown, body_plain=data.body_plain,
-        rule_ids=data.rule_ids, status='draft', revision=revision,
+        rule_ids=data.rule_ids, status=ReportExplanationStatus.DRAFT, revision=revision,
         supersedes_id=data.supersedes_id, created_by=operator,
     )
     db.add(row)
@@ -768,7 +769,7 @@ def update_explanation(db: Session, account_id: int, explanation_id: int, data) 
     from uow import begin_immediate
     begin_immediate(db)
     row = _load_explanation(db, account_id, explanation_id)
-    if row.status != 'draft':
+    if row.status != ReportExplanationStatus.DRAFT:
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': '只有 draft 状态可编辑；confirmed 后请新增修订'})
     if row.revision != data.expected_revision:
@@ -790,7 +791,7 @@ def require_confirmable_explanation(db: Session, account_id: int, explanation_id
                                      expected_revision: int) -> ReportExplanationDraft:
     """核对选定账本的一份草稿是否仍是用户刚读过的版本，不修改状态。"""
     row = _load_explanation(db, account_id, explanation_id)
-    if row.status != 'draft':
+    if row.status != ReportExplanationStatus.DRAFT:
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': '只有 draft 状态可确认'})
     if row.revision != expected_revision:
@@ -803,7 +804,7 @@ def confirm_explanation(db: Session, account_id: int, explanation_id: int,
     from uow import begin_immediate
     begin_immediate(db)
     row = require_confirmable_explanation(db, account_id, explanation_id, expected_revision)
-    row.status = 'confirmed'
+    row.status = ReportExplanationStatus.CONFIRMED
     row.confirmed_at = datetime.now()
     db.flush()
     return serialize_explanation(db, row)
@@ -811,8 +812,8 @@ def confirm_explanation(db: Session, account_id: int, explanation_id: int,
 
 def archive_explanation(db: Session, account_id: int, explanation_id: int) -> dict:
     row = _load_explanation(db, account_id, explanation_id)
-    changed = row.status != "archived"
-    row.status = 'archived'
+    changed = row.status != ReportExplanationStatus.ARCHIVED
+    row.status = ReportExplanationStatus.ARCHIVED
     db.flush()
     return serialize_explanation(db, row) | {"changed":changed}
 
@@ -847,7 +848,7 @@ def bind_anchor(db: Session, account_id: int, version_id: int) -> dict:
     for row in warnings:
         row.version_id = version.id
     drafts = db.query(ReportExplanationDraft).filter_by(
-        account_id=account_id, anchor_key=anchor, version_id=None, status='draft',
+        account_id=account_id, anchor_key=anchor, version_id=None, status=ReportExplanationStatus.DRAFT,
     ).all()
     for row in drafts:
         row.version_id = version.id

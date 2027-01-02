@@ -18,7 +18,7 @@ import uuid
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from database import Base
+from database import Base, attach_impact_observers
 
 
 def make_temp_file_db(prefix="t_", models_modules=("models", "models_finance")):
@@ -33,6 +33,8 @@ def make_temp_file_db(prefix="t_", models_modules=("models", "models_finance")):
     engine = create_engine(
         f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
     )
+    # 命令事务测试也必须观察真实 SQL，否则实际写入无法提供物理证据。
+    attach_impact_observers(engine)
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

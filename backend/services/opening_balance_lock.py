@@ -20,7 +20,7 @@ from operation_result import EntityType
 
 def posted_business_move_count(db: Session, account_id: int) -> int:
     """账套里已过账的业务凭证张数（不含期初凭证本身）。"""
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
 
     ledger_id = get_existing_ledger_id(db, account_id)
     if ledger_id is None:

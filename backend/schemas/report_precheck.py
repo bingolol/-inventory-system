@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from enums import ReportDifferenceScope
 
 PrecheckLevel = Literal['passed', 'pending', 'must_fix', 'explainable']
 PriorSource = Literal['saved_version', 'ledger', 'year_start']
@@ -66,7 +67,7 @@ class PrecheckCheck(BaseModel):
     missing_periods: list[MissingPeriod] = Field(default_factory=list)
     warning_id: int | None
     category: str | None
-    scope: Literal['ledger', 'external'] = 'ledger'
+    scope: Literal[ReportDifferenceScope.LEDGER, ReportDifferenceScope.EXTERNAL] = ReportDifferenceScope.LEDGER
     difference_policy: str | None = None
     sources: list[PrecheckSource] = Field(default_factory=list)
 

@@ -3,12 +3,14 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import combinations
 
+from enums import AccountMoveState
 from errors import BusinessError, ErrorCode
 from models import BankTransaction
 from models_bank import BankReconciliation, BankStatementLine, ReconciliationItem
 from models_finance import AccountMove
 from operation_result import EntityType
 from services.bank_statement_source import require_reconciliation_statement
+from services.bank_reconciliation_source import (ActualReconciliationBookBalance, assert_reconciliation_source_current)
 from services.accounting_periods import is_period_closed, get_ledger
 from utils.price import MONEY_TOLERANCE
 
@@ -59,7 +61,7 @@ def fee_receipt(db, account_id, item_id):
             or not item.resolved or matches!=[tx.id] or tx.is_reversed
             or tx.transaction_date_l1.date()!=day or tx.amount_l1!=amount or tx.bank_account_id!=rec.bank_account_id
             or tx.transaction_type!=("outflow" if direction=="out" else "inflow")
-            or db.query(AccountMove.id).filter_by(ledger_id=ledger.id,reversed_entry_id=voucher.id,state="posted").first()):
+            or db.query(AccountMove.id).filter_by(ledger_id=ledger.id,reversed_entry_id=voucher.id,state=AccountMoveState.POSTED).first()):
         _reject("手续费原次凭证和真实银行流水不一致，待核")
     return item,rec,line,voucher,tx
 
@@ -97,3 +99,61 @@ def require_unposted_fee(db,account_id,item_id):
             if (day-max(dates)).days<=3 and (max(dates)-min(dates)).days<=15 and abs(sum((tx.amount_l1 for tx in group),Decimal(0))-amount)<=MONEY_TOLERANCE:
                 _reject("原件可能与既有资金组合重复，先核对")
     return facts
+
+
+def select_fee_confirmation(cmd, db):
+    rec=db.query(BankReconciliation).filter_by(id=cmd.reconciliation_id,account_id=cmd.account_id).one_or_none()
+    item=db.get(ReconciliationItem,cmd.item_id)
+    if not rec or not item or item.reconciliation_id!=rec.id or item.source_ids!=[cmd.statement_line_id]:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"须指定本调节表唯一原银行流水行和调节项"})
+    return rec, item
+
+
+def fee_confirmation_facts(cmd, db, *, rec, item, actual_book: ActualReconciliationBookBalance):
+    stmt=assert_reconciliation_source_current(db,rec,actual_book=actual_book)
+    line=db.get(BankStatementLine,cmd.statement_line_id)
+    basis=(cmd.basis or "").strip()
+    direction="out" if line and line.amount_l1<0 else "in"
+    kind="bank_fee" if direction=="out" else "interest_income"
+    if (not line or line.statement_id!=stmt.id or not line.transaction_date_l1
+            or not stmt.period_start<=line.transaction_date_l1<=stmt.period_end or not line.amount_l1
+            or item.amount_l2!=abs(line.amount_l1) or item.direction!=direction
+            or item.item_type!=("bank_paid_not_book" if direction=="out" else "bank_received_not_book")
+            or cmd.fee_kind!=kind or not basis or not (cmd.operator or "").strip()
+            or basis.casefold()==(line.description or "").strip().casefold()
+            or basis.casefold() in {"手续费","管理费","利息","结息","fee","interest","service charge","bank fee"}):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"逐行确认需银行原件事实、金额方向、明确银行手续费或利息性质及依据"})
+    if item.fee_kind:
+        if (item.fee_kind,item.fee_basis,item.fee_confirmed_by)==(kind,basis,cmd.operator):
+            return rec,item,line,True
+        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,data={"details":"本原件已明确确认，不能改写原确认事实"})
+    if rec.status=="confirmed" or item.resolved or item.generated_move_id or line.matched_tx_ids:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"已确认、已登记或已匹配的原行不可重新分类"})
+    if is_period_closed(db,cmd.account_id,line.transaction_date_l1):
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED,data={"period":rec.period,"action":"明确银行手续费或利息性质"})
+    return rec,item,line,False
+
+
+def select_fee_parent_sources(cmd,db):
+    rec=db.query(BankReconciliation).filter_by(id=cmd.reconciliation_id,account_id=cmd.account_id).first()
+    if rec is None:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,data={"order_type":"调节表","order_id":cmd.reconciliation_id})
+    require_reconciliation_statement(db,rec)
+    pending=[]; existing=[]
+    for item in db.query(ReconciliationItem).filter_by(reconciliation_id=rec.id,action="generate_entry").filter(ReconciliationItem.fee_kind.is_not(None)).order_by(ReconciliationItem.id):
+        if item.resolved and not item.generated_move_id:continue
+        receipt=fee_receipt(db,cmd.account_id,item.id)
+        if receipt:
+            existing.append({"item_id":item.id,"voucher_id":receipt[3].id,"bank_transaction_id":receipt[4].id})
+        else:
+            pending.append(item)
+    if rec.superseded_by_id and (pending or not existing):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"历史调节表只读；不得生成凭证"})
+    return rec,pending,existing
+
+
+def fee_parent_sources(cmd,db, *, rec, pending, existing, actual_book: ActualReconciliationBookBalance | None):
+    if pending:
+        assert_reconciliation_source_current(db,rec,actual_book=actual_book)
+        for item in pending: require_unposted_fee(db,cmd.account_id,item.id)
+    return rec,pending,existing

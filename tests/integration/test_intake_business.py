@@ -9,11 +9,57 @@ from tests.factories import create_intake, complete_purchase, headers
 from factories import api_create_product, api_create_supplier, api_create_customer
 
 
-def _assistant_status(intake_id):
-    from mcp_server import tools
+@pytest.fixture(autouse=True)
+def isolated_intake_case(fresh_tables):
+    """Each scenario starts with its own real ledger and no prior intake or settlement."""
+    yield
+
+
+@pytest.fixture
+def assistant_session(db, monkeypatch):
+    """Use the same real synthetic login as HTTP, not an implicit account or actor."""
+    from errors import BusinessError, ErrorCode
+    from mcp_server import account_context, tools
+    from test_support.auth import test_auth_headers
+
+    monkeypatch.delenv("INVENTORY_MCP_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    with pytest.raises(BusinessError) as denied:
+        tools.get_connection_context({})
+    assert denied.value.code is ErrorCode.AUTH_REQUIRED
+
+    token = test_auth_headers(account_id=get_account_id(), db=db)["Authorization"]
+    db.rollback()
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", token.removeprefix("Bearer "))
+    assert tools.get_connection_context({})["current_account"] is None
+    return tools
+
+
+def _select_assistant(tools, account_id):
     identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account(discovered_test_selection(tools, {"account_id": get_account_id(), "instance_id": identity["instance_id"]}))
-    return tools.get_recording_status({"intake_id": intake_id})
+    selection = discovered_test_selection(tools, {"account_id": account_id,
+                                                   "instance_id": identity["instance_id"]})
+    selected = tools.set_current_account(selection)["current_account"]
+    assert selected["id"] == account_id
+    assert selected["ledger_uid"] == selection["ledger_uid"]
+
+
+def _assistant_status(intake_id, assistant_session):
+    _select_assistant(assistant_session, get_account_id())
+    return assistant_session.get_recording_status({"intake_id": intake_id})
+
+
+def _physical_rows(db):
+    """Read committed actual rows, not response counters, including audit and receipt records."""
+    from database import Base
+
+    assert not (db.new or db.dirty or db.deleted)
+    db.rollback()
+    return {name: tuple(tuple(row) for row in db.execute(table.select().order_by(*table.primary_key.columns)))
+            for name, table in sorted(Base.metadata.tables.items())}
 
 
 class TestSharedBusinessFacts:
@@ -101,7 +147,7 @@ class TestBusinessExecution:
 
 
 class TestFailedBusiness:
-    def test_execution_failure_is_retained_and_no_partial_order_or_duplicate_invoice(self, client):
+    def test_execution_failure_is_retained_and_no_partial_order_or_duplicate_invoice(self, client, assistant_session):
         intake_id, _ = complete_purchase(client, '失败保留.pdf')
         base = f'/api/intakes/{intake_id}/business'
         # 先用一张费用单据作为「另一张票」的落点，并在拍预演快照前建好：
@@ -130,7 +176,7 @@ class TestFailedBusiness:
         assert failed['status'] == 'failed'
         assert failed['result'] is None
         assert failed['last_error']['code'] == 'INVOICE_DUPLICATE_NUMBER'
-        status = _assistant_status(intake_id)
+        status = _assistant_status(intake_id, assistant_session)
         assert status['status'] == 'failed' and status['last_error']['code'] == 'INVOICE_DUPLICATE_NUMBER'
         assert client.get(base, headers=headers()).json()['last_error'] == failed['last_error']
         assert not client.get('/api/purchases', headers=headers()).json()['items']
@@ -211,7 +257,7 @@ class TestConfirmedFixedAsset:
 
 
 class TestExpenseEvidence:
-    def test_personal_rent_without_invoice_posts_only_confirmed_expense_and_advance(self, client):
+    def test_personal_rent_without_invoice_posts_only_confirmed_expense_and_advance(self, client, assistant_session):
         intake_id = create_intake(client, '虚构房租收据.pdf')
         base = f'/api/intakes/{intake_id}/business'
         saved = client.patch(base + '/facts', json={'expected_revision': 0, 'changes': {
@@ -228,7 +274,7 @@ class TestExpenseEvidence:
         assert executed['status'] == 'executed', executed
         assert executed['result']['business_type'] == 'expense'
         assert executed['result']['invoice_id'] is None
-        status = _assistant_status(intake_id)
+        status = _assistant_status(intake_id, assistant_session)
         assert status['status'] == 'recorded' and status['expense_id'] == executed['result']['business_id']
         assert status['amount'] == 1300
         entries = [(l['account_code'], l['debit'], l['credit'])
@@ -257,12 +303,40 @@ class TestConfirmationGuards:
         assert not client.get('/api/invoices', headers=headers()).json()['items']
 
 
+    def test_closed_period_stales_original_preview_and_rejects_new_financial_effects(self, client, db):
+        from models import Invoice, PurchaseOrder, PersonalAdvance, StockMove
+        from models_finance import AccountMove
+
+        intake_id, _ = complete_purchase(client, '关期后不重复入账.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        preview = client.post(base + '/preview', headers=headers())
+        assert preview.status_code == 200 and preview.json()['status'] == 'previewed', preview.text
+        closed = client.post('/api/finance/month-close', json={'period': '2026-09', 'require_confirm': True},
+                             headers=headers())
+        assert closed.status_code == 200, closed.text
+        period = client.get('/api/finance/month-close/preview', params={'period': '2026-09'}, headers=headers())
+        assert period.status_code == 200 and period.json()['closed_state']['closed'], period.text
+        before = _physical_rows(db)
+        stale = client.post(base + '/execute', json={'preview_token': preview.json()['preview_token']}, headers=headers())
+        assert stale.status_code == 409 and stale.json()['error']['code'] == 'INTAKE_PREVIEW_STALE', stale.text
+        assert _physical_rows(db) == before
+        # A fresh preview must consult the real closed period and return the
+        # true financial prohibition, not produce a new authorization token.
+        rejected = client.post(base + '/preview', headers=headers())
+        assert rejected.status_code == 200, rejected.text
+        failure = rejected.json()
+        assert failure['status'] == 'failed' and failure['preview_token'] is None
+        assert failure['last_error']['code'] == 'PERIOD_CLOSED', failure
+        after = _physical_rows(db)
+        for model in (Invoice, PurchaseOrder, PersonalAdvance, StockMove, AccountMove):
+            assert after[model.__tablename__] == before[model.__tablename__]
+
+
 class TestAssistantBusinessFacts:
-    def test_assistant_and_software_share_revision_preview_and_execution(self, client):
-        from mcp_server import tools
+    def test_assistant_and_software_share_revision_preview_and_execution(self, client, assistant_session):
+        tools = assistant_session
         intake_id, _ = complete_purchase(client, '助手共同确认.pdf')
-        identity = tools.get_connection_context({})['identity']
-        tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+        _select_assistant(tools, get_account_id())
         shared = tools.TOOL_HANDLERS['get_intake_business']({'intake_id': intake_id})
         assert shared['facts']['advancer_name'] == '虚构垫付人'
         assert not shared['missing_fields']
@@ -285,13 +359,12 @@ class TestAssistantBusinessFacts:
         names = {tool['name'] for tool in tools.TOOL_TEMPLATES}
         assert {'get_intake_business', 'save_intake_business_facts', 'preview_intake_business', 'execute_intake_business'} <= names
 
-    def test_assistant_preview_cannot_override_account_or_audit_operator(self, client):
+    def test_assistant_preview_cannot_override_account_or_audit_operator(self, client, assistant_session):
         import pytest
-        from mcp_server import tools
+        tools = assistant_session
         from errors import BusinessError
         intake_id, _ = complete_purchase(client, '助手参数约束.pdf')
-        identity = tools.get_connection_context({})['identity']
-        tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+        _select_assistant(tools, get_account_id())
         with pytest.raises(BusinessError) as failure:
             tools.TOOL_HANDLERS['preview_intake_business']({'intake_id': intake_id, 'operator': 'user'})
         assert failure.value.code.value == 'INTAKE_PARAMETERS_INVALID'
@@ -350,22 +423,102 @@ class TestSupplierClearing:
 
 
 class TestConcurrentConfirmation:
-    def test_two_executions_of_same_preview_create_one_business(self, client):
+    def test_two_executions_of_same_preview_create_one_business(self, client, db):
         from concurrent.futures import ThreadPoolExecutor
-        intake_id, _ = complete_purchase(client, '重复点击.pdf')
+        from threading import Barrier, Lock
+
+        from sqlalchemy import event
+
+        from database import SessionLocal
+        from models import Invoice, Inventory, OperationLog, PersonalAdvance, PurchaseOrder, StockMove
+        from models_finance import AccountMove
+
+        intake_id, product_id = complete_purchase(client, '重复点击.pdf')
         base = f'/api/intakes/{intake_id}/business'
-        preview = client.post(base + '/preview', headers=headers()).json()
+        preview_response = client.post(base + '/preview', headers=headers())
+        assert preview_response.status_code == 200, preview_response.text
+        preview = preview_response.json()
+        assert preview['status'] == 'previewed' and preview['preview_token']
         request_headers = headers()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            responses = list(pool.map(lambda _: client.post(base + '/execute',
-                json={'preview_token': preview['preview_token']}, headers=request_headers), range(2)))
-        assert any(response.status_code == 200 and response.json()['status'] == 'executed' for response in responses)
-        # 钉住「确实发生过一次 409」：只写 `all(... in (200, 409))` 时，
-        # 两次都 200 也能过——那说明并发保护根本没起作用
-        codes = sorted(response.status_code for response in responses)
-        assert codes == [200, 409], [r.text for r in responses]
+        with SessionLocal() as app_session:
+            engine = app_session.get_bind()
+        both_attempted = Barrier(2, timeout=10)
+        lock = Lock()
+        arrivals, acquired = [], []
+        writes = {}
+
+        def before_execute(conn, cursor, statement, *unused):
+            if statement == 'BEGIN IMMEDIATE':
+                with lock:
+                    arrivals.append(conn)
+                # Both real HTTP workers reach the physical writer lock before
+                # either runs business commands. No mocked business result.
+                both_attempted.wait()
+
+        def after_execute(conn, cursor, statement, parameters, context, executemany):
+            with lock:
+                if statement == 'BEGIN IMMEDIATE':
+                    acquired.append(conn)
+                elif (context.isinsert or context.isupdate or context.isdelete
+                      or statement.lstrip().split()[0].upper() in {'INSERT', 'UPDATE', 'DELETE', 'REPLACE'}):
+                    writes.setdefault(conn, []).append(statement)
+
+        event.listen(engine, 'before_cursor_execute', before_execute)
+        event.listen(engine, 'after_cursor_execute', after_execute)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = list(pool.map(lambda _: client.post(base + '/execute',
+                    json={'preview_token': preview['preview_token']}, headers=request_headers), range(2)))
+        finally:
+            event.remove(engine, 'after_cursor_execute', after_execute)
+            event.remove(engine, 'before_cursor_execute', before_execute)
+        # The serialized follower is a successful exact replay, not a second
+        # execution. Inspect its physical connection: no INSERT/UPDATE/DELETE.
+        assert len(arrivals) == len(acquired) == 2 and set(arrivals) == set(acquired)
+        assert acquired[0] is not acquired[1]
+        assert set(writes) == {acquired[0]} and writes[acquired[0]]
+        assert [response.status_code for response in responses] == [200, 200], [r.text for r in responses]
+        first, replay = [response.json() for response in responses]
+        assert first['status'] == replay['status'] == 'executed'
+        assert first['result'] == replay['result']
+        result = first['result']
+        assert result['is_preview'] is False
+        assert result['invoice_id'] > 0 and result['business_id'] > 0 and result['personal_advance_id'] > 0
+        assert len(result['vouchers']) == 2
+        assert result['inventory_changes'] == [{'product_id': product_id, 'quantity': 2, 'value': '113.00'}]
         assert len(client.get('/api/invoices', headers=headers()).json()['items']) == 1
         assert len(client.get('/api/purchases', headers=headers()).json()['items']) == 1
+        aid = get_account_id()
+        db.expire_all()
+        invoice, = db.query(Invoice).filter_by(account_id=aid).all()
+        purchase, = db.query(PurchaseOrder).filter_by(account_id=aid).all()
+        advance, = db.query(PersonalAdvance).filter_by(account_id=aid).all()
+        stock, = db.query(Inventory).filter_by(account_id=aid, product_id=product_id).all()
+        movement, = db.query(StockMove).filter_by(account_id=aid, product_id=product_id).all()
+        assert (invoice.id, purchase.id, advance.id) == (
+            result['invoice_id'], result['business_id'], result['personal_advance_id'])
+        assert (invoice.related_order_type, invoice.related_order_id) == ('purchase_order', purchase.id)
+        # Settlement amount is an explicitly confirmed input (not a derived
+        # cost): the intake sends f.settlement_amount to CreatePersonalAdvance.
+        assert (advance.settled_entity_type, advance.settled_entity_id, advance.amount_l1, advance.amount_l2) == (
+            'purchase_order', purchase.id, Decimal('113'), None)
+        read_advance = client.get(f'/api/personal-advances/{advance.id}', headers=headers())
+        assert read_advance.status_code == 200, read_advance.text
+        assert Decimal(str(read_advance.json()['amount'])) == Decimal('113')
+        assert (stock.quantity_l4, stock.total_value_l4) == (2, Decimal('113'))
+        assert (movement.source_type, movement.source_id, movement.quantity_l1, movement.total_cost_l2) == (
+            'purchase_order', purchase.id, 2, Decimal('113'))
+        assert {move.id for move in db.query(AccountMove).all()} == {v['id'] for v in result['vouchers']}
+        assert db.query(OperationLog).filter_by(account_id=aid, entity_type='invoice_intake',
+                                                entity_id=intake_id, operation='execute').count() == 1
+        before = _physical_rows(db)
+        same = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=request_headers)
+        assert same.status_code == 200 and same.json()['result'] == result, same.text
+        assert _physical_rows(db) == before
+        unrelated = client.post(base + '/execute', json={'preview_token': 'another-original-token'}, headers=request_headers)
+        assert unrelated.status_code == 409, unrelated.text
+        assert unrelated.json()['error']['code'] == 'INTAKE_PREVIEW_STALE'
+        assert _physical_rows(db) == before
 
     def test_first_confirmation_from_two_clients_does_not_overwrite_or_crash(self, client):
         from concurrent.futures import ThreadPoolExecutor
@@ -437,7 +590,14 @@ class TestConcurrentConfirmation:
         intake_id = create_intake(client, f'首次确认写锁-{configured_ms}.pdf')
         base = f'/api/intakes/{intake_id}/business'
         h = headers()
-        engine = db.get_bind()
+        from database import SessionLocal
+
+        # Inspect precisely the engine used by the actual HTTP handler, not the
+        # independent fixture reader which never checks out its connections.
+        with SessionLocal() as app_session:
+            engine = app_session.get_bind()
+        assert engine is not db.get_bind()
+        assert engine.url.database == db.get_bind().url.database
         old_timeouts = {}
         checked_out_begins = set()
         wait_at_begin, wait_at_return = [], []
@@ -476,8 +636,10 @@ class TestConcurrentConfirmation:
                 holder.rollback()
             assert busy.status_code == 503, busy.text
             assert busy.json()['error']['code'] == 'INTAKE_FACTS_BUSY'
-            if configured_ms == 30000:
-                assert 1.8 <= waited < 6, waited
+            # Both configured waits must be observed. A 40ms pool must not be
+            # silently raised to the 2s cap used by a 30s pool.
+            minimum, maximum = (1.8, 6) if configured_ms == 30000 else (0.02, 1.8)
+            assert minimum <= waited < maximum, waited
             # 松锁后确认仍是零写；后续是用户明确发起的新请求，不是后台重放。
             assert client.get(base, headers=h).json()['revision'] == 0
             assert db.query(IntakeBusiness).filter_by(intake_id=intake_id).count() == 0
@@ -499,78 +661,132 @@ class TestConcurrentConfirmation:
     def test_stale_outer_snapshot_aborts_entire_transaction_without_replay(self, client, db):
         from concurrent.futures import ThreadPoolExecutor
 
+        import database
         from commands.base import dispatch
         from commands.intake_business_commands import SaveIntakeBusinessFacts
         from errors import BusinessError, ErrorCode
-        from models import IntakeBusiness, OperationLog
-        from uow import unit_of_work
+        from instance_identity import get_runtime_identity
+        from ledger_authority import bind_ledger_authority, ledger_authority_scope
+        from ledger_identity import ledger_write_scope
+        from models import Account, IntakeBusiness, OperationLog
+        from test_support.auth import test_auth_headers
+        from uow import command_batch_scope, unit_of_work
 
         intake_id = create_intake(client, '外层旧快照.pdf')
+        next_id = create_intake(client, '回滚后下一次真实确认.pdf')
         account_id = get_account_id()
         h = headers()
         base = f'/api/intakes/{intake_id}/business'
+        # Preserve the already committed, unrelated fixture evidence from
+        # before the failed transaction; it must never be rolled back.
         saved_op = OperationLog(account_id=account_id, operator='user', entity_type='invoice_intake',
                                 entity_id=intake_id, operation='fixture_committed')
         db.add(saved_op)
         db.commit()
-
-        with pytest.raises(BusinessError) as aborted:
-            with unit_of_work(db):
-                db.connection().exec_driver_sql('BEGIN DEFERRED')
-                assert db.query(IntakeBusiness).filter_by(intake_id=intake_id).first() is None
-                # 独立线程不继承此 pytest 线程的 UoW 上下文。
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    winner = pool.submit(client.patch, base + '/facts',
-                        json={'expected_revision': 0, 'changes': {'advancer_name': '虚构赢家'}}, headers=h).result()
-                assert winner.status_code == 200, winner.text
-                db.add(OperationLog(account_id=account_id, operator='user', entity_type='invoice_intake',
+        book = db.get(Account, account_id)
+        token = test_auth_headers(account_id=account_id, db=db)['Authorization'].removeprefix('Bearer ')
+        scope = bind_ledger_authority(account_id, book.ledger_uid,
+                                      get_runtime_identity()['instance_id'], token,
+                                      lifecycle_revision=book.lifecycle_revision)
+        binding = (account_id, book.ledger_uid)
+        db.rollback()
+        # The stale outer transaction must use the physical guarded application
+        # session and the genuine authority envelope, including normal nested
+        # command-batch admission. It cannot use the bare fixture reader.
+        permission = database._request_write_perm.set(True)
+        try:
+            with database.SessionLocal() as app_db, ledger_authority_scope(scope), ledger_write_scope(binding):
+                with pytest.raises(BusinessError) as aborted:
+                    with unit_of_work(app_db), command_batch_scope(app_db):
+                        connection = app_db.connection()
+                        assert connection.engine is not db.get_bind()
+                        assert connection.engine.url.database == db.get_bind().url.database
+                        assert connection.exec_driver_sql('PRAGMA journal_mode').scalar_one() == 'wal'
+                        connection.exec_driver_sql('BEGIN DEFERRED')
+                        assert app_db.query(IntakeBusiness).filter_by(intake_id=intake_id).first() is None
+                        # Independent thread: the genuine HTTP winner commits while
+                        # the original physical connection has a stale snapshot.
+                        with ThreadPoolExecutor(max_workers=1) as pool:
+                            winner = pool.submit(client.patch, base + '/facts',
+                                json={'expected_revision': 0, 'changes': {'advancer_name': '虚构赢家'}}, headers=h).result()
+                        assert winner.status_code == 200, winner.text
+                        app_db.add(OperationLog(account_id=account_id, operator='user', entity_type='invoice_intake',
                                     entity_id=intake_id, operation='fixture_uncommitted'))
-                command = SaveIntakeBusinessFacts(account_id=account_id, operator='user', intake_id=intake_id,
-                    expected_revision=0, changes={'advancer_name': '虚构输家'})
-                with pytest.raises(BusinessError) as caught:
-                    dispatch(command, db)
-                assert caught.value.code == ErrorCode.INTAKE_FACTS_BUSY
-                assert getattr(caught.value.__cause__.orig, 'sqlite_errorname', 'SQLITE_BUSY_SNAPSHOT') == (
-                    'SQLITE_BUSY_SNAPSHOT')
-                # 即使外层捕获错误并继续，不能再次派发或把新写入与失败操作分开提交。
-                with pytest.raises(BusinessError) as prevented:
-                    dispatch(command, db)
-                assert prevented.value is caught.value
-        assert aborted.value is caught.value and not db.in_transaction() and not db.new
+                        command = SaveIntakeBusinessFacts(account_id=account_id, operator='user', intake_id=intake_id,
+                            expected_revision=0, changes={'advancer_name': '虚构输家'})
+                        with pytest.raises(BusinessError) as caught:
+                            dispatch(command, app_db)
+                        assert caught.value.code == ErrorCode.INTAKE_FACTS_BUSY
+                        assert caught.value.__cause__.orig.sqlite_errorname == 'SQLITE_BUSY_SNAPSHOT'
+                        # Catching the error cannot restore commit permission or
+                        # rerun the original losing command in the outer transaction.
+                        with pytest.raises(BusinessError) as prevented:
+                            dispatch(command, app_db)
+                        assert prevented.value is caught.value
+                assert aborted.value is caught.value and not app_db.in_transaction() and not app_db.new
 
-        with unit_of_work(db):
-            db.add(OperationLog(account_id=account_id, operator='user', entity_type='invoice_intake',
-                                entity_id=intake_id, operation='fixture_new_transaction'))
+                # A distinct genuine operation in a fresh command transaction on
+                # the same session may commit after the failed transaction is gone.
+                new_result = dispatch(SaveIntakeBusinessFacts(account_id=account_id, operator='user', intake_id=next_id,
+                    expected_revision=0, changes={'advancer_name': '虚构新事务'}), app_db)
+                assert new_result.revision == 1 and new_result.facts['advancer_name'] == '虚构新事务'
+        finally:
+            database._request_write_perm.reset(permission)
 
+        db.expire_all()
         saved, = db.query(IntakeBusiness).filter_by(intake_id=intake_id).all()
         assert saved.facts == winner.json()['facts'] and saved.revision == 1 and len(saved.history) == 1
         operations = db.query(OperationLog.operation).filter_by(entity_type='invoice_intake', entity_id=intake_id)
         operations = [name for (name,) in operations]
         assert operations.count('confirm_facts') == 1
-        assert 'fixture_committed' in operations and 'fixture_new_transaction' in operations
-        assert 'fixture_uncommitted' not in operations
+        assert 'fixture_committed' in operations and 'fixture_uncommitted' not in operations
+        new_saved, = db.query(IntakeBusiness).filter_by(intake_id=next_id).all()
+        assert new_saved.facts['advancer_name'] == '虚构新事务' and new_saved.revision == 1
+        assert db.query(OperationLog).filter_by(account_id=account_id, entity_type='invoice_intake',
+                    entity_id=next_id, operation='confirm_facts').count() == 1
 
     def test_first_confirmation_rolls_back_if_audit_write_fails(self, client, db, monkeypatch):
         import sqlite3
 
         from sqlalchemy.exc import OperationalError
 
-        from commands import intake_business_commands as intake_commands
-        from models import IntakeBusiness
+        from crud import base as audit_sink
+        from models import IntakeBusiness, OperationLog
 
         intake_id = create_intake(client, '首次确认审计失败.pdf')
         h = headers()
+        operation = f'/api/intakes/{intake_id}/business/facts'
+        payload = {'expected_revision': 0, 'changes': {'advancer_name': '虚构甲'}}
+        real_log_op = audit_sink.log_op
+        observed = []
 
-        def fail_audit(*args, **kwargs):
+        def fail_audit(session, account_id, action, entity_type, entity_id, *args, **kwargs):
+            # Fail after the real common audit sink flushed the factual row
+            # and its audit entry, not before writing or at an obsolete helper.
+            assert session.get_bind() is not db.get_bind()
+            assert (action, entity_type, entity_id) == ('confirm_facts', 'invoice_intake', intake_id)
+            saved = session.query(IntakeBusiness).filter_by(intake_id=intake_id).one()
+            assert saved.revision == 1 and saved.facts['advancer_name'] == '虚构甲'
+            real_log_op(session, account_id, action, entity_type, entity_id, *args, **kwargs)
+            assert session.query(OperationLog).filter_by(account_id=account_id,
+                entity_type='invoice_intake', entity_id=intake_id, operation='confirm_facts').count() == 1
+            observed.append(saved.id)
             raise OperationalError('fixture: audit write', {}, sqlite3.OperationalError('disk I/O error'))
 
-        monkeypatch.setattr(intake_commands, 'log_op', fail_audit)
-        failed = client.patch(f'/api/intakes/{intake_id}/business/facts',
-            json={'expected_revision': 0, 'changes': {'advancer_name': '虚构甲'}},
-            headers=h)
+        before = _physical_rows(db)
+        with monkeypatch.context() as fault:
+            fault.setattr(audit_sink, 'log_op', fail_audit)
+            failed = client.patch(operation, json=payload, headers=h)
+        assert len(observed) == 1
         assert failed.status_code == 500, failed.text
         assert failed.json()['error']['code'] == 'INTERNAL_ERROR'
         assert db.query(IntakeBusiness).filter_by(intake_id=intake_id).count() == 0
+        assert _physical_rows(db) == before
+        saved = client.patch(operation, json=payload, headers=h)
+        assert saved.status_code == 200 and saved.json()['revision'] == 1, saved.text
+        assert db.query(IntakeBusiness).filter_by(intake_id=intake_id).count() == 1
+        assert db.query(OperationLog).filter_by(account_id=get_account_id(), entity_type='invoice_intake',
+            entity_id=intake_id, operation='confirm_facts').count() == 1
 
 
 class TestMaterialClassification:
@@ -604,17 +820,17 @@ class TestMaterialClassification:
 
 
 class TestPreviewAccountScope:
-    def test_reconnect_detects_stale_preview_without_consuming_it(self, client):
+    def test_reconnect_detects_stale_preview_without_consuming_it(self, client, assistant_session):
         intake_id, _ = complete_purchase(client, '断线时账本变动.pdf')
         base = f'/api/intakes/{intake_id}/business'
         preview = client.post(base + '/preview', headers=headers()).json()
-        assert _assistant_status(intake_id)['status'] == 'previewed'
+        assert _assistant_status(intake_id, assistant_session)['status'] == 'previewed'
         expense = client.post('/api/expenses', json={
             'category': '办公用品', 'functional_category': '管理费用', 'amount': '100.00',
             'expense_date': '2026-10-02', 'payment_method': 'company',
         }, headers=headers())
         assert expense.status_code == 200, expense.text
-        assert _assistant_status(intake_id)['status'] == 'stale'
+        assert _assistant_status(intake_id, assistant_session)['status'] == 'stale'
         assert client.get(base, headers=headers()).json()['preview_token'] == preview['preview_token']
         assert client.post(base + '/execute', json={'preview_token': preview['preview_token']},
                            headers=headers()).status_code == 409
@@ -685,24 +901,27 @@ class TestConfirmedInputTax:
 
 
 class TestBusinessOwnership:
-    def test_software_and_assistant_cannot_read_or_change_another_accounts_facts(self, client):
+    def test_software_and_assistant_cannot_read_or_change_another_accounts_facts(self, client, assistant_session):
         import pytest
         from errors import BusinessError
-        from mcp_server import tools
+        tools = assistant_session
         intake_id, _ = complete_purchase(client, '事实账本边界.pdf')
         other = client.post('/api/accounts', json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构另一个账本', 'code': 'fictional-business-other', 'type': 'company'}, headers=headers())
         assert other.status_code == 200, other.text
         other_id = other.json()['id']
         other_headers = make_headers(operator='user', account_id=other_id)
         base = f'/api/intakes/{intake_id}/business'
+        owner_before = client.get(base, headers=headers())
+        assert owner_before.status_code == 200, owner_before.text
+        _select_assistant(tools, get_account_id())
+        assert tools.TOOL_HANDLERS['get_intake_business']({'intake_id': intake_id})['facts'] == owner_before.json()['facts']
         for method, path, body in [
             ('GET', base, None), ('PATCH', base + '/facts', {'expected_revision': 0, 'changes': {}}),
             ('POST', base + '/preview', None), ('POST', base + '/execute', {'preview_token': 'other'}),
         ]:
             response = client.request(method, path, json=body, headers=other_headers)
             assert response.status_code == 404, response.text
-        identity = tools.get_connection_context({})['identity']
-        tools.set_current_account(discovered_test_selection(tools, {'account_id': other_id, 'instance_id': identity['instance_id']}))
+        _select_assistant(tools, other_id)
         try:
             for name, extra in [
                 ('get_intake_business', {}), ('save_intake_business_facts', {'expected_revision': 0, 'changes': {}}),
@@ -712,10 +931,14 @@ class TestBusinessOwnership:
                     tools.TOOL_HANDLERS[name]({'intake_id': intake_id, **extra})
                 assert failure.value.code.value == 'INTAKE_NOT_FOUND'
         finally:
-            tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+            _select_assistant(tools, get_account_id())
+        owner_after = client.get(base, headers=headers())
+        assert owner_after.status_code == 200, owner_after.text
+        assert owner_after.json() == owner_before.json()
+        assert tools.TOOL_HANDLERS['get_intake_business']({'intake_id': intake_id})['facts'] == owner_before.json()['facts']
 
 
-def test_status_missing_tax_rate_matches_business_preview(client):
+def test_status_missing_tax_rate_matches_business_preview(client, assistant_session):
     intake_id = create_intake(client, "费用缺税率.pdf")
     base = f"/api/intakes/{intake_id}"
     draft = client.patch(base, json={
@@ -731,7 +954,7 @@ def test_status_missing_tax_rate_matches_business_preview(client):
         "settlement": "unpaid",
     }}, headers=headers())
     assert saved.status_code == 200 and not saved.json()["missing_fields"], saved.text
-    fields = _assistant_status(intake_id)["missing_face_fields"]
+    fields = _assistant_status(intake_id, assistant_session)["missing_face_fields"]
     preview = client.post(base + "/business/preview", headers=headers()).json()
     assert preview["last_error"]["data"]["missing_fields"] == ["tax_rate"]
     assert fields == ["tax_rate"]

@@ -4,6 +4,8 @@ from decimal import Decimal
 
 import pytest
 
+from errors import BusinessError, ErrorCode
+
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from schemas.report_contract import ReportExplanationDraftRequest
@@ -47,11 +49,11 @@ def _seed_report(db):
     return current_report(db, 1, 'monthly', '2026-09-30')
 
 
-def _warning(db, *, row_code, check_code, field_label, source_text, category='must_fix'):
+def _warning(db, *, row_code, column_code, check_code, field_label, source_text, category='must_fix'):
     warning, _created = report_contract.upsert_internal_warning(
         db, 1, anchor=ANCHOR, report_type='monthly',
         period_start=PERIOD[0], period_end=PERIOD[1], version_id=None,
-        check_code=check_code, row_code=row_code, column_code='end_amount',
+        check_code=check_code, row_code=row_code, column_code=column_code,
         field_label=field_label, current_value=None, expected_value=None,
         source_text=source_text, category=category,
     )
@@ -74,7 +76,7 @@ def _trace(db, warning, **kwargs):
 
 def test_missing_depreciation_warning_trace_uses_warning_source(db, report):
     warning = _warning(
-        db, row_code='IS-0', check_code='missing_depreciation',
+        db, row_code='IS-0', column_code='period_amount', check_code='missing_depreciation',
         field_label='联想Q7显示器',
         source_text='缺少折旧流水：2026-07、2026-08；请审阅资产并通过正式计提入口处理',
     )
@@ -93,7 +95,7 @@ def test_missing_depreciation_warning_trace_uses_warning_source(db, report):
 
 def test_opening_balance_warning_trace_uses_warning_source(db, report):
     warning = _warning(
-        db, row_code='BS-0', check_code='opening_balance_check',
+        db, row_code='BS-0', column_code='end_amount', check_code='opening_balance_check',
         field_label='年初余额核对',
         source_text='没有 2025-12-31 的年度报表保存版本，年初余额不能判定为通过；请先保存上一年度年报，或记录决定',
     )
@@ -111,7 +113,7 @@ def test_opening_balance_warning_trace_uses_warning_source(db, report):
 
 def test_warning_draft_for_synthetic_row_does_not_use_line_zero(db, report):
     warning = _warning(
-        db, row_code='IS-0', check_code='missing_depreciation',
+        db, row_code='IS-0', column_code='period_amount', check_code='missing_depreciation',
         field_label='联想Q7显示器',
         source_text='缺少折旧流水：2026-07、2026-08；请审阅资产并通过正式计提入口处理',
     )
@@ -126,11 +128,15 @@ def test_warning_draft_for_synthetic_row_does_not_use_line_zero(db, report):
     assert '税务网页提示' not in preview['body_plain']
     assert '第0行' not in preview['body_plain']
     assert preview['target_key'] == 'income_statement:IS-0'
+    # A different valid column of the same statement is still a different target.
+    with pytest.raises(BusinessError) as exc:
+        _trace(db, warning, column='cumulative_amount')
+    assert exc.value.code == ErrorCode.REPORT_TRACE_INVALID
 
 
 def test_real_row_still_uses_normal_trace_when_warning_id_present(db, report):
     warning = _warning(
-        db, row_code='BS-36', check_code='expense_detail_classification_missing',
+        db, row_code='BS-36', column_code='end_amount', check_code='expense_detail_classification_missing',
         field_label='应交税费',
         source_text='测试警告',
     )

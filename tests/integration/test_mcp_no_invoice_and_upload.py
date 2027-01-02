@@ -4,30 +4,52 @@
 分别走 CreateInvoiceIntake + ExtractInvoiceIntake、CreateNoInvoicePurchase、
 CreateNoInvoiceSale，不另写一套业务逻辑；会话、事务与写权限由 tool_dispatcher 提供。
 """
+import asyncio
+import json
 import uuid
+from pathlib import Path
 
 import pytest
 
+import database
 import models
 from errors import BusinessError, ErrorCode
 from helpers import assert_tools_registered, get_account_id
+from test_support.auth import ensure_test_user, issue_test_token
 
 
 @pytest.fixture
-def mcp(client, db):
-    """选中默认账本，返回 (tools 模块, 集成层 db 会话)。"""
+def mcp(client, db, monkeypatch):
+    """用真实普通成员凭据及发现到的永久代际，显式选择独立合成账套。"""
     from mcp_server import account_context, tools
 
-    context = tools.get_connection_context({})
     account_id = get_account_id()
-    uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == account_id)
-    tools.set_current_account({"account_id": account_id,
-                               "instance_id": context["identity"]["instance_id"], "ledger_uid": uid})
-    try:
-        yield tools, db
-    finally:
-        account_context._current_account_id = 0
-        account_context._current_ledger_uid = None
+    user = ensure_test_user(db, account_id=account_id, username="mcp-no-invoice-member", role="user")
+    assert user.account_id == account_id and user.role == "user"
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", issue_test_token(db, user))
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    context = tools.get_connection_context({})
+    assert context["current_account"] is None
+    book, = context["accounts"]
+    assert book["id"] == account_id and len(book["ledger_uid"]) == 32
+    selected = tools.set_current_account({
+        "account_id": account_id, "instance_id": context["identity"]["instance_id"],
+        "ledger_uid": book["ledger_uid"],
+    })
+    assert selected["ok"] and selected["current_account"] == book
+    return tools, db
+
+
+def _all_table_snapshot(db):
+    db.expire_all()
+    return tuple(
+        (table.name, tuple(tuple(row) for row in db.execute(
+            table.select().order_by(*table.primary_key.columns))))
+        for table in database.Base.metadata.sorted_tables
+    )
 
 
 def _supplier_id(tools, name):
@@ -252,6 +274,7 @@ def test_no_invoice_sale_preview_validates_product_and_rolls_back(mcp):
     args = _service_sale_args(tools)
     before = _posted_counts(db)
     notes_before = (db.query(models.OperationLog).count(), db.query(models.AuditLog).count())
+    all_before = _all_table_snapshot(db)
 
     bad = {**args, "items": [{"product_id": 999999, "quantity": 1, "gross_unit_price": "240.00"}]}
     with pytest.raises(BusinessError) as excinfo:
@@ -259,6 +282,7 @@ def test_no_invoice_sale_preview_validates_product_and_rolls_back(mcp):
     assert excinfo.value.code is ErrorCode.PRODUCT_NOT_FOUND
     assert _posted_counts(db) == before
     assert (db.query(models.OperationLog).count(), db.query(models.AuditLog).count()) == notes_before
+    assert _all_table_snapshot(db) == all_before
 
     preview = tools.create_no_invoice_sale({**args, "dry_run": True})
     assert preview["dry_run"] is True
@@ -267,6 +291,7 @@ def test_no_invoice_sale_preview_validates_product_and_rolls_back(mcp):
     assert "sale_id" not in preview
     assert _posted_counts(db) == before
     assert (db.query(models.OperationLog).count(), db.query(models.AuditLog).count()) == notes_before
+    assert _all_table_snapshot(db) == all_before
 
 
 @pytest.mark.parametrize("status", ["paid", "partial"])
@@ -317,33 +342,38 @@ def test_no_invoice_company_receipt_requires_explicit_bank_and_replays_once(mcp)
 
 
 @pytest.mark.parametrize("foreign_bank", [False, True])
-def test_receipt_preview_and_submit_reject_invalid_bank_in_same_way(mcp, foreign_bank):
+def test_receipt_preview_and_submit_reject_invalid_bank_in_same_way(mcp, foreign_bank, client):
     tools, db = mcp
     sale_id = tools.create_no_invoice_sale(_service_sale_args(tools))["result"]["entity_id"]
     bank_id = 999999
     if foreign_bank:
-        other = models.Account(
-            name="模拟备选账本", code=_key("bank-book"), type="company",
-            taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3="city",
-        )
-        db.add(other)
-        db.flush()
-        bank = models.BankAccount(account_id=other.id, bank_name="模拟异账银行",
-                                  account_number="TEST-FOREIGN", balance_l4=0)
-        db.add(bank)
-        db.commit()
-        bank_id = bank.id
+        account = client.post("/api/accounts", json={
+            "name": "模拟备选账本", "code": _key("bank-book"), "type": "company",
+            "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+        })
+        assert account.status_code == 200, account.text
+        book = account.json()
+        bank = client.post("/api/bank-accounts", headers={
+            "X-Account-ID": str(book["id"]), "X-Ledger-UID": book["ledger_uid"],
+        }, json={"bank_name": "模拟异账银行", "account_number": "TEST-FOREIGN", "balance": "0"})
+        assert bank.status_code == 200, bank.text
+        bank_id = bank.json()["id"]
+        assert bank.json()["account_id"] == book["id"] != get_account_id()
+    else:
+        assert db.get(models.BankAccount, bank_id) is None  # distinct missing-ID control
     args = {
         "sale_order_id": sale_id, "amount": 240, "receipt_date": "2026-06-02",
         "receipt_method": "company", "bank_account_id": bank_id,
         "idempotency_key": _key("mcp-invalid-bank"),
     }
     before = _posted_counts(db)
+    all_before = _all_table_snapshot(db)
     for dry_run in (True, False):
         with pytest.raises(BusinessError) as excinfo:
             tools.create_receipt({**args, "dry_run": dry_run})
         assert excinfo.value.code is ErrorCode.BANK_ACCOUNT_NOT_FOUND
         assert _posted_counts(db) == before
+        assert _all_table_snapshot(db) == all_before
 
 
 def test_no_invoice_sale_replay_matches_original_facts_even_after_receipt(mcp):
@@ -441,9 +471,6 @@ def test_no_invoice_sale_preview_rolls_back_inventory_and_finance(mcp):
     assert db.query(models.Inventory).filter_by(product_id=product).one().quantity_l4 == costs_before
 
 def test_receipt_method_guidance_for_verified_company_wechat(mcp):
-    import asyncio
-    import json
-
     from enums import PAYMENT_METHOD_VALUES
     from mcp_server import server
 
@@ -474,3 +501,59 @@ def test_receipt_method_guidance_for_verified_company_wechat(mcp):
     preview = call("company")
     assert preview["ok"] and preview["dry_run"] and preview["bank_account_id"] == bank_id
     assert preview["receipt_method"] == "company" and _posted_counts(db) == before
+
+
+def test_unauthenticated_or_unselected_mcp_cannot_upload_or_post(mcp, monkeypatch, tmp_path):
+    from mcp_server import account_context, server
+    from workspace import get_pdfs_dir, get_test_run_id
+
+    tools, db = mcp
+    sale = _service_sale_args(tools)
+    supplier_id = _supplier_id(tools, "模拟未授权采购供应商")
+    product_id = _product_id(tools, _key("MCP-UNAUTHORIZED-STOCK"))
+    purchase = {
+        "supplier_id": supplier_id, "business_date": "2026-06-01",
+        "payment_method": "company", "payment_status": "unpaid", "purpose": "resale",
+        "items": [{"product_id": product_id, "quantity": 1, "unit_price": "10.00"}],
+        "idempotency_key": _key("mcp-unauthorized-purchase"),
+    }
+    original = tmp_path / "isolated-authorization.pdf"
+    original.write_bytes(b"%PDF-1.4 fictional isolated authentication test")
+    assert get_test_run_id()
+    selected = tools.get_connection_context({})["current_account"]
+    pdf_dir = Path(get_pdfs_dir()) / selected["ledger_uid"]
+    files_before = tuple(sorted(p.name for p in pdf_dir.glob("*")))
+    before = _all_table_snapshot(db)
+    requests = (
+        ("upload_invoice_intake", {"file_path": str(original)}),
+        ("create_no_invoice_sale", sale),
+        ("create_no_invoice_sale", {**sale, "dry_run": True}),
+        ("create_no_invoice_purchase", purchase),
+        ("create_no_invoice_purchase", {**purchase, "dry_run": True}),
+    )
+
+    def reject_all(code):
+        for name, arguments in requests:
+            result = asyncio.run(server.call_tool(name, dict(arguments)))
+            assert result.isError
+            payload = json.loads(result.content[0].text)
+            assert payload["ok"] is False and payload["error"]["code"] == code
+            assert "confirm_token" not in payload
+            assert _all_table_snapshot(db) == before
+            assert tuple(sorted(p.name for p in pdf_dir.glob("*"))) == files_before
+
+    with monkeypatch.context() as anonymous:
+        anonymous.delenv("INVENTORY_MCP_ACCESS_TOKEN")
+        reject_all("AUTH_REQUIRED")
+    with monkeypatch.context() as unselected:
+        unselected.setattr(account_context, "_current_account_id", 0)
+        unselected.setattr(account_context, "_current_ledger_uid", None)
+        unselected.setattr(account_context, "_current_lifecycle_revision", None)
+        reject_all("ACCOUNT_SELECTION_REQUIRED")
+
+    # 同一真实会话恢复后的合法预演确实到达业务入口，而不因拒绝损坏选择。
+    assert tools.get_connection_context({})["current_account"] == selected
+    preview = tools.create_no_invoice_sale({**sale, "dry_run": True})
+    assert preview["dry_run"] is True and preview["amount_with_tax"] == 240
+    assert _all_table_snapshot(db) == before
+    assert tuple(sorted(p.name for p in pdf_dir.glob("*"))) == files_before

@@ -361,7 +361,7 @@ def test_cash_flow_components_use_transaction_sources_not_ledger_accounts(db, re
     assert '流水' in ' '.join(component['label'] for component in trace['components'])
 
 
-def test_anchor_and_saved_version_return_same_amount_components_and_rules(db, report):
+def test_anchor_and_saved_version_share_amount_but_missing_frozen_components_stay_unknown(db, report):
     version = ReportVersion(
         account_id=_account_id(db), report_type='monthly', reference_date='2026-09-30',
         period_start=report['period_start'], period_end=report['period_end'],
@@ -374,9 +374,11 @@ def test_anchor_and_saved_version_return_same_amount_components_and_rules(db, re
     live = _trace(db, 'income_statement', 1)
     saved = _trace(db, 'income_statement', 1, version_id=version.id)
     assert saved['amount'] == live['amount']
-    assert [(item['label'], item['amount']) for item in saved['components']] == \
-        [(item['label'], item['amount']) for item in live['components']]
-    assert {item['id'] for item in saved['rules']} == {item['id'] for item in live['rules']}
+    assert live['components'] and _component_total(live) == _d(live['amount'])
+    assert saved['components'] == [] and saved['coverage_status'] == 'unknown'
+    assert saved['difference']['amount'] is None and saved['unexplained_balance'] is None
+    assert any(item['code'] == 'historical_components_unavailable' for item in saved['unknowns'])
+    assert saved['rules_basis'] == 'current_catalog_as_of_period'
     assert [item['id'] for item in saved['warnings']] == [item['id'] for item in live['warnings']]
     assert saved['period'] == live['period']
     assert saved['period'] == f"{report['period_start']}~{report['period_end']}"
@@ -519,11 +521,8 @@ def test_prior_column_without_prior_periods_degrades_gracefully(db):
     assert trace['coverage_status'] == 'unknown'
 
 
-def test_component_gap_beyond_cent_is_not_scaled(db):
-    """口径差超过分位时不得按比例摊进组成项；差额如实暴露为 partial。
-
-    用一份手工改过行金额的保存版本模拟“快照与账内重算不一致”的真实场景。
-    """
+def test_saved_amount_does_not_receive_scaled_or_recalculated_current_components(db):
+    """旧版本与当前金额不一致时，当前组成不缩放，也不标成历史组成。"""
     _ledger(db)
     _seed_ledger(db)
     expense = models.Expense(
@@ -552,10 +551,13 @@ def test_component_gap_beyond_cent_is_not_scaled(db):
     trace = build_number_trace(db, _account_id(db), statement='income_statement', line='12',
                                version_id=version.id)
     assert trace['amount'] == '200.00'
-    assert _d(trace['components'][0]['amount']) == Decimal('300.00')
-    assert trace['coverage_status'] == 'partial'
-    assert _d(trace['unexplained_balance']) == Decimal('-100.00')
-    assert _component_total(trace) + _d(trace['unexplained_balance']) == _d(trace['amount'])
+    assert trace['components'] == [] and trace['coverage_status'] == 'unknown'
+    assert trace['unexplained_balance'] is None and trace['difference']['amount'] is None
+    assert any(item['code'] == 'historical_components_unavailable' for item in trace['unknowns'])
+    live = build_number_trace(db, _account_id(db), statement='income_statement', line='12',
+                              anchor='monthly:2026-09-01:2026-09-30')
+    assert live['amount'] == '300.00'
+    assert _component_total(live) == Decimal('300.00') and live['coverage_status'] == 'complete'
 
 
 def _knowledge_rule(db, rule_id, links, *, body='测试正文', common_errors=None):
@@ -755,13 +757,11 @@ def test_is_comparison_uses_saved_prior_period_version(db, report):
     assert comparison['prior_amount'] == '8000.00'
     assert comparison['change_amount'] == '2000.00'
     assert comparison['change_direction'] == 'increase'
-    assert comparison['attribution_status'] == 'available'
-    revenue_change = next(item for item in comparison['component_changes']
-                          if item['account_code'] == '6001')
-    assert revenue_change['current_amount'] == '10000.00'
-    assert revenue_change['prior_amount'] == '8000.00'
-    assert revenue_change['change_amount'] == '2000.00'
-    assert comparison['unexplained_change'] == '0.00'
+    assert comparison['attribution_status'] == 'pending'
+    assert comparison['component_changes'] == []
+    assert comparison['unexplained_change'] is None
+    assert '未固化' in comparison['attribution_note']
+    assert _component_total(trace) == Decimal('10000.00')
 
 
 def test_is_comparison_recalculates_prior_period_when_not_saved(db, report):
@@ -774,6 +774,11 @@ def test_is_comparison_recalculates_prior_period_when_not_saved(db, report):
     assert comparison['prior_source_label'] == '实时重算'
     assert comparison['prior_version_id'] is None
     assert comparison['prior_amount'] == '8000.00'
+    assert comparison['attribution_status'] == 'available'
+    revenue_change = next(item for item in comparison['component_changes'] if item['account_code'] == '6001')
+    assert (revenue_change['current_amount'], revenue_change['prior_amount'], revenue_change['change_amount']) == (
+        '10000.00', '8000.00', '2000.00')
+    assert comparison['unexplained_change'] == '0.00'
 
 
 def test_quarterly_comparison_uses_previous_quarter(db, report):

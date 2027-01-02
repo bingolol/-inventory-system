@@ -171,6 +171,12 @@
       <p v-if="registered.booked_date">实际已入账日期 {{registered.booked_date}}；只读原票，不再重复登记或冲红。</p>
       <p v-else>当前原件仅已登记，尚未入账。实际收付款必须另行核实；此按钮不会擅自作退款。</p>
       <el-table :data="registered.items||[]" size="small"><el-table-column prop="product_name" label="原票商品"/><el-table-column prop="original_invoice_item_id" label="原蓝票行"/><el-table-column prop="quantity" label="实际红票数量"/><el-table-column prop="amount_with_tax" label="实际红票含税金额"/></el-table>
+      <section v-if="needsCertifiedReview">
+        <p>已认证进项原票：先核实实际认证、未申报状态与原票行，再单独办理税务复核。其他待核原因仍须按原业务处理，本次不冲红、不退款。</p>
+        <el-input v-model="reviewBasis" type="textarea" maxlength="500" placeholder="填写实际核对的认证、原票与税务状态依据"/>
+        <el-button :loading="saving" :disabled="!canReview" @click="reviewRegistered">人工核对并确认税务依据</el-button>
+      </section>
+      <p v-else-if="registered.review_status==='confirmed'&&registered.review_reason">实际复核依据：{{registered.review_reason}}</p>
       <el-input v-if="!registered.booked_date" v-model="reverseReason" type="textarea" placeholder="实际冲红依据，不填写则不能执行"/>
       <el-button :disabled="saving" @click="refreshRegistered">重新读取原红票及蓝票</el-button>
     </section>
@@ -190,6 +196,8 @@ import FlowGuidance from '../FlowGuidance.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import {createLedgerScope} from '../../utils/ledgerScope'
 import {readAllPages} from '../../composables/readAllPages'
+import {decodeFields,DecodeError,decodeEnumDomain} from '../../composables/readResource'
+import {useEnumsStore} from '../../stores/enums'
 import { ElMessage,ElMessageBox } from 'element-plus'
 import invoicesApi from '../../api/invoices'
 import { handleError } from '../../utils/errorHandler'
@@ -207,14 +215,59 @@ const originalInvoice = ref(null)
 const lineRows = ref([])
 const saving = ref(false)
 const pendingMessage=ref('')
-const authority=createLedgerScope(),registered=ref(null),resumeId=ref(null),reverseReason=ref(''),registrationUnknown=ref(false)
-let scope=null,generation=0,detailGeneration=0
+const authority=createLedgerScope(),enums=useEnumsStore(),registered=ref(null),resumeId=ref(null),reverseReason=ref(''),reviewBasis=ref(''),registrationUnknown=ref(false)
+let scope=null,generation=0,detailGeneration=0,registeredExpectation=null
 const valid=()=>props.modelValue&&scope?.verified&&authority.same(scope)
 const writable=()=>valid()&&scope.writable
 const factMoney=value=>value==null?'待核':'¥'+formatMoney(value)
-const canRegister=computed(()=>writable()&&!saving.value&&!registered.value&&!registrationUnknown.value&&originalInvoice.value?.id===form.original_invoice_id&&(!lineWarning.value||lineWarning.value.startsWith('采购折让'))&&Boolean(form.change_type)&&Boolean(form.reason.trim()))
-const canReverse=computed(()=>writable()&&!saving.value&&registered.value?.is_red_invoice===true&&registered.value.booked_date===null&&registered.value.review_status!=='pending'&&originalInvoice.value?.id===registered.value.related_original_invoice_id&&Boolean(reverseReason.value.trim()))
-watch(authority.key,()=>{generation++;scope=null;registered.value=null;originalInvoice.value=null;originalOptions.value=[];lineRows.value=[];emit('update:modelValue',false)},{flush:'sync'})
+const validId=id=>Number.isSafeInteger(id)&&id>0
+const wireAmount=value=>(typeof value==='number'||(typeof value==='string'&&value.trim()!==''))&&Number.isFinite(Number(value))
+function enumValues(domain){
+  if(!enums.loaded||enums.loadedAccountId!==authority.key())return null
+  try{return decodeEnumDomain(enums.enums,domain).values}catch{return null}
+}
+// This dialog has posting semantics for these two directions only. Membership
+// in the live vocabulary is necessary, but not permission for a future branch.
+const directionKnown=value=>enumValues('invoice_direction')?.includes(value)===true&&
+  (value==='in'||value==='out')
+function reviewKnown(value){
+  const values=enumValues('invoice_review_status')
+  return values!==null&&(value===null||values.includes(value))
+}
+// A recognised status is information, not automatically permission to post.
+// Keep the existing cleared-review policy even if the server adds a new status.
+const reviewAllowsReversal=value=>reviewKnown(value)&&(value===null||value==='not_required'||value==='confirmed')
+const enumDomainsReady=()=>enumValues('invoice_direction')!==null&&enumValues('invoice_review_status')!==null
+function readBlueOptions(items){
+  for(const row of items){
+    decodeFields(row,{id:'number',is_red_invoice:'boolean',items:'array'},{label:'原票列表'})
+    if(!validId(row.id))throw new DecodeError('原票编号待核')
+    if(row.is_red_invoice===false){
+      decodeFields(row,{invoice_no:'string',counterparty_name:'string'},{label:'原蓝票列表'})
+      if(!row.invoice_no.trim()||![null,'none','partial','full'].includes(row.red_status)||!wireAmount(row.amount_with_tax))
+        throw new DecodeError('原蓝票状态或票面待核')
+    }
+  }
+  return items.filter(row=>row.is_red_invoice===false&&row.red_status!=='full'&&row.items.length>0)
+}
+function readBlueDetail(raw,id){
+  const row=decodeFields(raw,{id:'number',is_red_invoice:'boolean',invoice_no:'string',direction:'string',
+    invoice_type:'string',counterparty_name:'string',items:'array'},{label:'原蓝票详情'})
+  if(row.id!==id||row.is_red_invoice!==false||!row.invoice_no.trim()||!directionKnown(row.direction))
+    throw new DecodeError('原蓝票身份待核')
+  const seen=new Set()
+  for(const item of row.items){
+    if(!validId(item?.id)||!validId(item.product_id)||seen.has(item.id)||!Number.isInteger(item.quantity)||item.quantity<=0)
+      throw new DecodeError('原蓝票明细编号或数量待核')
+    seen.add(item.id)
+  }
+  return raw
+}
+const canRegister=computed(()=>writable()&&enumDomainsReady()&&directionKnown(originalInvoice.value?.direction)&&!saving.value&&!registered.value&&!registrationUnknown.value&&originalInvoice.value?.id===form.original_invoice_id&&(!lineWarning.value||lineWarning.value.startsWith('采购折让'))&&Boolean(form.change_type)&&Boolean(form.reason.trim()))
+const needsCertifiedReview=computed(()=>registered.value?.is_red_invoice===true&&registered.value.booked_date===null&&registered.value.review_status==='pending'&&originalInvoice.value?.id===registered.value.related_original_invoice_id&&originalInvoice.value.direction==='in'&&originalInvoice.value.certification_status==='certified'&&Array.isArray(registered.value.items)&&registered.value.items.length>0&&registered.value.items.every(line=>Number.isInteger(line.original_invoice_item_id)&&originalInvoice.value.items?.some(original=>original.id===line.original_invoice_item_id&&original.product_id===line.product_id)))
+const canReview=computed(()=>writable()&&directionKnown(originalInvoice.value?.direction)&&reviewKnown('pending')&&reviewKnown('confirmed')&&!saving.value&&needsCertifiedReview.value&&Boolean(reviewBasis.value.trim()))
+const canReverse=computed(()=>writable()&&!saving.value&&registered.value?.is_red_invoice===true&&registered.value.booked_date===null&&directionKnown(registered.value.direction)&&reviewAllowsReversal(registered.value.review_status)&&originalInvoice.value?.id===registered.value.related_original_invoice_id&&Boolean(reverseReason.value.trim()))
+watch(authority.key,()=>{generation++;scope=null;registeredExpectation=null;reviewBasis.value='';registered.value=null;originalInvoice.value=null;originalOptions.value=[];lineRows.value=[];emit('update:modelValue',false)},{flush:'sync'})
 
 const form = reactive({
   original_invoice_id: null,
@@ -269,7 +322,8 @@ watch(()=>props.modelValue,async visible=>{
   if(valid()&&generation===run&&props.invoice?.id){form.original_invoice_id=props.invoice.id;await loadOriginal(props.invoice.id)}
 },{immediate:true})
 function reset(){
-  originalInvoice.value=null;lineRows.value=[];pendingMessage.value='';registered.value=null;resumeId.value=null;reverseReason.value='';registrationUnknown.value=false
+  registeredExpectation=null
+  originalInvoice.value=null;lineRows.value=[];pendingMessage.value='';registered.value=null;resumeId.value=null;reverseReason.value='';reviewBasis.value='';registrationUnknown.value=false
   form.original_invoice_id=null;form.change_type='';form.invoice_no='';form.issue_date='';form.change_date='';form.reason=''
 }
 async function loadOptions(){
@@ -278,7 +332,7 @@ async function loadOptions(){
   try{
     const items=await readAllPages(params=>invoicesApi.getInvoices(params,snapshot.api),{},()=>valid()&&scope===snapshot&&generation===run)
     if(!valid()||scope!==snapshot||generation!==run)return
-    originalOptions.value=items.filter(row=>!isRedRow(row)&&row.red_status!=='full'&&Array.isArray(row.items)&&row.items.length>0)
+    originalOptions.value=readBlueOptions(items)
   }catch(e){if(valid()&&scope===snapshot&&generation===run)handleError(e,{defaultMsg:'原蓝票完整列表未核实'})}
   finally{if(valid()&&scope===snapshot&&generation===run)loadingOptions.value=false}
 }
@@ -287,11 +341,15 @@ async function loadOriginal(id){
   originalInvoice.value=null;lineRows.value=[]
   if(!id||!valid())return
   try{
+    await enums.fetchEnums(enums.loaded&&!enumDomainsReady())
+    if(!valid()||scope!==snapshot||run!==detailGeneration||form.original_invoice_id!==id)return
+    if(!enumDomainsReady())throw new DecodeError('发票方向或复核状态选项未核实')
     const response=await invoicesApi.getInvoice(id,snapshot.api)
     if(!valid()||scope!==snapshot||run!==detailGeneration||form.original_invoice_id!==id)return
-    if(response?.id!==id||response.is_red_invoice!==false||!Array.isArray(response.items))throw Error('原蓝票或明细尚未核实')
-    originalInvoice.value=response
-    lineRows.value=response.items.map(buildLine);pendingMessage.value=''
+    const actual=readBlueDetail(response,id)
+    const lines=actual.items.map(buildLine)
+    originalInvoice.value=actual
+    lineRows.value=lines;pendingMessage.value=''
   }catch(e){if(valid()&&scope===snapshot&&run===detailGeneration)handleError(e,{defaultMsg:'加载原票明细失败'})}
 }
 function buildLine(item) {
@@ -307,7 +365,7 @@ function buildLine(item) {
     remaining_without_tax:item.remaining_without_tax,
     remaining_tax:item.remaining_tax,
     remaining_with_tax:item.remaining_with_tax,
-    verified:[item.remaining_quantity,item.remaining_without_tax,item.remaining_tax,item.remaining_with_tax,item.unit_price,item.tax_rate].every(v=>v!=null&&v!==''&&Number.isFinite(Number(v))),
+    verified:[item.remaining_quantity,item.remaining_without_tax,item.remaining_tax,item.remaining_with_tax,item.unit_price,item.tax_rate].every(wireAmount),
     quantity: 0,
     amount_without_tax: 0,
     tax_amount: 0,
@@ -405,16 +463,46 @@ function buildPayload() {
   }
 }
 
-async function readRegistered(id,snapshot){
- const actual=await invoicesApi.getInvoice(id,snapshot.api)
- if(!valid()||scope!==snapshot)return false
- if(actual?.id!==id||actual.is_red_invoice!==true||!('booked_date' in actual)||!Number.isInteger(actual.related_original_invoice_id))throw Error('已登记实际红票及原蓝票关系未核实')
- const blue=await invoicesApi.getInvoice(actual.related_original_invoice_id,snapshot.api)
- if(!valid()||scope!==snapshot)return false
- if(blue?.id!==actual.related_original_invoice_id||blue.is_red_invoice!==false||blue.direction!==actual.direction)throw Error('已登记红票的原蓝票未核实')
- registered.value=actual;registrationUnknown.value=false;originalInvoice.value=blue;form.original_invoice_id=blue.id;resumeId.value=actual.id
- pendingMessage.value=actual.review_status==='pending'?(actual.review_reason||'原票登记后仍待核对'):''
- return true
+async function readRegisteredOriginal(actual,snapshot){
+  const response=await invoicesApi.getInvoice(actual.related_original_invoice_id,snapshot.api)
+  const blue=readBlueDetail(response,actual.related_original_invoice_id)
+  if(blue.direction!==actual.direction)throw Error('已登记红票的原蓝票未核实')
+  return blue
+}
+async function readRegistered(id,snapshot,expected=null){
+ const run=generation
+ const current=()=>valid()&&scope===snapshot&&generation===run
+ if(!current())return false
+ // The requested identifier remains available for an explicit read-only retry.
+ resumeId.value=id;registrationUnknown.value=true
+ // A read-only retry of the same ID must retain the already known original pair.
+ const exact=expected?{id,invoice_no:expected.invoice_no,related_original_invoice_id:expected.related_original_invoice_id}
+  :registeredExpectation?.id===id?registeredExpectation:null
+ registeredExpectation=exact
+ try{
+  await enums.fetchEnums(enums.loaded&&!enumDomainsReady())
+  if(!current())return false
+  if(!enumDomainsReady())throw new DecodeError('发票方向或复核状态选项未核实')
+  const actual=await invoicesApi.getInvoice(id,snapshot.api)
+  if(!current())return false
+  if(actual?.id!==id||!validId(id)||actual.is_red_invoice!==true||typeof actual.invoice_no!=='string'||!actual.invoice_no.trim()||!directionKnown(actual.direction)||!reviewKnown(actual.review_status)||!(actual.booked_date===null||(typeof actual.booked_date==='string'&&Number.isFinite(Date.parse(actual.booked_date))))||!Array.isArray(actual.items)||!validId(actual.related_original_invoice_id))throw Error('已登记实际红票及原蓝票关系未核实')
+  if(exact&&(actual.invoice_no!==exact.invoice_no||actual.related_original_invoice_id!==exact.related_original_invoice_id))throw Error('读取记录与已核对原件关系不一致')
+  const blue=await readRegisteredOriginal(actual,snapshot)
+  if(!current())return false
+  if(registered.value?.id!==actual.id||actual.review_status==='confirmed')reviewBasis.value=''
+  registeredExpectation={id,invoice_no:actual.invoice_no,related_original_invoice_id:actual.related_original_invoice_id}
+  registered.value=actual;registrationUnknown.value=false;originalInvoice.value=blue;form.original_invoice_id=blue.id;resumeId.value=actual.id
+  pendingMessage.value=actual.review_status==='pending'?(actual.review_reason||'原票登记后仍待核对'):''
+  return true
+ }catch(error){
+  if(current()){
+   // A failed refresh proves neither the old state nor the requested relationship.
+   // Do not leave a previously displayed document available for another write.
+   registered.value=null;originalInvoice.value=null;lineRows.value=[]
+   reviewBasis.value='';reverseReason.value=''
+  }
+  throw error
+ }
 }
 async function resume(){
  const snapshot=scope,id=resumeId.value
@@ -443,18 +531,41 @@ async function save(){
   const matches=existing.filter(row=>String(row.invoice_no)===String(payload.invoice_no))
   if(matches.length){
    if(matches.length!==1||matches[0].is_red_invoice!==true||matches[0].related_original_invoice_id!==payload.related_original_invoice_id)throw Error('该票号已有记录，原红票关系待核，不另登记')
-   if(await readRegistered(matches[0].id,snapshot))ElMessage.info('该原红票已有真实登记记录；已读回，未新建。')
+   if(await readRegistered(matches[0].id,snapshot,payload))ElMessage.info('该原红票已有真实登记记录；已读回，未新建。')
    return
   }
   registrationUnknown.value=true
   const response=await invoicesApi.quickCreateInvoice(payload,snapshot.api)
   if(!valid()||scope!==snapshot)return
   if(response?.entity_type!=='invoice'||!Number.isInteger(response.entity_id))throw Error('原红票登记回执尚未核实')
-  if(await readRegistered(response.entity_id,snapshot)){
-   if(registered.value.invoice_no!==payload.invoice_no||registered.value.related_original_invoice_id!==payload.related_original_invoice_id){registered.value=null;registrationUnknown.value=true;throw Error('记录与原次不一致')}
+  if(await readRegistered(response.entity_id,snapshot,payload)){
    emit('saved',registered.value);ElMessage.info('已读取实际红票记录；以其实际入账日期为准。')
   }
  }catch(e){if(valid()&&scope===snapshot){pendingMessage.value='登记结果未核实，若上次请求可能成功，请先查列表中原票编号并读取原红票，不另登记。';emit('saved')}}
+ finally{saving.value=false}
+}
+async function reviewRegistered(){
+ if(!canReview.value)return
+ const snapshot=scope,red=registered.value,blue=originalInvoice.value,basis=reviewBasis.value.trim()
+ try{await ElMessageBox.confirm(['实际原蓝票 '+blue.invoice_no+' #'+blue.id,'实际红票 '+red.invoice_no+' #'+red.id,'已核对的真实税务依据 '+basis,'只记录本次人工复核；其他待核原因仍不解除，不入账、不退款。'].join('\n'),'确认认证进项红票税务复核',{confirmButtonText:'确认复核依据',cancelButtonText:'取消',type:'warning'})}catch{return}
+ if(!valid()||scope!==snapshot||!canReview.value||registered.value!==red||originalInvoice.value!==blue||reviewBasis.value.trim()!==basis)return
+ saving.value=true
+ try{
+  await invoicesApi.updateInvoice(red.id,{review_status:'confirmed',review_reason:basis},snapshot.api)
+  if(!valid()||scope!==snapshot)return
+  if(await readRegistered(red.id,snapshot,red)){
+   if(registered.value.review_status==='confirmed'&&registered.value.review_reason===basis){
+    emit('saved',registered.value);ElMessage.success('已读回本次实际复核依据；尚未冲红入账。')
+   }else pendingMessage.value='实际复核尚未通过；请核对待核原因，不自动提交或冲红。'
+  }
+ }catch(e){if(valid()&&scope===snapshot){
+  try{await readRegistered(red.id,snapshot,red)}catch{/* 保留待核，不猜结果 */}
+  if(valid()&&scope===snapshot){
+   if(registered.value?.id===red.id&&registered.value.review_status==='confirmed'&&registered.value.review_reason===basis){
+    emit('saved',registered.value);ElMessage.info('已读回原次人工复核，未重复确认或冲红。')
+   }else pendingMessage.value='复核结果仍待核或被拒绝，请核对服务提示及真实原票，不自动重试。'
+  }
+ }}
  finally{saving.value=false}
 }
 async function reverseRegistered(){
@@ -466,18 +577,14 @@ async function reverseRegistered(){
  try{
   await invoicesApi.reverseInvoice(blue.id,red.id,reason,snapshot.api)
   if(!valid()||scope!==snapshot)return
-  if(await readRegistered(red.id,snapshot)){
+  if(await readRegistered(red.id,snapshot,red)){
    emit('saved',registered.value)
    if(registered.value?.booked_date)ElMessage.success('已读回该实际红票入账日期及原蓝票状态')
    else pendingMessage.value='冲红回执已返回，实际红票仍未核实入账；不自动再冲。'
   }
- }catch(e){if(valid()&&scope===snapshot){try{await readRegistered(red.id,snapshot)}catch{/*只读待核*/}if(valid()&&scope===snapshot){pendingMessage.value=registered.value?.booked_date?'已读回原红票实际入账事实，不重复冲红。':'冲红结果待核或服务拒绝，请先核对原票及真实收付款。';emit('saved')}}}
+ }catch(e){if(valid()&&scope===snapshot){try{await readRegistered(red.id,snapshot,red)}catch{/*只读待核*/}if(valid()&&scope===snapshot){pendingMessage.value=registered.value?.booked_date?'已读回原红票实际入账事实，不重复冲红。':'冲红结果待核或服务拒绝，请先核对原票及真实收付款。';emit('saved')}}}
  finally{saving.value=false}
 }
-function isRedRow(row) {
-  return !!row?.is_red_invoice
-}
-
 function close() {
   emit('update:modelValue', false)
 }

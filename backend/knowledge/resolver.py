@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Iterable
 
+from enums import KnowledgeRuleStatus
 from models_knowledge import KnowledgeRule, KnowledgeRuleLink, KnowledgeRuleSource
 
-ELIGIBLE_STATUSES = ('active', 'superseded')
+ELIGIBLE_STATUSES = (KnowledgeRuleStatus.ACTIVE, KnowledgeRuleStatus.SUPERSEDED)
 
 
 class RuleVersionConflict(ValueError):

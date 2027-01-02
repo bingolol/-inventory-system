@@ -13,6 +13,21 @@ gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
 
 
+def test_lineage_health_reports_real_error_and_unknown_severities():
+    data = gen.collect_all()
+    data["field_lineage"]["violations"] = [
+        {"code": "TS02", "severity": "ERROR", "field": "Synthetic.value", "message": "错误"},
+        {"code": "TS04", "severity": "WARNING", "field": "Synthetic.other", "message": "警告"},
+        {"code": "NEW", "severity": "UNKNOWN", "field": "Synthetic.new", "message": "未知"},
+    ]
+    assert gen.lineage_health(data["field_lineage"]["violations"]) == (1, 1, 1)
+    md, html = gen.render_markdown(data), gen.render_html(data)
+    assert "1 ERROR，1 WARNING，1 其他" in md
+    assert "1 ERROR · 1 WARNING · 1 其他" in html
+    assert "阻断，须修复后复验" in md
+    assert "不自动视为已确认" in md
+
+
 def test_collect_all_structure_and_completeness():
     data = gen.collect_all()
     fl = data["field_lineage"]

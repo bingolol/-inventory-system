@@ -1,10 +1,12 @@
 """Typed actual account policy/history scopes: never use caller identity or current reference as historical fact."""
+from services.taxpayer_history import parse_effective_date
 from datetime import date,timedelta,datetime
 from commands.impact_contract import (ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,ObservedWrite,Operation,ResultProof,RowRef,WritePermit,WriteRole)
 from errors import BusinessError,ErrorCode
 from models import Account,TaxpayerTypeHistory
 from services.accounts import prepare_account_profile,profile_actual_changes
-from services.taxpayer_history import prepare_identity_confirmation,prepare_identity_correction,resolve_identity_record
+from services.taxpayer_history import (prepare_identity_confirmation,prepare_identity_correction,resolve_identity_record,
+    recorded_taxpayer_type,identity_record_payload)
 
 ACCOUNTS='accounts';HISTORY='taxpayer_type_history'
 
@@ -30,7 +32,7 @@ def _resolve_profile(cmd,db,scope):
     account=_account(db,scope);data=cmd.data
     prepare_account_profile(db,account.id,**data.model_dump())
     changes=profile_actual_changes(account,data)
-    needs_switch=data.taxpayer_type is not None and data.taxpayer_type!=account.taxpayer_type_l3
+    needs_switch=data.taxpayer_type is not None and data.taxpayer_type!=recorded_taxpayer_type(account)
     permits=[]
     if changes:
         permits.extend((WritePermit('profile_fields',ACCOUNTS,Operation.UPDATE,WriteRole.MASTER,row_refs=frozenset({RowRef(ACCOUNTS,account.id)}),
@@ -49,14 +51,13 @@ def _read_profile(cmd,db,result,scope):
 
 
 def _actual_identity_input(cmd,db,scope):
-    from commands.taxpayer_commands import _parse_effective_date
     account=_account(db,scope);kind=type(cmd).__name__
     if kind=='SwitchTaxpayerType':
-        effective=_parse_effective_date(cmd.effective_date)
+        effective=parse_effective_date(cmd.effective_date)
         return account,None,effective,cmd.taxpayer_type,cmd.basis.strip()
     if kind=='ConfirmTaxpayerIdentity':
         prior=prepare_identity_confirmation(db,cmd.record_id,account_id=account.id,basis=cmd.basis)
-        return account,prior,prior.effective_date,prior.taxpayer_type_l3,cmd.basis.strip()
+        return account,prior,prior.effective_date,identity_record_payload(prior)["taxpayer_type_l3"],cmd.basis.strip()
     prior,effective=prepare_identity_correction(db,cmd.record_id,account_id=account.id,effective_date=cmd.effective_date,
                                               taxpayer_type=cmd.taxpayer_type,basis=cmd.basis)
     return account,prior,effective,cmd.taxpayer_type,cmd.basis.strip()
@@ -65,7 +66,7 @@ def _actual_identity_input(cmd,db,scope):
 def _resolve_identity(cmd,db,scope):
     account,prior,effective,taxpayer_type,basis=_actual_identity_input(cmd,db,scope);kind=type(cmd).__name__
     root=RowRef(ACCOUNTS,scope.account_id)
-    if kind=='SwitchTaxpayerType' and account.taxpayer_type_l3==taxpayer_type:
+    if kind=='SwitchTaxpayerType' and recorded_taxpayer_type(account)==taxpayer_type:
         return ImpactPlan(kind,scope,ImpactKind.MASTER_DATA,frozenset(),(),frozenset({'account'}),no_financial_effect_reason='身份未改变，不增加历史或修改政策。')
     permits=[];rels={root}
     if prior is not None:rels.add(RowRef(HISTORY,prior.id))
@@ -78,7 +79,7 @@ def _resolve_identity(cmd,db,scope):
         created=account.created_at.date() if isinstance(account.created_at,datetime) else account.created_at
         baseline=created if created<effective else effective-timedelta(days=1)
         permits.append(WritePermit('explicit_unconfirmed_baseline',HISTORY,Operation.INSERT,WriteRole.EVIDENCE,relation_refs=frozenset({root}),
-            expected_attrs=(('taxpayer_type_l3',account.taxpayer_type_l3),('effective_date',baseline),('basis','变更前身份（推断，待确认）'),
+            expected_attrs=(('taxpayer_type_l3',recorded_taxpayer_type(account)),('effective_date',baseline),('basis','变更前身份（推断，待确认）'),
                             ('is_initial',True),('confirmation_status','unconfirmed')),min_count=1,max_count=1))
     permits.extend((WritePermit('current_identity_projection',ACCOUNTS,Operation.UPDATE,WriteRole.MASTER,row_refs=frozenset({root}),
         fields=frozenset({'taxpayer_type_l3'}),min_count=0,max_count=1),_account_snapshot_audit(),
@@ -90,25 +91,24 @@ def _resolve_identity(cmd,db,scope):
 def _read_identity(cmd,db,result,scope):
     account=_account(db,scope);root=RowRef(ACCOUNTS,account.id);kind=type(cmd).__name__
     if kind=='SwitchTaxpayerType' and not result.get('changed'):
-        return (ResultProof('account',root,scope,True,verified=account.taxpayer_type_l3==cmd.taxpayer_type),)
+        return (ResultProof('account',root,scope,True,verified=recorded_taxpayer_type(account)==cmd.taxpayer_type),)
     identity=result.get('history_id',result.get('record_id',result.get('correction_id')))
     if type(identity) is not int or identity<=0:return ()
     row=db.get(TaxpayerTypeHistory,identity)
     good=bool(row and row.account_id==scope.account_id and row.confirmation_status=='confirmed' and row.basis==cmd.basis.strip())
     if good and kind=='SwitchTaxpayerType':
-        from commands.taxpayer_commands import _parse_effective_date
-        good=row.taxpayer_type_l3==cmd.taxpayer_type and row.effective_date==_parse_effective_date(cmd.effective_date)
+        good=identity_record_payload(row)["taxpayer_type_l3"]==cmd.taxpayer_type and row.effective_date==parse_effective_date(cmd.effective_date)
     elif good:
         prior=db.get(TaxpayerTypeHistory,cmd.record_id)
         good=bool(prior and prior.account_id==scope.account_id and prior.superseded_by_id==row.id)
         if good and kind=='ConfirmTaxpayerIdentity':
-            good=prior.confirmation_status=='unconfirmed' and row.taxpayer_type_l3==prior.taxpayer_type_l3 and row.effective_date==prior.effective_date
+            good=prior.confirmation_status=='unconfirmed' and identity_record_payload(row)["taxpayer_type_l3"]==identity_record_payload(prior)["taxpayer_type_l3"] and row.effective_date==prior.effective_date
         elif good:
-            good=row.taxpayer_type_l3==cmd.taxpayer_type and row.effective_date==cmd.effective_date
+            good=identity_record_payload(row)["taxpayer_type_l3"]==cmd.taxpayer_type and row.effective_date==cmd.effective_date
     if good:
         try:
             identity_today=resolve_identity_record(db,account,date.today())
-            good=account.taxpayer_type_l3==identity_today['taxpayer_type_l3']
+            good=recorded_taxpayer_type(account)==identity_today['taxpayer_type_l3']
         except BusinessError:
             # A still-unknown current projection is not invented. Observation
             # will separately reject any attempted update to this projection.

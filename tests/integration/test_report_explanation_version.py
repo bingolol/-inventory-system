@@ -2,7 +2,7 @@
 from helpers import get_account_id, make_headers
 
 
-def test_version_scoped_explanation_list_matches_trace(client):
+def test_version_scoped_explanation_list_matches_trace(client, db):
     headers = make_headers(account_id=get_account_id())
     target = "income_statement:IS-1"
 
@@ -32,6 +32,15 @@ def test_version_scoped_explanation_list_matches_trace(client):
     unsaved = post("report-explanations", anchor_key=anchor, target_key=target,
                    title="实时表说明", body_plain="暂未绑定固定版本。")
 
+    for receipt, version_id in ((draft, second), (unsaved, None)):
+        assert type(receipt["id"]) is int and receipt["id"] > 0
+        assert receipt["account_id"] == get_account_id()
+        assert receipt["anchor_key"] == anchor
+        assert receipt["target_key"] == target
+        assert receipt["version_id"] == version_id
+        assert receipt["warning_id"] is None
+        assert receipt["status"] == "draft"
+
     for version, expected in ((first, []), (second, [draft["id"]])):
         trace = get(f"report-versions/{version}/trace", statement="income_statement",
                     line="IS-1", column="period_amount")
@@ -42,3 +51,20 @@ def test_version_scoped_explanation_list_matches_trace(client):
     # 不指定版本的期间汇总保留原有范围。
     rows = get("report-explanations", anchor_key=anchor)["items"]
     assert {row["id"] for row in rows} == {draft["id"], unsaved["id"]}
+
+
+    # Same authorized administrator selecting another actual ledger may not
+    # create a draft on the original ledger's fixed version.
+    from models_reporting import ReportExplanationDraft
+    other = post("accounts", type="company", taxpayer_type="small_scale",
+                 urban_tax_rate_tier="city", name="虚构草稿隔离账", code="DRAFT-OTHER")
+    db.rollback()
+    before = [tuple(row) for row in db.execute(
+        ReportExplanationDraft.__table__.select().order_by(ReportExplanationDraft.id))]
+    db.rollback()
+    rejected = client.post("/api/report-explanations", headers=make_headers(account_id=other["id"]),
+        json={"version_id": second, "target_key": target, "title": "异账草稿", "body_plain": "拒绝"})
+    assert rejected.status_code == 404, rejected.text
+    db.rollback()
+    assert [tuple(row) for row in db.execute(
+        ReportExplanationDraft.__table__.select().order_by(ReportExplanationDraft.id))] == before

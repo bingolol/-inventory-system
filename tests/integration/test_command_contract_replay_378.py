@@ -23,31 +23,47 @@ import pytest
 import models
 from commands.base import dispatch, get_registered_commands
 from commands.contract import declared_contract
-from models_finance import AccountPeriod, Ledger
+from test_support.auth import TEST_ADMIN_USERNAME
+from test_support.command_session import signed_in
 from schemas.bank import BankTransactionCreate
 from schemas.expense import ExpenseCreate
 from schemas.order import NoInvoicePurchaseCreate, NoInvoiceSaleCreate
 from schemas.project import ProjectCostEntryCreate, ProjectCostTransferCreate
 from schemas.receipt import ReceiptCreate
-from services.accounting_periods import is_period_closed
+from services.accounting_periods import get_ledger, is_period_closed, mark_period_closed
 
 
 # ═══════════════════════════════════════════════════════════
 # 场景配方注册表：命令类 → 首写/重放的可调用配方
 # ═══════════════════════════════════════════════════════════
 
+def _dispatch(cmd, fixture):
+    """实际命令使用与HTTP/MCP同一安全会话与物理观察；夹具会话只布景、读回。"""
+    import database
+    from ledger_authority import require_authorized_ledger
+    from ledger_identity import ledger_write_scope
+
+    assert not (fixture.new or fixture.dirty or fixture.deleted)
+    fixture.rollback()
+    permission = database._request_write_perm.set(True)
+    try:
+        with database.SessionLocal() as actual:
+            assert actual.get_bind().url == fixture.get_bind().url
+            scope = require_authorized_ledger(actual, account_id=cmd.account_id, check_write_intent=True)
+            actual.expire_on_commit = False
+            with ledger_write_scope((scope.account_id, scope.ledger_uid)):
+                result = dispatch(cmd, actual)
+        fixture.expire_all()
+        return result
+    finally:
+        database._request_write_perm.reset(permission)
+
+
 def _close_period(db, month: str) -> None:
-    """把某月标记为已月结（写期间表，判据仍走 is_period_closed 唯一入口）。"""
-    ledger = db.query(Ledger).filter(Ledger.code == "test").one()
-    if db.query(AccountPeriod).filter(
-            AccountPeriod.ledger_id == ledger.id,
-            AccountPeriod.name == month).first():
-        return
-    year, mon = (int(part) for part in month.split("-"))
-    end = date(year + (mon == 12), 1 if mon == 12 else mon + 1, 1)
-    db.add(AccountPeriod(ledger_id=ledger.id, name=month,
-                         date_start=date(year, mon, 1), date_end=end,
-                         state="closed"))
+    """夹具建立精确关闭状态；重放判据依然走实际 is_period_closed 唯一入口。"""
+    ledger = get_ledger(db, 1)
+    assert ledger is not None
+    mark_period_closed(db, ledger.id, month)
     db.commit()
 
 
@@ -87,7 +103,7 @@ def _expense_recipe(db):
         payment_method="company", description=f"虚构幂等费用-{tag}",
         request_id=f"replay-expense-{tag}",
     )
-    return CreateExpense(account_id=1, operator="user", expense=payload)
+    return CreateExpense(account_id=1, operator=TEST_ADMIN_USERNAME, expense=payload)
 
 
 def _payment_recipe(db):
@@ -96,14 +112,14 @@ def _payment_recipe(db):
     from schemas.payment import PaymentCreate
 
     tag = uuid.uuid4().hex[:8]
-    expense = dispatch(CreateExpense(account_id=1, operator="user", expense=ExpenseCreate(
+    expense = _dispatch(CreateExpense(account_id=1, operator=TEST_ADMIN_USERNAME, expense=ExpenseCreate(
         category="办公用品", functional_category="管理费用",
         amount=Decimal("120.00"), expense_date=datetime(2026, 6, 10),
         payment_method="company", description=f"虚构付款源费用-{tag}",
     )), db)
     expense_id = expense["entity_id"] if isinstance(expense, dict) else expense.id
     bank_id = _bank_account_with_balance(db, tag, "1000.00")
-    return CreatePayment(account_id=1, operator="user", data=PaymentCreate(
+    return CreatePayment(account_id=1, operator=TEST_ADMIN_USERNAME, data=PaymentCreate(
         payment_type="expense", related_entity_type="expense",
         related_entity_id=expense_id, amount=Decimal("120.00"),
         withholding_tax_amount=Decimal("0"), payment_method="company",
@@ -122,14 +138,14 @@ def _bank_account_with_balance(db, tag: str, amount: str) -> int:
     from commands.bank_commands import CreateBankAccount, CreateBankTransaction
     from schemas.bank import BankAccountCreate, BankTransactionCreate
 
-    account = dispatch(CreateBankAccount(
-        account_id=1, operator="user",
+    account = _dispatch(CreateBankAccount(
+        account_id=1, operator=TEST_ADMIN_USERNAME,
         data=BankAccountCreate(bank_name="幂等测试银行",
                                account_number=f"REPLAY{tag}",
                                balance=Decimal("0")),
     ), db)
     bank_id = account.id if hasattr(account, "id") else account["id"]
-    dispatch(CreateBankTransaction(account_id=1, operator="user",
+    _dispatch(CreateBankTransaction(account_id=1, operator=TEST_ADMIN_USERNAME,
                                    data=BankTransactionCreate(
         bank_account_id=bank_id, transaction_type="inflow",
         amount=Decimal(amount), transaction_date=datetime(2026, 6, 1),
@@ -142,19 +158,27 @@ def _bank_account_with_balance(db, tag: str, amount: str) -> int:
 def _receipt_recipe(db):
     """收款：显式幂等键；核销对象是刚建的销售单。"""
     from commands.cash_commands import CreateReceipt
-    from factories import ensure_test_product
     from commands.orders import CreateInvoice
+    from services.taxpayer_history import record_type_change
 
     tag = uuid.uuid4().hex[:8]
-    product_id = ensure_test_product()
-    invoice = dispatch(CreateInvoice(
-        account_id=1, operator="user",
+    # 本场景原票面为13%一般纳税人；明确建立合成原身份和真实往来方。
+    record_type_change(db, db.get(models.Account, 1), "general",
+                       effective_date=date(2026, 1, 1), basis="合成13%票面原身份")
+    customer = models.Customer(account_id=1, name=f"虚构客户-{tag}")
+    db.add(customer)
+    db.commit()
+    customer_id = customer.id
+    product_id = _seed_stock_for_replay(db, tag)
+    invoice = _dispatch(CreateInvoice(
+        account_id=1, operator=TEST_ADMIN_USERNAME,
         invoice_no=f"REPLAY-SALE-{tag}", invoice_code="", direction="out",
         invoice_type="ordinary", tax_rate=Decimal("0.13"),
         amount_without_tax=Decimal("100.00"), tax_amount=Decimal("13.00"),
         amount_with_tax=Decimal("113.00"), counterparty_name=f"虚构客户-{tag}",
         seller_name="本公司", buyer_name=f"虚构客户-{tag}",
-        issue_date=date(2026, 6, 12), items=[{
+        issue_date=date(2026, 6, 12), business_date=date(2026, 6, 12),
+        partner_id=customer_id, items=[{
             "product_id": product_id, "quantity": 1,
             "unit_price": "100.00", "tax_rate": "0.13",
             "tax_amount": "13.00", "amount_with_tax": "113.00"}],
@@ -162,7 +186,7 @@ def _receipt_recipe(db):
         certification_status="n_a",
     ), db)
     bank_id = _bank_account_with_balance(db, tag, "1000.00")
-    return CreateReceipt(account_id=1, operator="user", data=ReceiptCreate(
+    return CreateReceipt(account_id=1, operator=TEST_ADMIN_USERNAME, data=ReceiptCreate(
         sale_order_id=invoice.related_order_id, amount=Decimal("113.00"),
         receipt_date=datetime(2026, 6, 20), receipt_method="company",
         bank_account_id=bank_id,
@@ -177,13 +201,13 @@ def _bank_txn_recipe(db):
     from schemas.bank import BankAccountCreate
 
     tag = uuid.uuid4().hex[:8]
-    account = dispatch(CreateBankAccount(
-        account_id=1, operator="user",
+    account = _dispatch(CreateBankAccount(
+        account_id=1, operator=TEST_ADMIN_USERNAME,
         data=BankAccountCreate(bank_name="幂等测试银行",
                                account_number=f"REPLAY{tag}", balance=Decimal("0")),
     ), db)
     bank_id = account.id if hasattr(account, "id") else account["id"]
-    return CreateBankTransaction(account_id=1, operator="user",
+    return CreateBankTransaction(account_id=1, operator=TEST_ADMIN_USERNAME,
                                  data=BankTransactionCreate(
         bank_account_id=bank_id, transaction_type="inflow",
         amount=Decimal("500.00"),
@@ -196,12 +220,11 @@ def _bank_txn_recipe(db):
 def _no_invoice_purchase_recipe(db):
     """无票采购：idempotency_key 必填，同键返回原采购单。"""
     from commands.orders import CreateNoInvoicePurchase
-    from factories import ensure_test_product
 
     tag = uuid.uuid4().hex[:8]
-    product_id = ensure_test_product()
+    product_id = _seed_stock_for_replay(db, tag)
     supplier_id = _ensure_supplier(db)
-    return CreateNoInvoicePurchase(account_id=1, operator="user",
+    return CreateNoInvoicePurchase(account_id=1, operator=TEST_ADMIN_USERNAME,
                                    data=NoInvoicePurchaseCreate(
         supplier_id=supplier_id,
         business_date=datetime(2026, 6, 14),
@@ -227,12 +250,11 @@ def _ensure_supplier(db) -> int:
 def _no_invoice_sale_recipe(db):
     """无票销售：idempotency_key 必填，同键返回原销售单。"""
     from commands.orders import CreateNoInvoiceSale
-    from factories import ensure_test_product
 
     tag = uuid.uuid4().hex[:8]
-    product_id = ensure_test_product()
+    product_id = _seed_stock_for_replay(db, tag)
     customer_id = _ensure_customer(db)
-    return CreateNoInvoiceSale(account_id=1, operator="user",
+    return CreateNoInvoiceSale(account_id=1, operator=TEST_ADMIN_USERNAME,
                                data=NoInvoiceSaleCreate(
         customer_id=customer_id,
         business_date=datetime(2026, 6, 14),
@@ -251,7 +273,7 @@ def _no_invoice_sale_with_receipt_recipe(db):
     sale = _no_invoice_sale_recipe(db).data
     bank_id = _bank_account_with_balance(db, uuid.uuid4().hex[:8], "100.00")
     return CreateNoInvoiceSaleWithReceipt(
-        account_id=1, operator="user",
+        account_id=1, operator=TEST_ADMIN_USERNAME,
         data=NoInvoiceSaleWithReceiptCreate(
             sale=sale.model_dump(), receipt_date=datetime(2026, 6, 15),
             bank_account_id=bank_id, amount=Decimal("80.00"),
@@ -276,15 +298,15 @@ def _project_issue_recipe(db):
 
     tag = uuid.uuid4().hex[:8]
     project = _ensure_project(db)
-    product_id = _seed_stock_for_issue(db, tag)
-    return CreateProjectIssue(account_id=1, operator="user", data=ProjectIssueCreate(
+    product_id = _seed_stock_for_replay(db, tag, purpose="materials", quantity=10)
+    return CreateProjectIssue(account_id=1, operator=TEST_ADMIN_USERNAME, data=ProjectIssueCreate(
         project_id=project.id, product_id=product_id, quantity=1,
         issue_date=date(2026, 6, 11), idempotency_key=f"replay-issue-{tag}",
     ))
 
 
-def _seed_stock_for_issue(db, tag: str) -> int:
-    """给领用备货：真实无票采购命令入库，商品带库存科目分类。"""
+def _seed_stock_for_replay(db, tag: str, *, purpose="resale", quantity=1000) -> int:
+    """通过当前授权的无票采购单形成实际库存。"""
     from commands.orders import CreateNoInvoicePurchase
     from schemas.order import NoInvoicePurchaseCreate
 
@@ -295,18 +317,19 @@ def _seed_stock_for_issue(db, tag: str) -> int:
         track_inventory_l3=True, category="测试",
     )
     db.add(product)
-    db.flush()
+    db.commit()
+    product_id = product.id
     supplier_id = _ensure_supplier(db)
-    dispatch(CreateNoInvoicePurchase(account_id=1, operator="user",
+    _dispatch(CreateNoInvoicePurchase(account_id=1, operator=TEST_ADMIN_USERNAME,
                                      data=NoInvoicePurchaseCreate(
         supplier_id=supplier_id, business_date=datetime(2026, 6, 1),
-        payment_status="unpaid", purpose="materials",
-        items=[{"product_id": product.id, "quantity": 10,
+        payment_status="unpaid", purpose=purpose,
+        items=[{"product_id": product_id, "quantity": quantity,
                 "unit_price": "10.00"}],
         payment_method="company",
-        idempotency_key=f"replay-issue-stock-{tag}",
+        idempotency_key=f"replay-seed-stock-{tag}",
     )), db)
-    return product.id
+    return product_id
 
 
 def _project_cost_entry_recipe(db):
@@ -315,7 +338,7 @@ def _project_cost_entry_recipe(db):
 
     tag = uuid.uuid4().hex[:8]
     project = _ensure_project(db)
-    return CreateProjectCostEntry(account_id=1, operator="user",
+    return CreateProjectCostEntry(account_id=1, operator=TEST_ADMIN_USERNAME,
                                   data=ProjectCostEntryCreate(
         project_id=project.id, entry_type="outsource_services",
         amount=Decimal("300.00"), entry_date=date(2026, 6, 11),
@@ -340,8 +363,8 @@ def _transfer_recipe(db):
     from commands.project_transfer_commands import TransferProjectCost
 
     entry = _project_cost_entry_recipe(db)
-    created = dispatch(entry, db)
-    return TransferProjectCost(account_id=1, operator="user",
+    created = _dispatch(entry, db)
+    return TransferProjectCost(account_id=1, operator=TEST_ADMIN_USERNAME,
                                data=ProjectCostTransferCreate(
         project_id=entry.data.project_id, transfer_date=date(2026, 6, 30),
         entry_ids=[created["entity_id"]],
@@ -356,16 +379,12 @@ def _reverse_transfer_recipe(db):
     from schemas.project import ProjectCostTransferReverse
 
     transfer = _transfer_recipe(db)
-    batch = dispatch(transfer, db)
+    batch = _dispatch(transfer, db)
     batch_id = batch["entity_id"] if isinstance(batch, dict) else batch.id
     # AS-15：冲红凭证日期必须与原凭证一致，所以红冲日期取结转当天
-    dispatch(ReverseProjectCostTransfer(
-        account_id=1, operator="user",
-        data=ProjectCostTransferReverse(transfer_id=batch_id,
-                                        reversal_date=date(2026, 6, 30),
-                                        reason="虚构红冲")), db)
+    # 不能在配方内提前红冲；首次成功必须由统一重放判据的首写真正执行。
     return ReverseProjectCostTransfer(
-        account_id=1, operator="user",
+        account_id=1, operator=TEST_ADMIN_USERNAME,
         data=ProjectCostTransferReverse(transfer_id=batch_id,
                                         reversal_date=date(2026, 6, 30),
                                         reason="虚构红冲"))
@@ -377,7 +396,7 @@ def _tax_payment_registration_recipe(db):
 
     tag = uuid.uuid4().hex[:8]
     return RegisterTaxPayment(
-        account_id=1, operator="user", tax_type="income_tax",
+        account_id=1, operator=TEST_ADMIN_USERNAME, tax_type="income_tax",
         tax_period="2026", amount_l1=Decimal("100.00"),
         idempotency_key=f"replay-tax-{tag}",
     )
@@ -390,7 +409,7 @@ def _recurring_plan_recipe(db):
 
     tag = uuid.uuid4().hex[:8]
     return CreateRecurringPlan(
-        account_id=1, operator="user", category="房租",
+        account_id=1, operator=TEST_ADMIN_USERNAME, category="房租",
         functional_category="管理费用", period_start="2026-01",
         period_end=None, amount_kind="confirmed", amount=Decimal("1300.00"),
         fact_source=f"虚构计划-{tag}", notes="",
@@ -402,25 +421,23 @@ def _recurring_plan_recipe(db):
 def _repay_personal_advance_recipe(db):
     """个人垫付偿还：幂等键在 data.request_id，绑定本账本银行流水的请求号。
 
-    偿还必须落到真实出款银行（手工现金未开放），所以先造一个带余额的账户。
-    垫付单本身直接插库布景：它是既有事实，不是本配方要验证的写入。
+    偿还必须落到真实出款银行（手工现金未开放），先实际建立银行资金和原垫付凭证。
     """
-    from commands.personal_advance_commands import RepayPersonalAdvance
-    from models import PersonalAdvance
-    from schemas.personal_advance import PersonalAdvanceRepaymentCreate
+    from commands.personal_advance_commands import CreatePersonalAdvance, RepayPersonalAdvance
+    from schemas.personal_advance import PersonalAdvanceCreate, PersonalAdvanceRepaymentCreate
 
     tag = uuid.uuid4().hex[:8]
     bank_id = _bank_account_with_balance(db, tag, "5000.00")
-    advance = PersonalAdvance(
-        account_id=1, advance_no=f"PA-REPLAY-{tag}", advancer_name="虚构垫付人",
-        amount_l1=Decimal("1000.00"), advance_date_l1=datetime(2026, 6, 1),
-        debit_account_code="6601", repayment_status="unpaid",
-        paid_amount_l4=Decimal("0"),
-    )
-    db.add(advance)
-    db.flush()
+    advance = _dispatch(CreatePersonalAdvance(
+        account_id=1, operator=TEST_ADMIN_USERNAME,
+        data=PersonalAdvanceCreate(
+            advancer_name="虚构垫付人", amount=Decimal("1000.00"),
+            advance_date=date(2026, 6, 1), debit_account_code="6601",
+            description=f"合成实际垫付-{tag}",
+        ),
+    ), db)
     return RepayPersonalAdvance(
-        account_id=1, operator="user", advance_id=advance.id,
+        account_id=1, operator=TEST_ADMIN_USERNAME, advance_id=advance["entity_id"],
         data=PersonalAdvanceRepaymentCreate(
             amount=Decimal("300.00"), repayment_date=date(2026, 6, 2),
             bank_account_id=bank_id, description="虚构偿还",
@@ -437,17 +454,19 @@ def _link_recurring_expense_recipe(db):
     )
 
     tag = uuid.uuid4().hex[:8]
-    plan = dispatch(_recurring_plan_recipe(db), db)
+    plan = _dispatch(_recurring_plan_recipe(db), db)
     plan_id = plan["id"] if isinstance(plan, dict) else plan.id
-    expense = models.Expense(
-        account_id=1, category="房租", functional_category="管理费用",
-        amount_l1=Decimal("240.00"), expense_date_l1=datetime(2026, 6, 17),
-        payment_method="company", payment_status="unpaid",
-        description=f"虚构跨期费用-{tag}")
-    db.add(expense)
-    db.commit()
+    from commands.cash_commands import CreateExpense
+    expense = _dispatch(CreateExpense(
+        account_id=1, operator=TEST_ADMIN_USERNAME,
+        expense=ExpenseCreate(
+            category="房租", functional_category="管理费用", amount=Decimal("240.00"),
+            expense_date=date(2026, 6, 17), payment_method="company",
+            description=f"虚构跨期费用-{tag}", request_id=f"replay-link-expense-{tag}",
+        ),
+    ), db)
     return LinkRecurringPlanExpense(
-        account_id=1, operator="user", plan_id=plan_id, expense_id=expense.id,
+        account_id=1, operator=TEST_ADMIN_USERNAME, plan_id=plan_id, expense_id=_entity_of(expense),
         items=[{"period": "2026-06", "amount": "120.00"},
                {"period": "2026-07", "amount": "120.00"}],
         notes="虚构跨期补记", request_id=f"replay-link-{tag}",
@@ -473,6 +492,25 @@ SCENARIOS = {
     "RepayPersonalAdvance": _repay_personal_advance_recipe,
 }
 
+# These cases have distinct result identities or evidence-only semantics. Their
+# own assertions inspect original physical rows, audit and rejection paths.
+from test_support import replay_bank_opening, replay_cash_reconciliation
+from test_support import replay_order_attempt, replay_report_lifecycle, replay_tax_lifecycle
+from test_support.replay_dispatch import use_checked_dispatch
+
+_EXTENDED_GROUPS = {
+    "bank": replay_bank_opening.SCENARIOS,
+    "cash": replay_cash_reconciliation.SCENARIOS,
+    "order": replay_order_attempt.ORDER_ATTEMPT_REPLAY_CASES,
+    "report": replay_report_lifecycle.SCENARIOS,
+    "tax": replay_tax_lifecycle.TAX_SCENARIOS,
+}
+_EXTENDED_CASES = {
+    name: group for group, cases in _EXTENDED_GROUPS.items() for name in cases
+}
+assert len(_EXTENDED_CASES) == sum(map(len, _EXTENDED_GROUPS.values()))
+assert not (set(_EXTENDED_CASES) & set(SCENARIOS))
+
 
 # ═══════════════════════════════════════════════════════════
 # 集合双向相等：真实注册表派生，不手维护命令名
@@ -490,7 +528,7 @@ def _idempotent_commands():
 def test_scenarios_match_registry_both_ways():
     """声明了幂等键的命令集合 == 有场景配方的集合。"""
     declared = _idempotent_commands()
-    covered = set(SCENARIOS)
+    covered = set(SCENARIOS) | set(_EXTENDED_CASES)
     assert covered == declared, (
         f"缺场景配方（声明了幂等但没验证真实重放）: {sorted(declared - covered)}；"
         f"过期配方（配方在但命令不再声明幂等）: {sorted(covered - declared)}")
@@ -515,7 +553,7 @@ def test_idempotent_commands_have_declared_keys_and_hooks():
 def _assert_replay_contract(db, cmd_factory, month: str, entity_type: str):
     """首写 → 关期间 → 同键重放：返回首次结果，且不新增业务行与成功日志。"""
     first_cmd = cmd_factory(db)
-    first = dispatch(first_cmd, db)
+    first = _dispatch(first_cmd, db)
     first_id = _entity_of(first)
     assert first_id is not None, f"{type(first_cmd).__name__} 首写没返回实体标识"
 
@@ -531,7 +569,7 @@ def _assert_replay_contract(db, cmd_factory, month: str, entity_type: str):
     assert is_period_closed(db, 1, date(int(month[:4]), int(month[5:]), 15)) is True
 
     # 同键重放：同一个命令对象再派发一次（键、载荷都不变）
-    second = dispatch(first_cmd, db)
+    second = _dispatch(first_cmd, db)
     assert _entity_of(second) == first_id, (
         f"{type(first_cmd).__name__} 月结后同键重放没返回首次结果")
     assert second != first or first_id == _entity_of(second)
@@ -567,7 +605,43 @@ def test_real_command_replays_after_month_close(db, command_name):
     recipe = SCENARIOS[command_name]
     entity_type = _ENTITY_TYPE_BY_COMMAND.get(command_name)
     assert entity_type, f"{command_name} 缺实体类型映射"
-    _assert_replay_contract(db, recipe, "2026-06", entity_type)
+    with signed_in(db, 1):
+        _assert_replay_contract(db, recipe, "2026-06", entity_type)
+
+
+@pytest.mark.parametrize("command_name", sorted(_EXTENDED_CASES))
+def test_extended_real_command_replays(command_name, db, fresh_tables):
+    """Each specialized recipe proves actual originals and no duplicate postings."""
+    from models_reporting import ReportEvidence
+
+    group = _EXTENDED_CASES[command_name]
+    assert command_name in _EXTENDED_GROUPS[group]
+    with signed_in(db, 1), use_checked_dispatch(_dispatch):
+        if group == "bank":
+            identity = replay_bank_opening.assert_scenario(db, command_name)
+            # The bank helper returns the actual original identity, which may be
+            # a tuple or a structured inventory receipt, not a guessed entity ID.
+            assert identity
+        elif group == "cash":
+            identity = replay_cash_reconciliation.SCENARIOS[command_name](db, _dispatch, _close_period)
+            assert type(identity) is int and identity > 0
+        elif group == "order":
+            identity = replay_order_attempt.run_order_attempt_replay(
+                db, command_name, _close_period, dispatch_checked=_dispatch)
+            assert (type(identity) is int and identity > 0) or (
+                isinstance(identity, str) and uuid.UUID(identity).hex == identity)
+        elif group == "report":
+            replay_report_lifecycle.SCENARIOS[command_name](db, _dispatch, _close_period)
+            # Report evidence is not necessarily a financial write. Its actual
+            # persisted same-account evidence must exist; the month close case
+            # instead proves a closed period through the canonical read.
+            assert (is_period_closed(db, 1, date(2026, 6, 15))
+                    if command_name == "MonthEndClose" else
+                    db.query(ReportEvidence).filter_by(account_id=1).count() > 0)
+        else:
+            assert group == "tax", f"Unknown replay group: {group}"
+            identity = replay_tax_lifecycle.assert_tax_replay(db, command_name, _close_period)
+            assert type(identity) is int and identity > 0
 
 
 _ENTITY_TYPE_BY_COMMAND = {

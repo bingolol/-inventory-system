@@ -1,13 +1,9 @@
-"""把历史增值税申报快照的 output_tax_l1 回填为票面销项税额合计。
+"""审计历史增值税申报的 output_tax_l1 口径，不改写不可变申报版本。
 
-49aba84c4 起，新建申报的 output_tax_l1 从「按标准税率估算的应纳合计」改为
-「销项发票票面税额合计」，并用 output_tax_semantics 标记口径；变更前生成的行
-没有标记，税务核对的 output_vat 项会拿旧值和发票汇总比对，产生假差异。
-
-本迁移只改这一列并补口径标记，不动销售额、应缴税额和申报时间；默认只读，
---apply 才写，每一行变更都写 operation_logs 审计记录。没有发票且旧值非 0 的
-属期不自动回填，留给人工核对。回填窗口以申报快照的 period_start/period_end
-为准；身份切换截断属期不能扩成整月/整季，否则会把后续身份的发票重复计入。
+旧快照可能按估算应纳税额记录销项，现口径取发票票面税额。这里按原快照
+账套、起止日比较当前可见的销项票面，不推断当时曾申报的外部事实。即使金额
+一致也不能替旧快照补标口径。若需更正，使用正式申报版本更正及真实来源证据；
+历史版本保持原样，不改旧缴款、附加税或凭证引用。
 """
 from __future__ import annotations
 
@@ -17,7 +13,7 @@ from decimal import Decimal
 from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session
 
-from crud.base import log_op
+from errors import BusinessError, ErrorCode
 from models import Invoice
 from models_finance import OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL, VATDeclaration
 from utils import Q2, _d
@@ -25,6 +21,9 @@ from utils.price import ROUND_HALF_UP
 
 INVOICE_TAX_SEMANTICS = OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL
 SOURCE_MODEL = "vat_output_tax_backfill"
+CORRECTION_PATH = "/api/tax/declare?force=true"
+CORRECTION_MESSAGE = ("历史增值税申报版本不可改写；票面汇总只是核对依据，不是新的实际申报回执。"
+                      "请先核对当前版本、真实申报来源及日期，再通过正式增值税申报更正新增版本。")
 
 
 def _invoice_tax_total(db: Session, account_id: int,
@@ -45,7 +44,7 @@ def _invoice_tax_total(db: Session, account_id: int,
 
 
 def plan_backfill(db: Session, account_id: int | None = None) -> list[dict]:
-    """返回每条旧口径快照的差异计划；no_invoices 表示无法从发票重算，需人工核对。"""
+    """返回只读审计差异；历史/未知版本不得被当作当前活动申报。"""
     base_columns = (
         VATDeclaration.id, VATDeclaration.account_id, VATDeclaration.period,
         VATDeclaration.output_tax_l1, VATDeclaration.period_start, VATDeclaration.period_end,
@@ -54,6 +53,9 @@ def plan_backfill(db: Session, account_id: int | None = None) -> list[dict]:
         column["name"]
         for column in inspect(db.connection()).get_columns(VATDeclaration.__tablename__)
     }
+    version_column = "is_current" in columns
+    if version_column:
+        base_columns += (VATDeclaration.is_current,)
     if "output_tax_semantics" in columns:
         query = db.query(*base_columns).filter(or_(
             VATDeclaration.output_tax_semantics.is_(None),
@@ -67,11 +69,16 @@ def plan_backfill(db: Session, account_id: int | None = None) -> list[dict]:
 
     items = []
     for row in query.order_by(VATDeclaration.id).all():
-        decl_id, decl_account_id, period, output_tax, period_start, period_end = row
+        decl_id, decl_account_id, period, output_tax, period_start, period_end = row[:6]
+        version_state = "unknown"
+        if version_column and row[6] is not None:
+            version_state = "current" if row[6] else "historical"
         invoice_count, proposed = _invoice_tax_total(
             db, decl_account_id, period_start, period_end)
-        old = _d(output_tax).quantize(Q2, rounding=ROUND_HALF_UP)
-        if invoice_count == 0:
+        old = None if output_tax is None else _d(output_tax).quantize(Q2, rounding=ROUND_HALF_UP)
+        if old is None:
+            status, target = "missing_original", proposed if invoice_count else None
+        elif invoice_count == 0:
             if old == 0:
                 status, target = "unchanged", Decimal("0")
             else:
@@ -84,6 +91,10 @@ def plan_backfill(db: Session, account_id: int | None = None) -> list[dict]:
             "id": decl_id,
             "account_id": decl_account_id,
             "period": period,
+            "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(),
+            "version_state": version_state,
+            "comparison_basis": "current_invoice_rows_in_original_period",
             "old": old,
             "proposed": target,
             "invoice_count": invoice_count,
@@ -93,39 +104,12 @@ def plan_backfill(db: Session, account_id: int | None = None) -> list[dict]:
 
 
 def apply_backfill(db: Session, plan: list[dict], operator: str = SOURCE_MODEL) -> dict:
-    """按计划写入差异行并补口径标记；重复执行不会二次写入。"""
-    counts = {"changed": 0, "confirmed": 0, "no_invoices": 0, "stale": 0}
-    for item in plan:
-        if item["status"] == "no_invoices":
-            counts["no_invoices"] += 1
-            continue
-
-        declaration = db.query(VATDeclaration).filter(
-            VATDeclaration.id == item["id"],
-            VATDeclaration.account_id == item["account_id"],
-        ).one()
-        current = _d(declaration.output_tax_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-        if current == item["proposed"]:
-            declaration.output_tax_semantics = INVOICE_TAX_SEMANTICS
-            log_op(
-                db, declaration.account_id, "migrate", "vat_declaration", declaration.id,
-                f"output_tax_l1 旧口径确认一致：{current}",
-                operator=operator, business_source=SOURCE_MODEL,
-            )
-            counts["confirmed"] += 1
-            continue
-        if current != item["old"]:
-            counts["stale"] += 1
-            continue
-
-        declaration.output_tax_l1 = item["proposed"]
-        declaration.output_tax_semantics = INVOICE_TAX_SEMANTICS
-        log_op(
-            db, declaration.account_id, "migrate", "vat_declaration", declaration.id,
-            f"output_tax_l1 旧口径回填：{item['old']} -> {item['proposed']}",
-            operator=operator, business_source=SOURCE_MODEL,
-        )
-        counts["changed"] += 1
-
-    db.flush()
-    return counts
+    """旧入口保留明确拒写；旧版逐行确认并不等于合法新增申报版本的授权。"""
+    if plan:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": CORRECTION_MESSAGE,
+            "reason_code": "immutable_declaration_requires_formal_revision",
+            "correction_path": CORRECTION_PATH,
+            "row_ids": sorted(item["id"] for item in plan),
+        })
+    return {"changed": 0, "confirmed": 0, "no_invoices": 0, "stale": 0}

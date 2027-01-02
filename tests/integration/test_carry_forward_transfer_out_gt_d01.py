@@ -8,6 +8,7 @@
 修复前只算 222102 − 222101，漏掉 222106 借方 1560，4 月留抵 4680、应纳 1820。
 """
 from datetime import date, datetime
+from test_support.period_source import explicit_test_period_id
 from decimal import Decimal
 
 import models
@@ -76,7 +77,7 @@ def test_april_payable_after_carry(client, db):
     _seed(db)
 
     from engine_tax import TaxAccrualEngine
-    result = TaxAccrualEngine(db).execute(ACCOUNT_ID, "2026-04")
+    result = TaxAccrualEngine(db).execute(ACCOUNT_ID, "2026-04", account_period_id=explicit_test_period_id(db, ACCOUNT_ID, "2026-04"))
 
     assert Decimal(str(result["curr_vat"])) == Decimal("260.00")
 
@@ -86,6 +87,6 @@ def test_may_opening_carry_is_zero_after_april_paid(client, db):
     account = _seed(db)
 
     from engine_tax import TaxAccrualEngine
-    TaxAccrualEngine(db).execute(ACCOUNT_ID, "2026-04")
+    TaxAccrualEngine(db).execute(ACCOUNT_ID, "2026-04", account_period_id=explicit_test_period_id(db, ACCOUNT_ID, "2026-04"))
 
     assert compute_carry_forward(db, account, datetime(2026, 5, 1)) == Decimal("0.00")

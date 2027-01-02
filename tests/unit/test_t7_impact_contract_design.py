@@ -161,3 +161,22 @@ def test_mutation_missing_actual_or_receipt_rejected_and_replay_read_only():
     assert "REPLAY_CHANGED_BUSINESS" in {
         error.code for error in check_actual_impact(plan, writes, results, replay=True)
     }
+
+
+def test_physical_observation_shape_is_checked_before_business_adapters():
+    from commands.impact_runtime import unverified_observation_violations
+
+    valid = {"table": "payments", "row_id": 9, "operation": "insert", "before": {},
+             "after": {"amount": "10.00"}, "changed_fields": frozenset({"amount"})}
+    opaque = {**valid, "table": "business_pdf_originals", "row_id": "a" * 32}
+    assert unverified_observation_violations([valid, {**valid, "operation": "update"},
+                                             {**valid, "operation": "delete"}, opaque]) == ()
+    for broken in (
+        {"table": "payments", "operation": "unresolved_dml", "reason": "physical_count_mismatch"},
+        {**valid, "row_id": None}, {**valid, "row_id": True}, {**valid, "table": ""},
+        {**valid, "row_id": "a" * 32}, {**opaque, "row_id": 9}, {**opaque, "row_id": "A" * 32},
+        {**valid, "after": None}, {k: v for k, v in valid.items() if k != "changed_fields"},
+    ):
+        errors = unverified_observation_violations([valid, broken])
+        assert len(errors) == 1 and errors[0].code == "UNOBSERVED_WRITE"
+        assert errors[0].table == broken["table"]

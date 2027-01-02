@@ -1,4 +1,5 @@
-import { createLedgerPinia } from '../support/ledger-pinia'
+import { createLedgerPinia, testBinding } from '../support/ledger-pinia'
+import { useAccountStore } from '../../src/stores/account'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -68,7 +69,7 @@ const stubs = {
   ActionColumn: {
     props: ['actions'],
     emits: ['click'],
-    template: '<div class="actions"><button v-for="a in actions" :key="a.key" class="act" @click="$emit(\'click\', a.key)">{{ a.label }}</button></div>'
+    template: '<div class="actions"><button v-for="a in actions" :key="a.key" class="act" :disabled="a.disabled" @click="$emit(\'click\', a.key)">{{ a.label }}</button></div>'
   },
   'el-card': { template: '<div><slot /><slot name="header" /></div>' },
   'el-dialog': { template: '<div class="dlg"><slot /><slot name="footer" /></div>' },
@@ -102,6 +103,7 @@ const LIST_BODY = {
 }
 
 const ENTRIES_BODY = {
+  total: 2,
   project_id: 1, project_name: '联通硬件项目', status: 'active',
   items: [{
     id: 11, entry_type: 'hardware_no_invoice', amount: 5387, transferred: false,
@@ -138,6 +140,7 @@ const COLLECTABLE_BODY = {
 }
 
 const TRANSFERS_BODY = {
+  total: 1,
   project_id: 1, project_name: '联通硬件项目', status: 'active',
   items: [{
     id: 3, transfer_date: '2026-06-30', amount: 5387, entry_count: 1, status: 'posted',
@@ -153,14 +156,19 @@ const TRANSFERS_BODY = {
   },
 }
 
-async function mountView() {
+async function mountView(pinia = createLedgerPinia()) {
   const wrapper = mount(ProjectCost, {
-    global: { plugins: [createLedgerPinia()], stubs, directives: { loading: {} } },
+    global: { plugins: [pinia], stubs, directives: { loading: {} } },
   })
   await flushPromises()
   await nextTick()
   return wrapper
 }
+
+const transferResult = (projectId, id, status) => ({
+  success: true, entity_type: 'project_transfer', entity_id: id,
+  data: { project_id: projectId, transfer_id: id, status },
+})
 
 const buttonByText = (wrapper, text) =>
   wrapper.findAll('button').find(b => b.text().includes(text))
@@ -178,8 +186,8 @@ beforeEach(() => {
   projectsApi.getProjectCostEntries.mockResolvedValue(ENTRIES_BODY)
   projectsApi.getProjectTransfers.mockResolvedValue(TRANSFERS_BODY)
   projectsApi.createProject.mockResolvedValue({ entity_id: 9, data: { id: 9 } })
-  projectsApi.transferProjectCost.mockResolvedValue({ entity_id: 3 })
-  projectsApi.reverseProjectCostTransfer.mockResolvedValue({ entity_id: 3 })
+  projectsApi.transferProjectCost.mockResolvedValue(transferResult(1, 3, 'posted'))
+  projectsApi.reverseProjectCostTransfer.mockResolvedValue(transferResult(1, 3, 'reversed'))
 })
 
 describe('ProjectCost 项目成本页', () => {
@@ -221,8 +229,8 @@ describe('ProjectCost 项目成本页', () => {
     await actionButton(wrapper, '成本台账').trigger('click')
     await flushPromises()
 
-    expect(projectsApi.getProjectCostEntries).toHaveBeenCalledWith(1)
-    expect(projectsApi.getProjectTransfers).toHaveBeenCalledWith(1)
+    expect(projectsApi.getProjectCostEntries).toHaveBeenCalledWith(1, undefined, testBinding)
+    expect(projectsApi.getProjectTransfers).toHaveBeenCalledWith(1, testBinding)
     const text = wrapper.text()
     expect(text).toContain('个人垫付单 PA-2026-0025')
     expect(text).toContain('2026-06-30')
@@ -255,7 +263,7 @@ describe('ProjectCost 项目成本页', () => {
     expect(wrapper.text()).not.toContain('已核实暂时没有符合归集条件')
     await wrapper.vm.saveHardware()
     expect(projectsApi.createProjectCostEntry).not.toHaveBeenCalled()
-    projectsApi.getCollectableAdvances.mockResolvedValueOnce({total:0,items:[],ledger_state:'ready'})
+    projectsApi.getCollectableAdvances.mockResolvedValueOnce({total:0,items:[],ledger_state:'ready',note:'已核实无候选'})
     await actionButton(wrapper,'关联已有硬件垫付').trigger('click');await flushPromises()
     expect(wrapper.text()).toContain('已核实暂时没有符合归集条件')
     wrapper.unmount()
@@ -322,7 +330,7 @@ describe('ProjectCost 项目成本页', () => {
       entry_ids: [11],
       expected_amount: 5387,
       notes: '无票硬件单独结转（明细及票据待核，说明见归集行）',
-    })
+    }, testBinding)
   })
 
   it('归集行「凭证」列把沿用与新建分开写在同一个单元格里', async () => {
@@ -378,6 +386,144 @@ describe('ProjectCost 项目成本页', () => {
     await actionButton(wrapper, '红冲').trigger('click')
     await flushPromises()
 
-    expect(projectsApi.reverseProjectCostTransfer).toHaveBeenCalledWith({ transfer_id: 3 })
+    expect(projectsApi.reverseProjectCostTransfer).toHaveBeenCalledWith({ transfer_id: 3, expected_project_id: 1 }, testBinding)
+  })
+})
+
+const deferred = () => {
+  let resolve
+  const promise = new Promise(r => { resolve = r })
+  return { promise, resolve }
+}
+
+const B_ENTRIES = {
+  project_id: 2, total: 1, items: [{
+    ...ENTRIES_BODY.items[1], id: 21, amount: 750, transferred: true,
+    transfer_id: 13, voucher_ref: 31, voucher_label: '本行新建凭证 #31',
+  }],
+  totals: { collected_total: 750, transferred_total: 750, unclosed_amount: 0 },
+}
+const B_BATCHES = {
+  project_id: 2, total: 1, items: [{
+    ...TRANSFERS_BODY.items[0], id: 13, amount: 750, voucher_ref: 32,
+    entries: [{ entry_id: 21, entry_type: 'labor', amount: 750 }],
+  }],
+  balance: { production_cost: {
+    closing_debit_balance: 0,
+    by_project: [{ project_id: 2, project_name: '外包安装项目',
+      collected_total: 750, transferred_total: 750, unclosed_amount: 0 }],
+  } },
+}
+
+describe('项目成本台账的项目和账套范围', () => {
+  it('A迟到不能覆盖B；旧行的迟到确认不能红冲A，B真实操作须绑定B', async () => {
+    const wrapper = await mountView()
+    await actionButton(wrapper, '成本台账').trigger('click')
+    await flushPromises()
+    const staleBatch = wrapper.vm.transfers[0]
+    const staleEntry = wrapper.vm.costEntries[0]
+    const aEntries = deferred(), aBatches = deferred()
+    projectsApi.getProjectCostEntries.mockReturnValueOnce(aEntries.promise).mockResolvedValue(B_ENTRIES)
+    projectsApi.getProjectTransfers.mockReturnValueOnce(aBatches.promise).mockResolvedValue(B_BATCHES)
+    await actionButton(wrapper, '成本台账').trigger('click')
+    await actionButton(wrapper, '成本台账', 1).trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.ledgerTarget.id).toBe(2)
+    expect(wrapper.vm.transfers.map(row => row.id)).toEqual([13])
+    expect(wrapper.find('.drawer-summary').text()).toContain('750.00')
+    aEntries.resolve(ENTRIES_BODY)
+    aBatches.resolve(TRANSFERS_BODY)
+    await flushPromises()
+    expect(wrapper.vm.transfers.map(row => row.id)).toEqual([13])
+    expect(wrapper.find('.drawer-summary').text()).not.toContain('5,587.00')
+    // 模拟切换项目之前已打开的确认对话框迟到触发（不能只靠按钮 disabled）。
+    await wrapper.vm.handleReverseTransfer(staleBatch)
+    await wrapper.vm.openSingleTransfer(staleEntry)
+    expect(projectsApi.reverseProjectCostTransfer).not.toHaveBeenCalled()
+    expect(projectsApi.transferProjectCost).not.toHaveBeenCalled()
+    projectsApi.reverseProjectCostTransfer.mockResolvedValueOnce(transferResult(2, 13, 'reversed'))
+    await actionButton(wrapper, '红冲').trigger('click')
+    await flushPromises()
+    expect(projectsApi.reverseProjectCostTransfer).toHaveBeenCalledTimes(1)
+    expect(projectsApi.reverseProjectCostTransfer).toHaveBeenCalledWith({
+      transfer_id: 13, expected_project_id: 2,
+    }, testBinding)
+    wrapper.unmount()
+  })
+
+  it('读取失败丢弃已显示的全部金额、凭证与动作；真实恢复才能重新操作', async () => {
+    const wrapper = await mountView()
+    await actionButton(wrapper, '成本台账').trigger('click')
+    await flushPromises()
+    const oldBatch = wrapper.vm.transfers[0]
+    expect(wrapper.find('.drawer-summary').text()).toContain('5,587.00')
+    projectsApi.getProjectTransfers.mockRejectedValueOnce(new Error('网络故障'))
+    await wrapper.vm.loadLedger(1)
+    await flushPromises()
+    expect(wrapper.find('.drawer').text()).toContain('成本台账未核实')
+    expect(wrapper.find('.drawer-summary').exists()).toBe(false)
+    expect(wrapper.find('.drawer').text()).not.toContain('沿用个人垫付单凭证 #9')
+    expect(actionButton(wrapper, '红冲')).toBeUndefined()
+    await wrapper.vm.handleReverseTransfer(oldBatch)
+    expect(projectsApi.reverseProjectCostTransfer).not.toHaveBeenCalled()
+    await buttonByText(wrapper, '重新读取').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.drawer-summary').text()).toContain('5,587.00')
+    expect(actionButton(wrapper, '红冲').element.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('同一次响应中的结转批次项目与当前归集项目不一致就拒绝发布', async () => {
+    const wrapper = await mountView()
+    projectsApi.getProjectCostEntries.mockResolvedValueOnce(B_ENTRIES)
+    projectsApi.getProjectTransfers.mockResolvedValueOnce(TRANSFERS_BODY)
+    await actionButton(wrapper, '成本台账', 1).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.drawer').text()).toContain('成本台账未核实')
+    expect(wrapper.find('.drawer-summary').exists()).toBe(false)
+    expect(actionButton(wrapper, '红冲')).toBeUndefined()
+    expect(projectsApi.reverseProjectCostTransfer).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('切账立即撤销台账授权，旧账的迟到响应和确认都不能跨账执行', async () => {
+    const pinia = createLedgerPinia()
+    const wrapper = await mountView(pinia)
+    await actionButton(wrapper, '成本台账').trigger('click')
+    await flushPromises()
+    const staleBatch = wrapper.vm.transfers[0]
+    const pending = deferred()
+    projectsApi.getProjectTransfers.mockReturnValueOnce(pending.promise)
+    const oldLoad = wrapper.vm.loadLedger(1)
+    useAccountStore(pinia).setCurrentAccount('2')
+    await nextTick()
+    expect(wrapper.vm.ledgerDrawerVisible).toBe(false)
+    pending.resolve(TRANSFERS_BODY)
+    await oldLoad
+    await flushPromises()
+    expect(wrapper.vm.ledgerTarget).toBeNull()
+    expect(wrapper.find('.drawer-summary').exists()).toBe(false)
+    await wrapper.vm.handleReverseTransfer(staleBatch)
+    expect(projectsApi.reverseProjectCostTransfer).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+describe('硬件垫付原单候选读回',()=>{
+  it.each([
+    ['数量不符', {...COLLECTABLE_BODY,total:0}],
+    ['重复原单', {...COLLECTABLE_BODY,items:[COLLECTABLE_BODY.items[0],COLLECTABLE_BODY.items[0]]}],
+    ['缺原凭证', {...COLLECTABLE_BODY,items:[{...COLLECTABLE_BODY.items[0],voucher_ref:null},COLLECTABLE_BODY.items[1]]}],
+    ['非数金额', {...COLLECTABLE_BODY,items:[{...COLLECTABLE_BODY.items[0],amount:null},COLLECTABLE_BODY.items[1]]}],
+    ['已归集仍可选', {...COLLECTABLE_BODY,items:[{...COLLECTABLE_BODY.items[0],collected_entry_id:9},COLLECTABLE_BODY.items[1]]}],
+  ])('拒绝%s，不能建立关联',async(_label,body)=>{
+    projectsApi.getCollectableAdvances.mockResolvedValueOnce(body)
+    const wrapper=await mountView()
+    try{
+      await actionButton(wrapper,'关联已有硬件垫付').trigger('click');await flushPromises()
+      expect(wrapper.vm.$.setupState.hardwareCandidateState).toBe('error')
+      await wrapper.vm.saveHardware()
+      expect(projectsApi.createProjectCostEntry).not.toHaveBeenCalled()
+    }finally{wrapper.unmount()}
   })
 })

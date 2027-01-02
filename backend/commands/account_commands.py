@@ -1,3 +1,5 @@
+
+from enums import ACCOUNT_KIND_COMPANY
 from utils.dataclass_compat import dataclass
 from typing import Any, Optional
 from datetime import date
@@ -16,19 +18,29 @@ from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
                                        validate_initial_tax_fields)
 
 
+BOOTSTRAP_ACCOUNT_CODE = "company"  # Stable identifier of the first empty-workspace account.
+
+
+def bootstrap_available(db: Any) -> bool:
+    """首启只接受真正的空工作区；已有账本不能由匿名注册者认领。"""
+    from models_finance import Ledger
+
+    return (db.query(User.id).first() is None
+            and db.query(Account.id).first() is None
+            and db.query(Ledger.id).first() is None)
+
+
 def bootstrap_first_account(db: Any, taxpayer_type: str, urban_tax_rate_tier: str) -> Account:
     """仅在空工作区内创建首账、税务基线及总账，由调用方统一提交初始管理员。"""
     # 只允许在“既无用户也无账本”的空库调用。B2 之后若只判断账本，
     # 已有用户的库仍能从这里再建一个 admin，等于绕过注册的后门。
     from uow import begin_immediate
     begin_immediate(db)
-    has_user = db.query(User.id).first() is not None
-    has_account = db.query(Account.id).first() is not None
-    if has_user or has_account:
+    if not bootstrap_available(db):
         raise BusinessError(code=ErrorCode.BOOTSTRAP_ALREADY_INITIALIZED)
 
     validate_initial_tax_fields(taxpayer_type, urban_tax_rate_tier)
-    account = Account(name="公司账本", type="company", code="company",
+    account = Account(name="公司账本", type=ACCOUNT_KIND_COMPANY, code=BOOTSTRAP_ACCOUNT_CODE,
                       taxpayer_type_l3=taxpayer_type,
                       urban_tax_rate_tier_l3=urban_tax_rate_tier)
     db.add(account)

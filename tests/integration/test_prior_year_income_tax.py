@@ -1,5 +1,6 @@
 """#71 跨年补提所得税 — 引擎 + 报表集成验证"""
 from datetime import date
+from test_support.period_source import explicit_test_period_id
 from decimal import Decimal
 
 import pytest
@@ -45,7 +46,8 @@ def _code_net(db, ledger_id, code):
 
 def test_prior_year_accrual_keeps_reports_balanced(db, ledger_id):
     result = TaxAccrualEngine(db).execute(
-        account_id=1, period="2026-05", is_prior_year=True
+        account_id=1, period="2026-05", is_prior_year=True,
+        account_period_id=explicit_test_period_id(db, 1, "2026-05"),
     )
     db.flush()
 
@@ -68,7 +70,8 @@ def test_prior_year_accrual_keeps_reports_balanced(db, ledger_id):
 
 def test_current_year_accrual_keeps_6801_and_reports_balanced(db, ledger_id):
     result = TaxAccrualEngine(db).execute(
-        account_id=1, period="2026-05", is_prior_year=False
+        account_id=1, period="2026-05", is_prior_year=False,
+        account_period_id=explicit_test_period_id(db, 1, "2026-05"),
     )
     db.flush()
 
@@ -99,7 +102,7 @@ def test_past_period_is_detected_as_prior_year_automatically(db, ledger_id):
     })
     db.flush()
 
-    result = TaxAccrualEngine(db).execute(account_id=1, period="2025-05")
+    result = TaxAccrualEngine(db).execute(account_id=1, period="2025-05", account_period_id=explicit_test_period_id(db, 1, "2025-05"))
     db.flush()
 
     assert result["is_prior_year"] is True

@@ -133,6 +133,17 @@ export function fromVatDeclarationRow(row) {
 
 export const fromVatDeclarationRows = rows => decodeList(rows, { label: '增值税申报' }).map(fromVatDeclarationRow)
 
+/** Historical rows are the actual version DTO, not the VAT/surcharge summary.
+ * Use the existing L1 mappings without inventing summary/settlement facts.
+ * Keep the original wire fields for historical consumers using that DTO.
+ */
+export function fromDeclarationVersionRow(kind, row) {
+  if (!row) return null
+  const fields = kind === 'vat' ? VAT_DECLARATION_FIELDS
+    : kind === 'surcharge' ? SURCHARGE_FIELDS : null
+  return fields ? { ...row, ...readL1Fields(row, fields) } : row
+}
+
 /**
  * 申报表版本的可读标注（公告 2026 年第 24 号）。
  *
@@ -278,6 +289,7 @@ export default {
   fromRegistrationRows,
   fromVatDeclarationRow,
   fromVatDeclarationRows,
+  fromDeclarationVersionRow,
   fromTaxReport,
   fromIncomeTaxReport,
   toRegistrationPayload,

@@ -5,7 +5,33 @@ from copy import deepcopy
 from datetime import date
 from unittest.mock import patch
 
-from mcp_server import server, tools
+import pytest
+
+from mcp_server import account_context, server, tools
+
+
+@pytest.fixture
+def bound_mcp(db, monkeypatch):
+    """真实合成登录及选账，避免授权闸先于本测试验证的参数闸拒绝。"""
+    from helpers import get_account_id
+    from test_support.auth import test_auth_headers as authenticated_test_headers
+
+    aid = get_account_id()
+    auth = authenticated_test_headers(account_id=aid, db=db)
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", auth["Authorization"].removeprefix("Bearer "))
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    context = tools.get_connection_context({})
+    assert context["current_account"] is None
+    book = next(row for row in context["accounts"] if row["id"] == aid)
+    selected = tools.set_current_account({
+        "account_id": aid,
+        "instance_id": context["identity"]["instance_id"],
+        "ledger_uid": book["ledger_uid"],
+    })
+    assert selected["current_account"]["ledger_uid"] == book["ledger_uid"]
 
 
 def _sale():
@@ -38,7 +64,7 @@ def _reject(arguments, *, atomic):
     return {item["field"] for item in error["data"]["fields"]}
 
 
-def test_raw_integers_rejected_in_preview_and_write():
+def test_raw_integers_rejected_in_preview_and_write(bound_mcp):
     for bad in (True, False, 0, -1, 1.0, "1", 1.4):
         for dry_run in (True, False):
             req = _receipt()
@@ -52,7 +78,7 @@ def test_raw_integers_rejected_in_preview_and_write():
             }
 
 
-def test_bad_days_and_missing_fields_reported_together():
+def test_bad_days_and_missing_fields_reported_together(bound_mcp):
     for bad in ("20260229", "2026-02-29", "1", 20261215, True, "9999-12-31T23:00:00Z"):
         req = _receipt()
         req["sale"]["business_date"] = req["receipt_date"] = bad

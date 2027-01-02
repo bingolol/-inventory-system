@@ -171,3 +171,74 @@ describe('Layout 侧栏身份三态', () => {
     expect(sideTypeText(wrapper)).toBe('')
   })
 })
+
+it('Layout同一真实登录切换服务实例后，旧账套发现不能回填新实例',async()=>{
+  const pinia=createLedgerPinia()
+  setActivePinia(pinia)
+  const store=useAccountStore(pinia)
+  const previous=[...store.accounts]
+  let finish,currentFinish
+  getAccountsMock.mockReset().mockReturnValueOnce(new Promise(r=>{finish=r})).mockReturnValueOnce(new Promise(r=>{currentFinish=r}))
+  const w=mount(Layout,{shallow:true,global:{plugins:[pinia],stubs:elStubs}})
+  try{
+    await flushPromises()
+    expect(getAccountsMock).toHaveBeenCalledTimes(1)
+    store.bindInstance('another-synthetic-instance')
+    expect(store.accounts).toEqual([])
+    finish(previous);await flushPromises()
+    expect(store.accounts).toEqual([])
+    expect(store.currentLedgerUid).toBe('')
+    expect(store.currentLedgerWritable).toBe(false)
+    expect(getAccountsMock).toHaveBeenCalledTimes(2)
+    const next=[{...previous[0],name:'新实例同数字ID',ledger_uid:'f'.repeat(32)}]
+    currentFinish(next);await flushPromises()
+    expect(store.accounts).toEqual(next)
+    expect(store.currentLedgerUid).toBe('')
+    store.setCurrentAccount(next[0].id)
+    expect(store.currentLedgerUid).toBe(next[0].ledger_uid)
+    expect(store.currentLedgerWritable).toBe(true)
+  }finally{w.unmount()}
+})
+
+
+it('Layout首次未绑定实例时允许真正发现，同实例刷新仍更新实际账本',async()=>{
+  const pinia=createLedgerPinia(),store=useAccountStore(pinia),rows=[...store.accounts]
+  setActivePinia(pinia)
+  store.bindInstance('')
+  let finish
+  getAccountsMock.mockReset().mockReturnValueOnce(new Promise(r=>{finish=r}))
+  const w=mount(Layout,{shallow:true,global:{plugins:[pinia],stubs:elStubs}})
+  try{
+    await flushPromises()
+    store.bindInstance('first-discovered-instance')
+    finish(rows);await flushPromises()
+    expect(store.accounts).toEqual(rows)
+    expect(getAccountsMock).toHaveBeenCalledTimes(1)
+    store.setCurrentAccount(rows[0].id)
+    const refreshed=[{...rows[0],name:'当前实例更新',lifecycle_revision:2},rows[1]]
+    getAccountsMock.mockResolvedValueOnce(refreshed)
+    await w.vm.$.setupState.loadAccounts()
+    await flushPromises()
+    expect(store.accounts).toEqual(refreshed)
+    expect(store.currentLedgerUid).toBe(rows[0].ledger_uid)
+    expect(store.currentLedgerRevision).toBe(2)
+  }finally{w.unmount()}
+})
+
+it('Layout首次发现后再切实例，旧发现即使起初无绑定也不能回填',async()=>{
+  const pinia=createLedgerPinia(),store=useAccountStore(pinia),rows=[...store.accounts]
+  setActivePinia(pinia)
+  store.bindInstance('')
+  let finish
+  getAccountsMock.mockReset().mockReturnValueOnce(new Promise(r=>{finish=r})).mockResolvedValueOnce([])
+  const w=mount(Layout,{shallow:true,global:{plugins:[pinia],stubs:elStubs}})
+  try{
+    await flushPromises()
+    store.bindInstance('first-instance')
+    store.bindInstance('second-instance')
+    await flushPromises()
+    finish(rows);await flushPromises()
+    expect(store.accounts).toEqual([])
+    expect(getAccountsMock).toHaveBeenCalledTimes(2)
+  }finally{w.unmount()}
+})

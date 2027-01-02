@@ -173,7 +173,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
     """已入账只由未冲红税款凭证推导；无凭证待入账，无应缴税款不适用。"""
     start, end = _period_bounds(version)
     account = db.get(models.Account, account_id)
-    from finance_integration import get_existing_ledger
+    from services.general_ledger_identity import get_existing_ledger
     ledger = get_existing_ledger(db, account_id) if account else None
     moves = []
     if ledger is not None:

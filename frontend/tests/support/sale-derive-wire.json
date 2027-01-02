@@ -1,0 +1,13 @@
+{
+  "path": "/api/invoices/derive-amounts",
+  "batches": [
+    {
+      "request": {"lines":[{"mode":"不含税金额","amount_without_tax":200,"tax_rate":0.13},{"mode":"不含税金额","amount_without_tax":37.5,"tax_rate":0}]},
+      "response": {"results":[{"amount_without_tax":"200.00","tax_amount":"26.00","amount_with_tax":"226.00"},{"amount_without_tax":"37.50","tax_amount":"0.00","amount_with_tax":"37.50"}]}
+    },
+    {
+      "request": {"lines":[{"mode":"含税合成","amount_without_tax":237.5,"tax_amount":26}]},
+      "response": {"results":[{"amount_without_tax":"237.50","tax_amount":"26.00","amount_with_tax":"263.50"}]}
+    }
+  ]
+}

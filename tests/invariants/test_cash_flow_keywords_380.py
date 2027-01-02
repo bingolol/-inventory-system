@@ -166,6 +166,7 @@ def test_confirmed_only_does_not_guess(db):
 
     class _Snapshot:
         session = db
+        account_id = 1
 
         def source_account_codes(self, source_type, source_id):
             return set()

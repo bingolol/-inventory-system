@@ -7,8 +7,9 @@
 判据：挂起期间 12 月报表销项 0；属期到达确认后只出现一套数，重复确认不重复计入。
 """
 import uuid
+from datetime import date
 
-from factories import ensure_test_product
+from factories import api_create_customer, api_create_opening_stock, api_create_product
 from helpers import make_headers
 from models import SaleOrder, StockMove
 from models_finance import AccountMove
@@ -26,11 +27,11 @@ def _report(client, year, month):
     return body.get("data") or body
 
 
-def _create_suspended_sale(client, monkeypatch, product_id):
+def _create_suspended_sale(client, product_id, customer_id):
     """业务日期已到但被强制判为未来日期，制造一张可确认的挂起单。"""
-    monkeypatch.setattr("commands.orders._intake.is_future_business_date", lambda *_: True)
     response = client.post("/api/sales/no-invoice", json={
         "business_date": "2026-03-05",
+        "customer_id": customer_id,
         "payment_status": "unpaid",
         "items": [{"product_id": product_id, "quantity": 2,
                    "gross_unit_price": "23400.00"}],
@@ -40,10 +41,15 @@ def _create_suspended_sale(client, monkeypatch, product_id):
 
 
 def test_suspended_sale_excluded_then_confirmed_counts_once(client, db, monkeypatch):
-    product_id = ensure_test_product(1)
+    product_id, _ = api_create_product(client, _headers())
+    customer_id, _ = api_create_customer(client, _headers())
+    api_create_opening_stock(client, _headers(), [(product_id, 1000, "10.00")])
     moves_before = db.query(StockMove).count()
 
-    _create_suspended_sale(client, monkeypatch, product_id)
+    # Advance the shared business clock, so the planner and writer agree.
+    monkeypatch.setattr("policy.business_date._today", lambda: date(2026, 3, 4))
+    _create_suspended_sale(client, product_id, customer_id)
+    monkeypatch.setattr("policy.business_date._today", lambda: date(2026, 3, 6))
     db.expire_all()
     order = db.query(SaleOrder).order_by(SaleOrder.id.desc()).first()
     assert order.status == "suspended"

@@ -5,33 +5,44 @@
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from account_codes import ACCOUNTS_PAYABLE
 from commands.base import dispatch
-from commands.orders import CancelOrder, CreateOrder, UpdateOrderFields, UpdateOrderItems
+from commands.orders import CancelOrder, CreateInvoice, UpdateOrderFields, UpdateOrderItems
 from errors import BusinessError, ErrorCode
-from models import PurchaseOrder
+from models import Account, PurchaseOrder, Supplier
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from tests.factories import make_product, make_supplier
 
 
 def _make_purchase(db, supplier_id, *, business_date=None, quantity=1, unit_price="100.00"):
     product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("10"))
-    items = [{"product_id": product.id, "quantity_l1": quantity,
-              "unit_price_l1": Decimal(unit_price), "tax_rate_l1": Decimal("0")}]
-    order = dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="user",
-        items=items, supplier_id=supplier_id,
-        business_date=business_date or datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True, payment_method="company",
-        payment_status="unpaid",
+    supplier = db.get(Supplier, supplier_id)
+    assert supplier.account_id == 1
+    business_day = business_date or datetime(2026, 6, 18, 10, 0, 0)
+    # A future fulfillment is supported by an invoice issued before that day.
+    issue_day = min(business_day.date(), datetime.now().date())
+    total = Decimal(unit_price) * quantity
+    db.commit()
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-470-{uuid4().hex}",
+        direction="in", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total, tax_amount=Decimal("0"),
+        amount_with_tax=total, counterparty_name=supplier.name,
+        seller_name=supplier.name, buyer_name=db.get(Account, 1).name,
+        partner_id=supplier.id, issue_date=issue_day, business_date=business_day,
+        items=[{"product_id": product.id, "quantity": quantity,
+                "unit_price": unit_price, "tax_rate": "0"}],
+        purchase_order_action="auto_create", payment_method="company", purpose="resale",
     ), db)
+    order = db.query(PurchaseOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id).one()
+    assert order.supplier_id == supplier_id
     return order, product
 
 

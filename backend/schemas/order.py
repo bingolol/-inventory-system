@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
@@ -9,8 +9,9 @@ from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN,
                            INVENTORY_ACCOUNT_PATTERN)
 from enums import (
     NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, ORDER_CANCEL_CASH_HANDLING_PATTERN,
-    ORDER_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN,
+    ORDER_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN, PaymentMethod,
 )
+from errors import BusinessError, ErrorCode
 
 
 # ── 共享映射器 ──
@@ -129,6 +130,8 @@ class PurchaseOrderOut(BaseModel):
 # ── 无票采购（#314）：没有票面字段，税额恒为 0 ──
 
 class NoInvoicePurchaseItem(BaseModel):
+    model_config = {"extra": "forbid"}
+
     product_id: int = Field(description="商品 ID，用 list_products 查到的真实 ID；必须跟踪库存")
     quantity: int = Field(..., gt=0, description="数量（正整数）")
     # 无票采购的成交单价就是成本单价：没有票面不含税价可分离，也不允许 0 单价行
@@ -142,6 +145,8 @@ class NoInvoicePurchaseCreate(BaseModel):
     不设 invoice_no / tax_rate / tax_amount 字段：无票采购没有票面税额，
     这几种值出现就是伪造成本，故直接在入口层拒绝。
     """
+    model_config = {"extra": "forbid"}
+
     supplier_id: int = Field(..., gt=0, description="供应商 ID（必须属于当前账本）")
     business_date: BusinessDate = Field(..., description="实际采购日期 YYYY-MM-DD")
     payment_method: str = Field(
@@ -163,10 +168,26 @@ class NoInvoicePurchaseCreate(BaseModel):
         ..., min_length=1, max_length=128,
         description="幂等键：同一笔无票采购重试必须沿用同一个，重复提交返回原单")
 
+    @model_validator(mode="after")
+    def require_no_company_advance_facts(self):
+        """入口与命令（含重放）共用原垫付矛盾闸门。
+
+        只有缺省/显式 null 才是没有垫付事实。先拒绝非 null 值，再允许原次
+        按原有摘要兼容规则省略公司采购的两个 null 字段。
+        """
+        if self.payment_method != PaymentMethod.PRIVATE_ADVANCE and (
+                self.advancer_name is not None or self.advance_date is not None):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, data={
+                "details": "公司采购挂应付不能同时声明未关联的个人垫付事实",
+            }, ai_instruction="STOP_RETRYING. 请核实到底是公司挂应付还是实际个人垫付；不要丢弃已明确的垫付人或日期。")
+        return self
+
 
 # ── 无票销售：含税成交额，不生成发票 ──
 
 class NoInvoiceSaleItem(BaseModel):
+    model_config = {"extra": "forbid"}
+
     product_id: int = Field(description="商品 ID，用 list_products 查到的真实 ID")
     quantity: int = Field(..., gt=0, description="数量（正整数）")
     # 无票销售录入的是含税成交单价（顾客实际付的钱），由系统按身份征收率价税分离；
@@ -181,6 +202,8 @@ class NoInvoiceSaleCreate(BaseModel):
     不设 invoice_no / tax_amount 字段：无票销售没有票面，这几种值出现就是伪造。
     tax_rate 只对一般纳税人必填（小规模由政策事实取档）。
     """
+    model_config = {"extra": "forbid"}
+
     customer_id: Optional[int] = Field(
         None, gt=0, description="客户 ID（可空=散客）；填了必须属于当前账本")
     business_date: BusinessDate = Field(..., description="实际销售日期 YYYY-MM-DD")

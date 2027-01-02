@@ -2,7 +2,7 @@
 from decimal import Decimal, InvalidOperation
 
 import models
-from enums import OrderStatus, ENUM_LABELS
+from enums import AccountMoveState, OrderStatus, ENUM_LABELS
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove
 from operation_result import EntityType
@@ -76,7 +76,7 @@ def _posted_chain(db, account_id: int, kind: str, entity_id: int, *,
                   can_be_unposted: bool = False) -> dict:
     ledger = get_ledger(db, account_id)
     rows = [] if ledger is None else db.query(AccountMove).filter_by(
-        ledger_id=ledger.id, source_type=kind, source_id=entity_id, state="posted").all()
+        ledger_id=ledger.id, source_type=kind, source_id=entity_id, state=AccountMoveState.POSTED).all()
     originals = [move for move in rows if not move.is_reversal]
     reversals = [move for move in rows if move.is_reversal]
     original_ids = {move.id for move in originals}

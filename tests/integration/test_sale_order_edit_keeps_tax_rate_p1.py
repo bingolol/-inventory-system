@@ -3,37 +3,17 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from factories import ensure_test_product
 from models import Invoice, SaleItem, SaleOrder
 from tests.integration.test_purchase_invoice_vat import _headers
 
 
-def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
-    from commands.base import dispatch
-    from commands.product_commands import AdjustInventory
-    from database import SessionLocal, set_maintenance_mode
-    from helpers import get_account_id
-
-    set_maintenance_mode(True)
-    session = SessionLocal()
-    try:
-        dispatch(AdjustInventory(
-            account_id=get_account_id(), product_id=product_id,
-            quantity=quantity, adjust_date='2026-01-01',
-            reason='测试初始化库存', unit_cost=float(unit_cost),
-            gain_account_code='6601', operator="user"), session)
-        session.commit()
-    finally:
-        session.close()
-        set_maintenance_mode(False)
-
+from tests.integration.test_sale_items_edit import _seed_stock
 
 def _sale_order(client, db, *, quantity=3, price="101.00", rate=None):
     """从未入账的销售草稿走真实明细保存接口，覆盖含税金额与税率沿用。"""
     from helpers import get_account_id
 
-    product = ensure_test_product()
-    _seed_stock(product)
+    product = _seed_stock(client, quantity=100, unit_price='50.00')
     draft = SaleOrder(account_id=get_account_id(), order_no="DRAFT-RATE", status="pending",
                       order_type="retail", has_invoice_l1=False, source_type="no_invoice",
                       payment_status="unpaid", sale_date_l1=datetime(2026, 6, 15))
@@ -168,6 +148,7 @@ def test_sale_edit_mixed_rates_gross_total_identity(client, db):
         items=[SaleItemCreate(product_id=pid, quantity=q, unit_price=u, tax_rate=r).to_orm_kwargs()
                for pid, q, u, r in [(p1, 2, 150, "0.13"), (p2, 4, 100, "0.06")]],
         sale_date=datetime(2026, 6, 15), has_invoice=True,
+        payment_status="unpaid",
         total_price=Decimal("1000.00"), auto_generated_from="TEST-MIXED")
     items = order.items
     rows = {i.product_id: i for i in items}

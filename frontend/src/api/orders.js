@@ -30,7 +30,7 @@ export const confirmSuspendedPurchase = (id, scope) => api.post(`/purchases/${id
 export const confirmSuspendedSale = (id, scope) => api.post(`/sales/${id}/confirm-suspension`, null, scope)
 export default {
   getPurchases,getPurchase, createPurchase, updatePurchase, deletePurchase, cancelPurchase,
-  getSales, getSaleForEdit, createSale, updateSale, deleteSale, cancelSale,
+  getSales, getSale, getSaleForEdit, createSale, updateSale, deleteSale, cancelSale,
   createNoInvoicePurchase, createNoInvoiceSale,
   fetchNoInvoiceAttempt, reserveNoInvoiceAttempt, executeNoInvoiceAttempt, resolveNoInvoiceAttempt,
   confirmSuspendedPurchase, confirmSuspendedSale,

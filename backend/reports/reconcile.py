@@ -69,7 +69,7 @@ class EvidenceIdentity:
 # 只登记真的会走到比对的公式：CLASSIFIED_SUM 在 _reconcile_source 里直接跳过，
 # 不在本表里登记（登记了也是不可达的配置）。
 SELF_EVIDENT_FORMULAS = {
-    # SQL 侧与引擎侧都调 reports.inventory.stock_components（同一份按商品聚合）
+    # SQL 侧与引擎侧都调 domain.stock_valuation.stock_components（同一份按商品聚合）
     Formula.STOCK_MOVES: (
         "两侧共用同一份库存聚合函数 stock_components，取数查询独立、聚合算法同源"),
 }
@@ -391,11 +391,11 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
 def independent_ledger_profit(db, ledger, start_dt: datetime, end_dt: datetime) -> Decimal:
     """SQL 直查损益科目净额（前缀聚合、排除结转），作为利润表硬校验基准。
 
-    与 crud.finance._profit.compute_cumulative_profit 同一套科目清单与借贷方向：
+    与 domain.profit_basis.compute_cumulative_profit 同一套科目清单与借贷方向：
     报表路径走 snapshot 内存聚合，本函数走数据库聚合，两条路径互不复用实现，
     差异本身就是对账证据（INCOME_STATEMENT_INVALID）。
     """
-    from crud.finance._profit import (
+    from domain.profit_basis import (
         COST_CODES, EXPENSE_CODES, NON_OP_EXPENSE_CODES,
         NON_OP_INCOME_CODES, REVENUE_CODES,
     )
@@ -462,7 +462,7 @@ def _sql_stock_moves_value(db, account_id: int, bs_cutoff=None) -> Decimal:
         q = q.filter(StockMove.move_date_l1 <= bs_cutoff)
 
     rows = q.all()
-    from .inventory import stock_components
+    from domain.stock_valuation import stock_components
     aggregates, _move_ids = stock_components(rows)
     return sum((value for quantity, value in aggregates.values() if quantity > 0), Decimal("0"))
 

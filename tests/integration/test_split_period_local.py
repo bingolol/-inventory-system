@@ -8,18 +8,17 @@ from tests.integration.audit_transport_context import fresh
 from engine_bank import BankEngine
 from enums import FlowBusinessKind
 from factories import ensure_default_account
-from helpers import get_account_id,make_headers
+from helpers import get_account_id
 from finance_integration import get_existing_ledger_id
 import models
 from models_finance import AccountMove,AccountMoveLine,AccountPartialReconcile,LedgerAccount
 from services.receivable_reconciliation_plan import build_receipt_reconciliation_plan
-from tests.integration.test_atomic_no_invoice_receipt import setup  # noqa: F401 - pytest fixture，导入即注册
+from tests.integration.test_atomic_no_invoice_receipt import setup, _approve  # noqa: F401 - pytest fixture，导入即注册
 
 def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,tmp_path):
-    base,_,other=setup
+    base,h,other=setup
     aid=get_account_id()
     bid=base['bank_account_id']
-    h=make_headers('user',account_id=aid)
     ensure_default_account(db,account_id=aid,taxpayer_type='general',identity='confirmed')
     db.commit()
     def lines(move):
@@ -115,7 +114,15 @@ def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,tmp_p
             preview=await call('apply_receivable_reconciliation',**facts,dry_run=True)
             assert preview['dry_run'] and matches.count()==0 and nonmatch()==before
             # Explicit, evidence-based simulated confirmation of both target allocations already in the GET plan.
-            done=await call('apply_receivable_reconciliation',**facts)
+            card=await call('apply_receivable_reconciliation',**facts)
+            assert card['status']=='pending_confirmation' and matches.count()==0 and nonmatch()==before,card
+            token=card['confirm_token']
+            waiting=await call('apply_receivable_reconciliation',**facts,confirm_token=token)
+            assert waiting['confirm_token']==token and waiting['status']=='pending_confirmation'
+            assert matches.count()==0 and nonmatch()==before
+            _approve(client,h,token)
+            assert matches.count()==0 and nonmatch()==before
+            done=await call('apply_receivable_reconciliation',**facts,confirm_token=token)
             db.expire_all()
             assert done['result']['data']['created_count']==2,done
             rows=matches.order_by(AccountPartialReconcile.debit_move_id).all()
@@ -127,6 +134,12 @@ def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,tmp_p
             assert {(x['sale_order_id'],D(x['amount']),x['reconcile_record_id']) for x in map(lambda z:json.loads(z.detail),audit)}=={
                 (ids[0],D(113),rows[0].id),(ids[1],D(57),rows[1].id)}
             assert nonmatch()==before
+            replay=await call('apply_receivable_reconciliation',**facts)
+            assert replay['result']['_idempotent'] is True and replay['result']['data']['created_count']==0
+            assert replay['result']['data']['existing_record_ids']==sorted(x.id for x in rows)
+            db.expire_all()
+            assert matches.count()==2 and nonmatch()==before
+            assert db.query(models.OperationLog).filter_by(account_id=aid,entity_type='receipt',entity_id=r.id,operation='reconcile').count()==2
             old=await period('2026-09-13')
             assert (old['opening_balance'],old['actual_settlement'],old['closing_balance'])==(226,0,226)
             current=await period('2026-09-15')

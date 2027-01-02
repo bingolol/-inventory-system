@@ -34,20 +34,9 @@ from enums import (
 from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 from services.accounting_periods import get_ledger, is_period_closed, period_label
+from services.reversal_status import reversed_ids
 from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
-
-_RECEIPT_REVERSAL_PREFIX = "冲销收款 #"
-_PAYMENT_REVERSAL_PREFIX = "冲销付款 #"
-
-
-def _is_reversed(db, model, account_id: int, original_id: int, prefix: str) -> bool:
-    return db.query(model.id).filter(
-        model.account_id == account_id,
-        model.amount_l1 < 0,
-        model.description == f"{prefix}{original_id}",
-    ).first() is not None
-
 
 def active_receipts_for_sale(db, account_id: int, sale_order_id: int):
     """销售单当前仍有效的收款：直接挂订单的 + 经关联销项发票挂进来的。"""
@@ -73,10 +62,9 @@ def active_receipts_for_sale(db, account_id: int, sale_order_id: int):
             models.Receipt.amount_l1 > 0,
         ).order_by(models.Receipt.id).all()
 
-    return [
-        receipt for receipt in [*direct, *via_invoice]
-        if not _is_reversed(db, models.Receipt, account_id, receipt.id, _RECEIPT_REVERSAL_PREFIX)
-    ]
+    rows = [*direct, *via_invoice]
+    reversed_receipt_ids = reversed_ids(db, models.Receipt, account_id, [row.id for row in rows])
+    return [receipt for receipt in rows if receipt.id not in reversed_receipt_ids]
 
 
 def active_payments_for_purchase(db, account_id: int, purchase_order_id: int):
@@ -87,10 +75,8 @@ def active_payments_for_purchase(db, account_id: int, purchase_order_id: int):
         models.Payment.settled_entity_id == purchase_order_id,
         models.Payment.amount_l1 > 0,
     ).order_by(models.Payment.id).all()
-    return [
-        payment for payment in rows
-        if not _is_reversed(db, models.Payment, account_id, payment.id, _PAYMENT_REVERSAL_PREFIX)
-    ]
+    reversed_payment_ids = reversed_ids(db, models.Payment, account_id, [row.id for row in rows])
+    return [payment for payment in rows if payment.id not in reversed_payment_ids]
 
 
 def _money(value) -> str:
@@ -134,7 +120,7 @@ def _related_text(item: dict) -> str:
     )
 
 
-def _raise_cancel_blocked(order, order_type: str, kind_label: str, related: list,
+def raise_cancel_blocked(order, order_type: str, kind_label: str, related: list,
                           *, order_no: str | None = None) -> None:
     raise BusinessError(
         code=ErrorCode.ORDER_HAS_ACTIVE_CASH_RECORDS,
@@ -347,36 +333,9 @@ def require_order_cancel_cash_handling(value) -> str:
     return value
 
 
-def reverse_expense_payments(db, account_id: int, expense, cash_handling: str, *, operator: str) -> list[int]:
-    """仅联动直接付款。调用方已拦截涉及其他费用的分摊付款。"""
-    from commands.base import dispatch
-    from commands.cash_commands import ReversePayment
-    from services.payable_status import active_payments_for_expense
-
-    handling = require_order_cancel_cash_handling(cash_handling)
-    related = active_payments_for_expense(db, account_id, expense.id)
-    if not related:
-        return []
-    if handling != OrderCancelCashHandling.REFUND:
-        _raise_cancel_blocked(expense, "费用单", "付款", related, order_no=f"#{expense.id}")
-
-    ids = [item["id"] for item in related]
-    payments = db.query(models.Payment).filter(
-        models.Payment.account_id == account_id, models.Payment.id.in_(ids),
-    ).all()
-    ensure_cash_reversal_periods_open(db, account_id, payments, "付款", "payment_date_l1")
-    if len(payments) != len(ids):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "关联付款已变化，请刷新费用列表后重新操作"})
-    for payment_id in ids:
-        result = dispatch(ReversePayment(account_id=account_id,operator=operator,payment_id=payment_id),db)
-        if not result.get("reversal_id"):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": f"付款 #{payment_id} 无法冲销，费用未删除"})
-    return ids
 
 
-def _active_cash_records(db, account_id: int, order, order_kind: str):
+def active_cancel_cash_records(db, account_id: int, order, order_kind: str):
     if order_kind == "sale":
         return active_receipts_for_sale(db, account_id, order.id)
     if order_kind == "purchase":
@@ -448,37 +407,27 @@ def ensure_order_cancel_allowed(
     refund 口径显式表示用户已确认实际退款，由 apply_order_cancel_cash 在取消时逐笔冲销。
     """
     handling = require_order_cancel_cash_handling(cash_handling)
-    records = _active_cash_records(db, account_id, order, order_kind)
+    records = active_cancel_cash_records(db, account_id, order, order_kind)
     if handling != OrderCancelCashHandling.REFUND:
         if records:
             if order_kind == "sale":
-                _raise_cancel_blocked(
+                raise_cancel_blocked(
                     order, "销售单", "收款", [_receipt_related(row) for row in records])
             else:
-                _raise_cancel_blocked(
+                raise_cancel_blocked(
                     order, "采购单", "付款", [_payment_related(row) for row in records])
     _ensure_no_returns(db, account_id, order, order_kind)
+    from services.red_invoice import posted_order_allowances
+    allowances = posted_order_allowances(db, account_id, order, purchase=order_kind == "purchase")
+    if allowances:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"field": "posted_red_adjustment", "order_id": order.id,
+                  "red_invoice_id": allowances[0].invoice_id,
+                  "red_invoice_ids": [source.invoice_id for source in allowances],
+                  "details": "原单已有正式记账的红票折让或其实际凭证待核，不能再整单冲销原凭证；"
+                             "请先核对原红票及往来调整，再按确切剩余事实办理。"},
+            ai_instruction="STOP_RETRYING. 不自动重复冲减原单，不推断退款。先核对原折让和实际凭证。",
+        )
     if handling == OrderCancelCashHandling.REFUND:
         _ensure_cancel_write_periods_open(db, account_id, order, order_kind, records)
-
-
-def apply_order_cancel_cash(
-    db, account_id: int, order, order_kind: str,
-    cash_handling: str = OrderCancelCashHandling.REJECT, *, operator: str,
-) -> int:
-    """取消执行时的收付款处理：reject 拒绝；refund 逐笔冲销有效收付款。
-
-    返回本次涉及的关联收付款笔数（refund 时为冲销前仍有效的笔数）。
-    与取消本身同事务：后续任一步失败整体回滚，不留半笔记录。
-    """
-    handling = require_order_cancel_cash_handling(cash_handling)
-    ensure_order_cancel_allowed(db, account_id, order, order_kind, handling)
-    active_count = len(_active_cash_records(db, account_id, order, order_kind))
-    if handling != OrderCancelCashHandling.REFUND or active_count == 0:
-        return active_count
-    from commands.reversal_ops import reverse_payments, reverse_receipts
-    if order_kind == "sale":
-        reverse_receipts(db, account_id, order.id, operator=operator)
-    else:
-        reverse_payments(db, account_id, order.id, operator=operator)
-    return active_count

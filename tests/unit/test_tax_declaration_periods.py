@@ -259,7 +259,7 @@ class TestVatTransferOutYtd:
         assert compute_vat_transfer_out_ytd(db, account.id, 2026, 2) == Decimal("100.00")
 
     def test_transfer_out_does_not_pay_a_later_small_scale_period(self, db):
-        from commands.tax_declaration_commands import compute_vat_declaration_facts
+        from services.tax_declaration_reads import compute_vat_declaration_facts
         from crud.finance.tax_declarations import tax_paid_amount
         from finance_integration import post_journal
 

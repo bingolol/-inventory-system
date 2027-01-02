@@ -138,7 +138,7 @@ def build_module_reversal():
              "what": "费用记错了 → 标记原费用作废 → 生成与原分录金额相反的新分录（借:银行存款, 贷:费用）", "br": "BR-19"},
             {"name": "采购/销售取消", "route": "POST /api/purchases/{id}/cancel",
              "what": "订单下错了 → 标记取消 → 生成反向库存移动（库存退回）→ 冲红总账凭证", "br": "BR-19"},
-            {"name": "收款/付款冲销", "route": "reversal.py 中的 reverse_receipts / reverse_payments",
+            {"name": "收款/付款冲销", "route": "订单批量冲销：orders/_cash_cancel 的 reverse_receipts / reverse_payments",
              "what": "收付款记错了 → 生成反向 BankTransaction → 回滚银行余额 → 还原订单 payment_status", "br": "BR-6"},
         ],
         "immutable_tables": [

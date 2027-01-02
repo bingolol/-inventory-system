@@ -5,7 +5,7 @@ from decimal import Decimal
 from factories import api_create_product
 from models import ReturnAllocation
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from tests.integration.test_invoice_line_tax import _seed_stock
+from tests.integration.test_invoice_line_tax import _post_quick, _seed_stock
 from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
@@ -26,10 +26,6 @@ def _all_purchase_return_amounts(db):
         prev_debit, prev_credit = totals.get(code, (Decimal('0.00'), Decimal('0.00')))
         totals[code] = (prev_debit + debit, prev_credit + credit)
     return totals
-
-
-def _post_quick(client, payload):
-    return client.post('/api/invoices/quick', json=payload, headers=_headers())
 
 
 def test_purchase_return_cumulative_tail_closes_exactly(client, db):
@@ -54,10 +50,11 @@ def test_purchase_return_cumulative_tail_closes_exactly(client, db):
     assert created.status_code == 200, created.text
     order_id = created.json()['data']['related_order_id']
 
-    for _ in range(3):
+    for step in range(3):
         response = client.post(
             f'/api/purchases/{order_id}/return', headers=_headers(),
             json={'return_date': '2026-06-20', 'reason': '分次退货',
+                  'idempotency_key': f'purchase-tail-{order_id}-{step}',
                   'items': [{'product_id': product, 'quantity': 1}]})
         assert response.status_code == 200, response.text
 
@@ -85,7 +82,7 @@ def test_purchase_return_cumulative_tail_closes_exactly(client, db):
 def test_sale_return_cost_traces_locked_cost_and_closes(client, db):
     _switch_to_general(client)
     product = api_create_product(client, _headers())[0]
-    _seed_stock(product, quantity=100, unit_cost='50.00')
+    _seed_stock(client, product, quantity=100, unit_cost='50.00')
     created = _post_quick(client, {
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -103,10 +100,11 @@ def test_sale_return_cost_traces_locked_cost_and_closes(client, db):
     assert created.status_code == 200, created.text
     order_id = created.json()['data']['related_order_id']
 
-    for _ in range(3):
+    for step in range(3):
         response = client.post(
             f'/api/sales/{order_id}/return', headers=_headers(),
             json={'return_date': '2026-06-20', 'reason': '分次退货',
+                  'idempotency_key': f'sale-tail-{order_id}-{step}',
                   'items': [{'product_id': product, 'quantity': 1}]})
         assert response.status_code == 200, response.text
 

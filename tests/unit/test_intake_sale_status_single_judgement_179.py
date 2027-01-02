@@ -2,8 +2,8 @@
 
 `backend/commands/intake_business_execution.py` 的销售分支原来写
 `order.payment_status = 'paid' if f.settlement_amount == f.amount_with_tax else 'partial'`，
-是同文件采购/费用分支（:110 用 `recalculate_payment_status` 累计快照）之外的
-**第二套**状态判定。已改为调用 `services.receivable_status.recalculate_sale_order_status`。
+是独立的第二套状态判定。现在收付款命令统一调用服务里的累计快照，
+收件编排本身不再写状态。测试同时检查编排无写入、两个真相源确实从快照取值。
 
 为什么用源码结构断言而不是行为用例：可达路径上两种判定当前结果相同
 （同一收件重复执行被幂等挡住，不会再建一张收款），行为用例钉不住"不许再写第二套"；
@@ -16,13 +16,15 @@ from pathlib import Path
 
 from enums import PAYMENT_STATUS_VALUES
 
-MODULE = Path(__file__).resolve().parents[2] / "backend" / "commands" / "intake_business_execution.py"
+BACKEND = Path(__file__).resolve().parents[2] / "backend"
+MODULE = BACKEND / "commands" / "intake_business_execution.py"
+STATUS_OWNERS = (
+    (BACKEND / "services" / "receivable_status.py", "recalculate_sale_order_status"),
+    (BACKEND / "services" / "payable_status.py", "recalculate_payment_status"),
+)
 
 # 状态取值从枚举真相源派生，不在测试里抄第二份字面量清单（G-33 同口径）
 STATUS_VALUES = set(PAYMENT_STATUS_VALUES)
-
-ALLOWED_SNAPSHOT_SUBSCRIPT = {"snap"}
-
 
 def _payment_status_assignments(tree):
     hits = []
@@ -36,29 +38,32 @@ def _payment_status_assignments(tree):
 
 def test_intake_execution_assigns_payment_status_only_from_a_snapshot():
     tree = ast.parse(MODULE.read_text(encoding="utf-8"))
-    hits = _payment_status_assignments(tree)
-    assert hits, "该模块已不再写 payment_status？若判据整体迁走请同步删掉本用例，别让它空转"
-    for lineno, value in hits:
-        assert isinstance(value, ast.Subscript), (
-            f"第 {lineno} 行直接给 payment_status 赋了快照之外的值："
-            "状态一律由 services.receivable_status / payable_status 的累计快照派生（#179）")
-        base = value.value
-        assert isinstance(base, ast.Name) and base.id in ALLOWED_SNAPSHOT_SUBSCRIPT, (
-            f"第 {lineno} 行的快照变量名不在允许清单 {sorted(ALLOWED_SNAPSHOT_SUBSCRIPT)}，"
-            "新增快照入口时请一并登记并说明理由")
+    assert _payment_status_assignments(tree) == [], "收件编排不可重新直接判定收付款状态"
+    for path, owner in STATUS_OWNERS:
+        source = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == owner]
+        assert len(functions) == 1, f"{path.name} 缺少唯一状态写入者 {owner}"
+        function = functions[0]
+        hits = _payment_status_assignments(function)
+        assert len(hits) == 1, f"{owner} 必须有唯一状态回写"
+        value = hits[0][1]
+        assert isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name)
+        assert value.value.id == "snap" and isinstance(value.slice, ast.Constant) and value.slice.value == "status"
+        snapshots = [node for node in ast.walk(function) if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == "snap" for target in node.targets)]
+        assert len(snapshots) == 1
+        assert isinstance(snapshots[0].value, ast.Call)
+        assert isinstance(snapshots[0].value.func, ast.Name) and snapshots[0].value.func.id == "snapshot"
 
 
 def test_intake_execution_has_no_hardcoded_payment_status_literals():
-    source = MODULE.read_text(encoding="utf-8")
-    tree = ast.parse(source)
     bad = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Attribute) and t.attr == "payment_status" for t in node.targets):
-            for literal in ast.walk(node.value):
-                if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
-                    if literal.value in STATUS_VALUES:
-                        bad.append((node.lineno, literal.value))
+    for path in (MODULE, *(path for path, _owner in STATUS_OWNERS)):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for lineno, value in _payment_status_assignments(tree):
+            bad.extend((path.name, lineno, literal.value) for literal in ast.walk(value)
+                       if isinstance(literal, ast.Constant) and isinstance(literal.value, str)
+                       and literal.value in STATUS_VALUES)
     assert not bad, (
         f"payment_status 赋值里出现状态字面量 {bad}：枚举取值只能来自 "
         "backend/enums.py 的 PaymentStatus 或派生快照（G-33/AP-7.3）")

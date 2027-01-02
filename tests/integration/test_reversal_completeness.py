@@ -11,35 +11,50 @@ from tests.integration.test_cancel_cash_refund_476 import (
 
 
 @pytest.mark.parametrize("kind", ["sales", "purchases"])
-def test_red_lines_after_cancellation_do_not_reverse_order_twice(client, db, kind):
+@pytest.mark.parametrize("partial", [True, False])
+def test_red_lines_after_cancellation_do_not_reverse_order_twice(client, db, kind, partial):
     from tests.integration.test_red_invoice_lines import (
         _post_red, _purchase_invoice, _red_items, _reverse, _sale_invoice,
-        _seed_stock, _switch_to_general,
+        _switch_to_general,
     )
 
     _switch_to_general(client)
     if kind == "sales":
         original, _ = _sale_invoice(client, db, quantity=3)
     else:
-        original, products = _purchase_invoice(client, db, quantities=(3,))
-        _seed_stock(products[0])
+        original, _ = _purchase_invoice(client, db, quantities=(3,))
     cancel = client.post(f"/api/{kind}/{original.related_order_id}/cancel", headers=H)
     assert cancel.status_code == 200, cancel.text
     before = business_snapshot(db)
-    assert len(before["stock"]) == 1 and before["stock"][0][0] == (100 if kind == "sales" else 97)
-    red = _post_red(client, original, _red_items(original, [(0, 1, "-100", "-13", "-113")]))
-    assert red.status_code == 200, red.text
-    red_id = red.json()["data"]["id"]
-    result = _reverse(client, original.id, red_id)
-    assert result.status_code == 200, result.text
-    db.expire_all()
-    assert db.get(models.Invoice, red_id).booked_date_l1 is not None
-    after = business_snapshot(db)
-    assert after["stock"] == before["stock"]
-    assert after["net"] == before["net"]
-    assert after["journal"] == before["journal"]
-    assert db.query(models.ReturnAllocation).count() == 0
-    assert _reverse(client, original.id, red_id).status_code == 422
+    assert len(before["stock"]) == 1 and before["stock"][0][0] == (100 if kind == "sales" else 0)
+    assert before["stock"][0][1] == (5000 if kind == "sales" else 0)
+    if partial:
+        red = _post_red(client, original, _red_items(original, [(0, 1, "-100", "-13", "-113")]))
+        assert red.status_code == 200, red.text
+        red_id = red.json()["data"]["id"]
+        result = _reverse(client, original.id, red_id)
+        assert result.status_code == 422 and result.json()["error"]["code"] == "VALIDATION_ERROR", result.text
+        assert "取消原单后" in result.text
+        assert business_snapshot(db) == before
+        assert db.get(models.Invoice, red_id).booked_date_l1 is None
+        assert db.query(models.ReturnAllocation).count() == 0
+        return
+    else:
+        full = _post_red(client, original, _red_items(original, [(0, 3, "-300", "-39", "-339")]))
+        assert full.status_code == 200, full.text
+        red_id = full.json()["data"]["id"]
+        result = _reverse(client, original.id, red_id)
+        assert result.status_code == 200, result.text
+        db.expire_all()
+        assert db.get(models.Invoice, red_id).booked_date_l1 is not None
+        after = business_snapshot(db)
+        assert after["stock"] == before["stock"]
+        assert after["net"] == before["net"]
+        assert after["journal"] == before["journal"]
+        assert db.query(models.ReturnAllocation).count() == 0
+        replay = _reverse(client, original.id, red_id)
+        assert replay.status_code == 200, replay.text
+        assert business_snapshot(db) == after
 
 
 def test_service_sale_must_remain_cancellable(client, db):
@@ -77,8 +92,14 @@ def test_refund_without_original_voucher_is_atomic(client, db, kind, missing):
     db.load_history((move, {"state": "draft"} if missing == "draft" else {"source_id": None}))
     before = business_snapshot(db)
     result = client.post(f"/api/{kind}/{order}/cancel?cash_handling=refund", headers=H)
-    assert result.status_code == 422, result.text
-    assert result.json()["error"]["code"] == "JOURNAL_REVERSAL_INVALID"
+    if missing == "order":
+        assert result.status_code == 422, result.text
+        assert result.json()["error"]["code"] == "TRUTH_SOURCE_FIELD_MISSING", result.text
+        assert result.json()["error"]["data"]["field"] == "original_voucher"
+    else:
+        assert result.status_code == 409, result.text
+        assert result.json()["error"]["code"] == "DATA_INTEGRITY_ERROR", result.text
+        assert "原收付款与原凭证" in result.text
     assert business_snapshot(db) == before
 
 
@@ -100,7 +121,7 @@ def test_red_invoice_without_order_voucher_does_not_change_stock(client, db, kin
         red = client.post("/api/invoices", headers=H, json={
             "invoice_no": f"RED-{original.invoice_no}", "direction": original.direction,
             "invoice_type": original.invoice_type, "certification_status": "n_a",
-            "counterparty_name": original.counterparty_name, "issue_date": "2026-06-20",
+            "counterparty_name": original.counterparty_name, "issue_date": "2026-06-15",
             "amount_without_tax": "-300", "tax_amount": "-39", "amount_with_tax": "-339",
             "tax_rate": None, "change_type": "correction", "items": [], "is_red_invoice": True,
             "related_original_invoice_id": original.id,
@@ -114,7 +135,13 @@ def test_red_invoice_without_order_voucher_does_not_change_stock(client, db, kin
     before = business_snapshot(db)
     result = _reverse(client, original_id, red_id)
     assert result.status_code == 422, result.text
-    assert result.json()["error"]["code"] == "JOURNAL_REVERSAL_INVALID"
+    error = result.json()["error"]
+    if with_lines:
+        assert error["code"] == "VALIDATION_ERROR", result.text
+        assert "实际原订单有效凭证未唯一核实" in result.text
+    else:
+        assert error["code"] == "TRUTH_SOURCE_FIELD_MISSING", result.text
+        assert error["data"]["field"] == "original_voucher"
     assert business_snapshot(db) == before
     assert db.get(models.Invoice, red_id).booked_date_l1 is None
     assert not db.get(models.Invoice, original_id).is_reversed
@@ -130,7 +157,7 @@ def test_red_invoice_missing_purchase_voucher_keeps_card_or_expense(client, db, 
         from tests.integration.test_payable_source_split_488 import _expense
 
         row_id = _expense(client, amount="113.00", date_str="2026-06-15")
-        invoice_id = _create_manual_invoice(client)
+        invoice_id = _create_manual_invoice(client, db=db)
         link = client.put(f"/api/invoices/{invoice_id}", headers=H,
                           json={"related_order_type": kind, "related_order_id": row_id})
         assert link.status_code == 200, link.text
@@ -159,8 +186,13 @@ def test_red_invoice_missing_purchase_voucher_keeps_card_or_expense(client, db, 
     db.load_history((move, {"source_id": None}))
     before = business_snapshot(db)
     result = _reverse(client, invoice_id, red_id)
-    assert result.status_code == 422, result.text
-    assert result.json()["error"]["code"] == "JOURNAL_REVERSAL_INVALID"
+    if kind == "expense":
+        assert result.status_code == 409, result.text
+        assert result.json()["error"]["code"] == "DATA_INTEGRITY_ERROR", result.text
+        assert "费用原单缺少唯一同账同日正式凭证" in result.text
+    else:
+        assert result.status_code == 422, result.text
+        assert result.json()["error"]["code"] == "JOURNAL_REVERSAL_INVALID", result.text
     assert business_snapshot(db) == before
     assert db.get(models.Invoice, red_id).booked_date_l1 is None
     assert not db.get(models.Invoice, invoice_id).is_reversed

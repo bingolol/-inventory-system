@@ -13,6 +13,7 @@ from enums import (
     IncomeTaxMethod,
     URBAN_TAX_RATE_TIER_PATTERN,
     VAT_FILING_CYCLE_PATTERN,
+    TAXPAYER_IDENTITY_CONFIRMATION_STATUS_PATTERN,
 )
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
@@ -138,6 +139,21 @@ class AccountCreate(BaseModel):
                       "fields": provided},
             )
         return self
+
+
+class TaxpayerIdentityHistoryOut(BaseModel):
+    """The existing nine public historical fields; the request binds its account."""
+
+    model_config = ConfigDict(extra='forbid', strict=True)
+    id: int = Field(gt=0)
+    taxpayer_type: str
+    effective_date: date | None
+    effective_period: str
+    basis: str
+    confirmation_status: str = Field(pattern=TAXPAYER_IDENTITY_CONFIRMATION_STATUS_PATTERN)
+    confirmed_at: datetime | None
+    is_initial: bool
+    superseded_by_id: int | None = Field(gt=0)
 
 
 class TaxpayerIdentityCorrectionCreate(BaseModel):

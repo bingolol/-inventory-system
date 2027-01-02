@@ -70,7 +70,7 @@ class TestAccountCreation:
         assert row.effective_date == today
         assert row.confirmation_status == 'confirmed'
 
-    def test_accounts_collection_lists_written_account_with_fields(self, client):
+    def test_accounts_collection_lists_written_account_with_fields(self, client, db):
         """GET /api/accounts 集合端点：写入的账本必须带字段原样读回（#201 Step 4 接管）。
 
         这条从半年业务模拟的 TestSystemHealth::test_accounts_list 接管：原用例只断
@@ -114,7 +114,16 @@ class TestAccountCreation:
             assert set(row) == {'id', 'name', 'type', 'code',
                                 'taxpayer_type', 'urban_tax_rate_tier',
                                 'income_tax_method', 'vat_filing_cycle',
-                                'employee_count', 'total_assets', 'created_at'}, row
+                                'employee_count', 'total_assets', 'created_at',
+                                'ledger_uid', 'lifecycle_state', 'lifecycle_revision',
+                                'membership_generation', 'membership_header_required'}, row
+            actual = db.get(models.Account, row['id'])
+            assert actual is not None
+            assert row['ledger_uid'] == actual.ledger_uid
+            assert row['lifecycle_state'] == actual.lifecycle_state
+            assert row['lifecycle_revision'] == actual.lifecycle_revision
+            assert row['membership_generation'] == 'workspace_admin'
+            assert row['membership_header_required'] is False
 
 
 class TestAccountTypeUpdate:
@@ -187,10 +196,20 @@ class TestIdentityCorrectionApi:
         payload = {'effective_date': '2026-06-20', 'taxpayer_type': 'small_scale',
                    'basis': '登记表更正到 6/20'}
 
+        # Wrong ledger header is stopped before the record lookup. With the
+        # correct target ledger authenticated, a foreign original must still fail.
+        before = [(row.id, row.superseded_by_id) for row in _history(db, account_id)]
+        stale = client.post(f'/api/accounts/{other_id}/taxpayer-identities/{change.id}/correction',
+                            json=payload, headers=headers())
+        assert stale.status_code == 409 and stale.json()['error']['code'] == 'LEDGER_IDENTITY_MISMATCH', stale.text
         cross = client.post(
             f'/api/accounts/{other_id}/taxpayer-identities/{change.id}/correction',
-            json=payload, headers=headers())
+            json=payload, headers=headers(other_id))
         assert cross.status_code == 422, cross.text
+        assert cross.json()['error']['code'] == 'VALIDATION_ERROR', cross.text
+        assert '身份记录不存在' in cross.json()['error']['message']
+        db.expire_all()
+        assert [(row.id, row.superseded_by_id) for row in _history(db, account_id)] == before
 
         corrected = client.post(
             f'/api/accounts/{account_id}/taxpayer-identities/{change.id}/correction',
@@ -277,108 +296,231 @@ class TestIdentityListApi:
         assert any(item['confirmation_status'] == 'unconfirmed' for item in body)
         assert any(item['superseded_by_id'] is not None for item in body)
 
-    def test_unknown_account_returns_not_found(self, client):
-        response = client.get(
-            '/api/accounts/999999/taxpayer-identities', headers=headers())
-        assert response.status_code == 404, response.text
-        assert response.json()['error']['code'] == 'ACCOUNT_NOT_FOUND'
+    def test_unknown_account_returns_not_found(self, client, db):
+        """Missing domain record is 404; public reads first require exact ledger authority."""
+        from ledger_identity import LEDGER_UID_HEADER
+        from services.taxpayer_history import list_identity_records
+
+        account_id = get_account_id()
+        unknown_id = 999999
+        assert db.get(models.Account, unknown_id) is None
+        selected = db.get(models.Account, account_id)
+        uid = selected.ledger_uid
+        assert uid
+        other = client.post('/api/accounts', json={
+            'type': 'company', 'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
+            'name': '虚构错选账本', 'code': 'IDENTITY-LIST-WRONG-SCOPE'}, headers=headers())
+        assert other.status_code == 200, other.text
+        other_id = other.json()['id']
+        assert other_id != account_id
+        _prepare_confirmation_session(client, account_id)
+        before = _confirmation_snapshot(db)
+
+        # The internal domain lookup retains its precise missing-record error.
+        with pytest.raises(BusinessError) as missing:
+            list_identity_records(db, unknown_id)
+        assert missing.value.code is ErrorCode.ACCOUNT_NOT_FOUND
+
+        # A valid selected identity cannot authorize a different route account.
+        # A nonexistent numeric account cannot be assigned a fabricated UID.
+        for path_id, offered in (
+            (unknown_id, {**headers(account_id), LEDGER_UID_HEADER: uid}),
+            (other_id, {**headers(account_id), LEDGER_UID_HEADER: uid}),
+            (unknown_id, {**headers(unknown_id), LEDGER_UID_HEADER: uid}),
+            (account_id, headers(account_id)),  # missing permanent UID
+        ):
+            response = client.request('GET', f'/api/accounts/{path_id}/taxpayer-identities',
+                                      headers=offered, bind_ledger=False)
+            assert response.status_code == 409, response.text
+            assert response.json()['error']['code'] == 'LEDGER_IDENTITY_MISMATCH'
+
+        # Legitimate identity selection succeeds for each actual ledger independently.
+        for target in (account_id, other_id):
+            actual = client.get(f'/api/accounts/{target}/taxpayer-identities', headers=headers(target))
+            assert actual.status_code == 200, actual.text
+            assert [item['id'] for item in actual.json()] == [row.id for row in _history(db, target)]
+        assert _confirmation_snapshot(db) == before
+
+
+def _prepare_confirmation_session(client, account_id):
+    """Establish the real authenticated ledger before starting a zero-write snapshot."""
+    response = client.get('/api/accounts', headers=headers(account_id))
+    assert response.status_code == 200, response.text
+    assert account_id in {row['id'] for row in response.json()}
+
+
+def _confirmation_snapshot(db):
+    """Compare complete physical business/audit state; only session auth records are excluded."""
+    from tests.integration.test_ledger_identity import _physical_snapshot
+    db.rollback()
+    return _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
 
 
 class TestIdentityConfirmApi:
-    def test_confirm_updates_status_type_and_writes_log(self, client, db):
+    def test_confirm_updates_status_type_and_writes_log(self, client, db, fresh_tables):
         account_id = get_account_id()
         pending = _add_unconfirmed(db, account_id)
+        original_id, original_date, original_basis = pending.id, pending.effective_date, pending.basis
         with pytest.raises(BusinessError) as failure:
             resolve_identity_record(db, db.get(models.Account, account_id), date.today())
         assert failure.value.data['reason'] == 'unconfirmed'
+        path = f'/api/accounts/{account_id}/taxpayer-identities/{original_id}/confirm'
+        _prepare_confirmation_session(client, account_id)
 
-        response = client.post(
-            f'/api/accounts/{account_id}/taxpayer-identities/{pending.id}/confirm',
-            headers=headers())
+        before = _confirmation_snapshot(db)
+        missing = client.post(path, headers=headers(), json={})
+        assert missing.status_code == 422, missing.text
+        assert missing.json()['error']['code'] == 'VALIDATION_ERROR'
+        assert _confirmation_snapshot(db) == before
+
+        basis = '合成身份登记原件核实依据'
+        response = client.post(path, headers=headers(), json={'basis': basis})
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body['record_id'] == pending.id
+        new_id = body['record_id']
+        assert new_id != original_id and body['superseded_record_id'] == original_id
+        assert body['account_id'] == account_id and body['taxpayer_type'] == 'general'
+        assert body['basis'] == basis and body['effective_date'] == original_date.isoformat()
         assert body['confirmation_status'] == 'confirmed'
         assert body['confirmed_at']
         assert body['account_taxpayer_type'] == 'general'
 
         db.expire_all()
-        row = db.get(models.TaxpayerTypeHistory, pending.id)
-        assert row.confirmation_status == 'confirmed'
-        assert row.confirmed_at is not None
+        original = db.get(models.TaxpayerTypeHistory, original_id)
+        row = db.get(models.TaxpayerTypeHistory, new_id)
+        assert original.confirmation_status == 'unconfirmed' and original.confirmed_at is None
+        assert original.basis == original_basis and original.effective_date == original_date
+        assert original.taxpayer_type_l3 == 'general' and original.superseded_by_id == new_id
+        assert row.confirmation_status == 'confirmed' and row.confirmed_at is not None
+        assert row.effective_date == original_date and row.basis == basis
+        assert row.taxpayer_type_l3 == 'general' and row.account_id == account_id
+        assert len(_history(db, account_id)) == 3  # baseline, inferred original, actual verified version
         account = db.get(models.Account, account_id)
         assert account.taxpayer_type_l3 == 'general'
         assert resolve_identity_record(
-            db, account, date.today())['record_id'] == pending.id
+            db, account, date.today())['record_id'] == new_id
         log = db.query(models.OperationLog).filter_by(
             account_id=account_id, entity_type='taxpayer_identity_history',
-            entity_id=pending.id).first()
-        assert log is not None
+            entity_id=new_id).one()
         assert log.operation == 'update'
-        assert '确认' in log.detail
+        assert log.detail == f'追加真实依据身份版本：{original_id} → {new_id}'
+        assert log.business_source == {'original_record_id': original_id,
+                                       'new_record_id': new_id, 'effective_date': original_date.isoformat()}
 
-    def test_confirm_is_account_scoped(self, client, db):
-        other_id = client.post('/api/accounts', json={
+    def test_confirm_is_account_scoped(self, client, db, fresh_tables):
+        other = client.post('/api/accounts', json={
             "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
-            'name': '虚构其他账本', 'code': 'IDENTITY-CONFIRM-OTHER'},
-            headers=headers()).json()['id']
+            'name': '虚构其他账本', 'code': 'IDENTITY-CONFIRM-OTHER'}, headers=headers())
+        assert other.status_code == 200, other.text
+        other_id = other.json()['id']
         pending = _add_unconfirmed(db, get_account_id())
-        response = client.post(
-            f'/api/accounts/{other_id}/taxpayer-identities/{pending.id}/confirm',
-            headers=headers())
-        assert response.status_code == 422, response.text
-        db.expire_all()
-        assert db.get(models.TaxpayerTypeHistory, pending.id).confirmation_status == 'unconfirmed'
+        original_id = pending.id
+        path = f'/api/accounts/{other_id}/taxpayer-identities/{original_id}/confirm'
+        facts = {'basis': '合成实际核实依据'}
+        before = _confirmation_snapshot(db)
+        wrong_header = client.post(path, headers=headers(), json=facts)
+        assert wrong_header.status_code == 409, wrong_header.text
+        assert wrong_header.json()['error']['code'] == 'LEDGER_IDENTITY_MISMATCH'
+        assert _confirmation_snapshot(db) == before
 
-    def test_confirm_already_confirmed_record_is_rejected(self, client, db):
+        # The authorized target header now reaches the actual source lookup,
+        # and still must not read/confirm the original from the other ledger.
+        response = client.post(path, headers=headers(other_id), json=facts)
+        assert response.status_code == 422, response.text
+        error = response.json()['error']
+        assert error['code'] == 'VALIDATION_ERROR' and '身份记录不存在' in error['message']
+        assert '推断基线' not in response.text
+        assert _confirmation_snapshot(db) == before
+        db.expire_all()
+        assert db.get(models.TaxpayerTypeHistory, original_id).confirmation_status == 'unconfirmed'
+
+    def test_confirm_already_confirmed_record_is_rejected(self, client, db, fresh_tables):
         account_id = get_account_id()
         record = _history(db, account_id)[0]
         assert record.confirmation_status == 'confirmed'
+        record_id = record.id
+        _prepare_confirmation_session(client, account_id)
+        before = _confirmation_snapshot(db)
         response = client.post(
-            f'/api/accounts/{account_id}/taxpayer-identities/{record.id}/confirm',
-            headers=headers())
+            f'/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm',
+            headers=headers(), json={'basis': '合成重新核对原件'})
         assert response.status_code == 422, response.text
+        assert response.json()['error']['code'] == 'VALIDATION_ERROR'
         assert '已确认' in response.json()['error']['message']
+        assert _confirmation_snapshot(db) == before
 
-    def test_confirm_superseded_record_is_rejected(self, client, db):
+    def test_confirm_superseded_record_is_rejected(self, client, db, fresh_tables):
         account_id = get_account_id()
         changed = client.put(f'/api/accounts/{account_id}', json={
             'name': '虚构更正账本', 'taxpayer_type': 'general',
             'effective_date': '2026-06-17', 'basis': '一般纳税人登记通知书'}, headers=headers())
         assert changed.status_code == 200, changed.text
         record = _history(db, account_id)[-1]
+        record_id = record.id
         corrected = client.post(
-            f'/api/accounts/{account_id}/taxpayer-identities/{record.id}/correction',
+            f'/api/accounts/{account_id}/taxpayer-identities/{record_id}/correction',
             json={'effective_date': '2026-06-18', 'taxpayer_type': 'general',
                   'basis': '登记日期更正'}, headers=headers())
         assert corrected.status_code == 200, corrected.text
+        before = _confirmation_snapshot(db)
         response = client.post(
-            f'/api/accounts/{account_id}/taxpayer-identities/{record.id}/confirm',
-            headers=headers())
+            f'/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm',
+            headers=headers(), json={'basis': '合成重新核对原件'})
         assert response.status_code == 422, response.text
+        assert response.json()['error']['code'] == 'VALIDATION_ERROR'
         assert '已被更正' in response.json()['error']['message']
+        assert _confirmation_snapshot(db) == before
 
 
 class TestAssistantSwitch:
-    def _select_account(self):
-        from mcp_server import tools
+    @pytest.fixture(autouse=True)
+    def _authenticated_mcp(self, client, db, fresh_tables, monkeypatch):
+        from collections import defaultdict
+        from instance_identity import get_runtime_identity
+        from mcp_server import account_context, tools
+        from routers import auth
+        from test_support.auth import ensure_test_admin, login_test_mcp_host
+        from test_support.ledger_binding import discovered_test_selection
+
+        monkeypatch.delenv("INVENTORY_MCP_ACCESS_TOKEN", raising=False)
+        monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+        monkeypatch.setattr(account_context, "_current_account_id", 0)
+        monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+        monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+        with pytest.raises(BusinessError) as anonymous:
+            tools.get_connection_context({})
+        assert anonymous.value.code is ErrorCode.AUTH_REQUIRED
+        monkeypatch.setattr(auth, "_login_attempts", defaultdict(list))
+        account_id = get_account_id()
+        ensure_test_admin(db, account_id=account_id)
+        self.login_headers = login_test_mcp_host(client, get_runtime_identity()["instance_id"])
         context = tools.get_connection_context({})
-        selected = next(row for row in context['accounts'] if row['id'] == get_account_id())
-        tools.set_current_account({'account_id': selected['id'], 'ledger_uid': selected['ledger_uid'],
-                                   'instance_id': context['identity']['instance_id']})
-        return tools
+        assert context['current_account'] is None
+        selection = discovered_test_selection(tools, {
+            'account_id': account_id, 'instance_id': context['identity']['instance_id'],
+        })
+        assert tools.set_current_account(selection)['current_account']['ledger_uid'] == selection['ledger_uid']
+        self.tools = tools
+        self.db = db
+
+    def _select_account(self):
+        assert self.tools.get_connection_context({})['current_account']['id'] == get_account_id()
+        return self.tools
 
     def test_legacy_month_argument_is_rejected(self):
         tools = self._select_account()
+        before = _confirmation_snapshot(self.db)
         with pytest.raises(BusinessError) as failure:
             tools.TOOL_HANDLERS['switch_taxpayer_type'](
                 {'taxpayer_type': 'general', 'effective_period': '2026-06'})
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
         assert '生效日期' in failure.value.message
         assert failure.value.data['deprecated_field'] == 'effective_period'
+        assert _confirmation_snapshot(self.db) == before
 
     def test_month_only_date_is_rejected_without_guessing_first_day(self):
         tools = self._select_account()
+        before = _confirmation_snapshot(self.db)
         for value in ('2026-06', '2026-6'):
             with pytest.raises(BusinessError) as failure:
                 tools.TOOL_HANDLERS['switch_taxpayer_type'](
@@ -386,9 +528,11 @@ class TestAssistantSwitch:
             assert failure.value.code is ErrorCode.VALIDATION_ERROR
             assert 'YYYY-MM-DD' in failure.value.message
             assert failure.value.data['field'] == 'effective_date'
+            assert _confirmation_snapshot(self.db) == before
 
     def test_dry_run_echoes_full_effective_date(self):
         tools = self._select_account()
+        before = _confirmation_snapshot(self.db)
         result = tools.TOOL_HANDLERS['switch_taxpayer_type'](
             {'taxpayer_type': 'general', 'effective_date': '2026-06-17', 'basis': '合成身份通知', 'dry_run': True})
         assert result['ok'] is True
@@ -397,13 +541,37 @@ class TestAssistantSwitch:
         assert result['history_checked'] is True
         assert result['basis'] == '合成身份通知'
         assert '2026-06-17' in result['accounting_hint']
+        assert _confirmation_snapshot(self.db) == before
 
     def test_switch_records_confirmed_change_on_given_day(self, client, db):
+        from commands import confirmation
+
         tools = self._select_account()
-        result = tools.TOOL_HANDLERS['switch_taxpayer_type'](
-            {'taxpayer_type': 'general', 'effective_date': '2026-06-17', 'basis': '合成身份通知'})
+        account_id = get_account_id()
+        payload = {'taxpayer_type': 'general', 'effective_date': '2026-06-17', 'basis': '合成身份通知'}
+        initial = [(row.id, row.taxpayer_type_l3, row.effective_date) for row in _history(db, account_id)]
+        db.rollback()
+        prior = confirmation._auto_confirm.set(False)
+        try:
+            with pytest.raises(confirmation.ConfirmationRequired) as pending:
+                tools.TOOL_HANDLERS['switch_taxpayer_type'](payload)
+            token = pending.value.token
+            db.expire_all()
+            assert [(row.id, row.taxpayer_type_l3, row.effective_date) for row in _history(db, account_id)] == initial
+            db.rollback()
+            approved = client.post(f'/api/confirm/{token}', headers={**headers(account_id), **self.login_headers})
+            assert approved.status_code == 200, approved.text
+            assert approved.json()['status'] == 'approved'
+            db.expire_all()
+            assert [(row.id, row.taxpayer_type_l3, row.effective_date) for row in _history(db, account_id)] == initial
+            db.rollback()
+            result = tools.TOOL_HANDLERS['switch_taxpayer_type']({**payload, 'confirm_token': token})
+        finally:
+            confirmation._auto_confirm.reset(prior)
         assert result['ok'] is True, result
-        rows = _history(db, get_account_id())
+        db.expire_all()
+        rows = _history(db, account_id)
+        assert [(row.id, row.taxpayer_type_l3, row.effective_date) for row in rows[:-1]] == initial
         assert rows[-1].taxpayer_type_l3 == 'general'
         assert rows[-1].effective_date == date(2026, 6, 17)
         assert rows[-1].confirmation_status == 'confirmed'

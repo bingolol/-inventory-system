@@ -1,4 +1,5 @@
 """Report 05/06: actual authenticated HTTP and real isolated SQLite, no ORM seam mocks."""
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import os
@@ -10,6 +11,8 @@ import uuid
 from pathlib import Path
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
@@ -38,7 +41,7 @@ def isolated():
                 c.synthetic_workspace=work.root
                 yield c
         except Exception:
-            if log.exists(): print(log.read_text("utf-8",errors="replace")[-14000:])
+            if log.exists(): logger.error('%s', log.read_text("utf-8",errors="replace")[-14000:])
             raise
         finally:
             if child.poll() is None:child.terminate()
@@ -92,7 +95,7 @@ def test_report_05_and_06():
             for _ in range(2):
                 result=ok(c,"POST",f"bank/reconciliation/{rid}/generate-entry")
                 assert result=={"generated":0,"entries":[]} and snapshot(c,b)==before
-            print("NO_AUTO_FEE",desc,before,flush=True)
+            logger.info('%s %s %s', "NO_AUTO_FEE", desc, before)
             if desc!="银行转账手续费":continue
             path=f"bank/reconciliation/{rid}/items/{item['id']}/confirm-fee"
             body={"statement_line_id":item["statement_line_id"],"fee_kind":"bank_fee","basis":"合成银行回单明确显示银行自身转账手续费"}
@@ -109,7 +112,7 @@ def test_report_05_and_06():
             after=snapshot(c,b);assert float(after[0])==80 and len(after[1])==len(before[1])+1 and len(after[2])==len(before[2])+1
             replay=ok(c,"POST",f"bank/reconciliation/{rid}/generate-entry")
             assert replay["generated"]==0 and replay["entries"]==out["entries"] and snapshot(c,b)==after
-            print("EXPLICIT_FEE_EXACT_REPLAY",out,after,flush=True)
+            logger.info('%s %s %s', "EXPLICIT_FEE_EXACT_REPLAY", out, after)
         # True positive inflow must also be explicit; the same source is counted once.
         b=new(c,"人工确认结息");s=statement(c,b,0,7,7,"银行结息")
         rec=ok(c,"POST","bank/reconcile",params=params(b,s));rid=rec["id"]
@@ -119,7 +122,7 @@ def test_report_05_and_06():
         ok(c,"POST",f"bank/reconciliation/{rid}/items/{item['id']}/confirm-fee",json={"statement_line_id":item["statement_line_id"],"fee_kind":"interest_income","basis":"合成完整银行原件对应结息记录"})
         out=ok(c,"POST",f"bank/reconciliation/{rid}/generate-entry")
         assert out["generated"]==1 and float(snapshot(c,b)[0])==7
-        print("EXPLICIT_INTEREST",out,flush=True)
+        logger.info('%s %s', "EXPLICIT_INTEREST", out)
 
         # Existing old real match must survive alongside newly matched original.
         b=new(c,"利息补录更正");entry(c,b,10,"2026-08-02")
@@ -159,7 +162,7 @@ def test_report_05_and_06():
         assert snapshot(c,b)==before
         assert ok(c,"POST",f"bank/reconciliation/{sid}/confirm")["status"]=="confirmed"
         assert ok(c,"GET","bank/reconciliation",params=params(b,s))["status"]=="confirmed"
-        print("REVISED_MATCHED_CONFIRMED",rid,sid,before,flush=True)
+        logger.info('%s %s %s %s', "REVISED_MATCHED_CONFIRMED", rid, sid, before)
         # Independent, explicit synthetic filing qualification; no bypass of tax gate.
         aid=c.headers["X-Account-ID"]
         for quarter in (1,2,3):
@@ -170,7 +173,7 @@ def test_report_05_and_06():
         assert not any("银行对账未完成" in str(x) for x in preview.get("blockers",[])),preview
         r=c.post("finance/month-close",json={"period":"2026-08","require_confirm":True})
         assert r.status_code==200,(r.status_code,r.text)
-        print("MONTH_END_CLOSE",r.status_code,flush=True)
+        logger.info('%s %s', "MONTH_END_CLOSE", r.status_code)
         closed_before=snapshot(c,b)
         r=c.post(f"bank/reconciliation/{sid}/revise",json={"reason":"已结期不得改历史调节表"})
         assert r.status_code==409 and snapshot(c,b)==closed_before,r.text
@@ -229,8 +232,7 @@ def test_report_06_revise_concurrent_requests():
             win_reason=reasons[responses.index(winner)]
             replay=ok(c,"POST",f"bank/reconciliation/{rid}/revise",json={"reason":win_reason})
             assert replay["id"]==successor and replay["idempotent_replay"] and snapshot(c,b)==before
-            print("CONCURRENT_REVISION", "same" if identical else "different", [r.status_code for r in responses],
-                  "exactly_two_versions",flush=True)
+            logger.info('%s %s %s %s', "CONCURRENT_REVISION", "same" if identical else "different", [r.status_code for r in responses], "exactly_two_versions")
     assert not same_reason_failures, same_reason_failures
 
 
@@ -287,7 +289,7 @@ def browser_probe_report_05_06():
                 with page.expect_response(lambda r:r.request.method=="POST" and "/generate-entry" in r.url) as reply:generate.click()
                 assert reply.value.status==200 and reply.value.json()["generated"]==1,reply.value.text()
                 c.headers.update(fee_scope);assert float(snapshot(c,b)[0])==90
-                print("BROWSER_FEE_CONFIRMED_ONE_NO_COFFEE",flush=True)
+                logger.info('%s', "BROWSER_FEE_CONFIRMED_ONE_NO_COFFEE")
                 select("合成网页利息更正")
                 expect(page.get_by_test_id("reconcile-legacy-pending")).to_be_visible()
                 page.get_by_test_id("reconcile-statement-select").click()
@@ -308,11 +310,12 @@ def browser_probe_report_05_06():
                 assert reply.value.status==200,reply.value.text()
                 c.headers.update(revision_scope);assert ok(c,"GET","bank/reconciliation",params=params(b2,s2))["status"]=="confirmed"
                 assert not errors,errors
-                print("BROWSER_REVISION_HISTORY_AND_CONFIRM",old["id"],sid,flush=True)
+                logger.info('%s %s %s', "BROWSER_REVISION_HISTORY_AND_CONFIRM", old["id"], sid)
             finally:browser.close()
 
 
 if __name__=="__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if "--browser" in sys.argv:browser_probe_report_05_06()
     elif "--concurrency" in sys.argv:test_report_06_revise_concurrent_requests()
     else:test_report_05_and_06()

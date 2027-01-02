@@ -6,7 +6,7 @@ from decimal import Decimal
 import models
 from enums import ENUM_LABELS, OrderCancelCashHandling, OrderStatus, OrderSourceKind
 from events import emit
-from commands.orders._invoice_lines import reject_duplicate_products
+from domain.invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle, can_edit_order, require_order_draft
 from crud.products import get_product
 from crud.orders import get_purchase_order
@@ -92,9 +92,8 @@ def ensure_purchase_status_transition(order, target_status, db=None) -> None:
     )
 
 
-def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items, request_identity=None):
-    """采购退货 — 提取自 ReturnPurchaseOrderHandler"""
-    from finance_integration import get_or_create_ledger_id, post_journal
+def prepare_purchase_return(db, account_id, order_id, return_date, items):
+    """Original purchase-return validation and amount preparation, without DML."""
 
     order = get_purchase_order(db, account_id, order_id)
     if not order:
@@ -104,15 +103,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
                             data={"status": order.status, "action": "退货"})
 
-    # 有明确按人垫付明细时，独立退货不能悄悄改变总账而不更正按人欠款。
-    # 正式整单红冲或经核实更正应处理实际垫付、偿还及退款关系，不能自动猜。
-    from services.personal_advance_link import get_linked_purchase_advance
-    linked_advance = get_linked_purchase_advance(db, account_id, order.id)
-    if linked_advance is not None and not linked_advance.is_reversed:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
-            "details": "该采购已有个人垫付明细，独立退货不能同步准确冲减按人债务；请核对偿还后正式更正",
-            "purchase_order_id": order.id, "advance_id": linked_advance.id,
-        })
+    from services.personal_advance_link import require_independent_purchase_return_source
+    require_independent_purchase_return_source(db, account_id, order)
 
     if not return_date:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -140,7 +132,6 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
                 ai_instruction=f"STOP_RETRYING. 商品 ID={pid} 原采购 {original_qty_map[pid]} 件，退货不能超过此数量。"
             )
 
-    eng=InventoryEngine(db)
     allocations=[]
     return_dt=datetime.fromisoformat(return_date) if isinstance(return_date,str) else return_date
     if not isinstance(return_dt,datetime):return_dt=datetime.combine(return_dt,datetime.min.time())
@@ -207,6 +198,17 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     tax_amount_ret = total_tax_ret.quantize(Q2, rounding=ROUND_HALF_UP)
     total_with_tax_ret = total_gross_ret.quantize(Q2, rounding=ROUND_HALF_UP)
 
+    return order, return_dt, effective, allocations, inventory_cost_ret, tax_amount_ret, total_with_tax_ret
+
+
+def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items, request_identity=None):
+    """Post the already validated original purchase-return facts."""
+    from finance_integration import get_or_create_ledger_id, post_journal
+
+    order,return_dt,effective,allocations,inventory_cost_ret,tax_amount_ret,total_with_tax_ret = prepare_purchase_return(
+        db, account_id, order_id, return_date, items)
+    enable_vat_deduction = effective["vat"]
+    eng = InventoryEngine(db)
     doc = models.PurchaseReturn(
         ledger_id=get_or_create_ledger_id(db, account_id),
         idempotency_key=request_identity[0] if request_identity else None,
@@ -252,7 +254,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
          log_detail=f"采购退货 {order.order_no}: 退货金额={total_with_tax_ret}, 原因={reason or '未提供'}")
     recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     db.flush()
-    from ._return_request import original_return_receipt
+    from services.order_receipt_projection import original_return_receipt
     order.return_receipt = original_return_receipt(doc)
     order.idempotent_replay = False
     return order
@@ -325,8 +327,12 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         )
 
     require_order_draft(db, order)
-    order.items.clear()
+    # Explicit ORM deletes expose the actual old IDs to the same guarded
+    # pre-flush observer; never bypass or infer the physical DELETE count.
+    for old_item in tuple(order.items):
+        db.delete(old_item)
     db.flush()
+    db.expire(order, ["items"])
 
     field_map = {
         'supplier_id': supplier_id,

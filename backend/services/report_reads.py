@@ -31,7 +31,7 @@ def require_ledger_for_reports(db: Session, account_id: int) -> None:
     acct = db.query(models.Account).filter(models.Account.id == account_id).first()
     if acct is None:
         return  # 账套不存在由 LedgerSnapshot 构造器按 ACCOUNT_NOT_FOUND 处理
-    from finance_integration import get_existing_ledger
+    from services.general_ledger_identity import get_existing_ledger
     if get_existing_ledger(db, account_id) is None:
         raise BusinessError(
             code=ErrorCode.LEDGER_NOT_INITIALIZED,

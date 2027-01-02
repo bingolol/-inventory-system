@@ -5,51 +5,81 @@ from decimal import Decimal
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from commands.base import dispatch
-from commands.cash_commands import CreatePayment
-from commands.orders import CancelOrder, CreateOrder, UpdateOrderFields
-from commands.reversal_ops import reverse_single_payment
+from commands.cash_commands import CreatePayment, ReversePayment
+from commands.bank_commands import CreateBankAccount, CreateBankEntry
+from commands.orders import CancelOrder, CreateInvoice, UpdateOrderFields
 from enums import OrderStatus
 from errors import BusinessError, ErrorCode
-from models import BankAccount, Inventory, Payment, PurchaseOrder, StockMove
+from models import BankAccount, Customer, Inventory, Payment, PurchaseOrder, SaleOrder, StockMove, Supplier
 from models_finance import AccountMove
 from schemas.payment import PaymentCreate
-from tests.factories import make_product, make_supplier
+from schemas.bank import BankAccountCreate
+from tests.factories import make_customer, make_product, make_supplier
+
+
+def _invoice_lines(items):
+    assert all(Decimal(str(row["tax_rate_l1"])) == 0 for row in items)
+    return [{"product_id": row["product_id"], "quantity": row["quantity_l1"],
+             "unit_price": str(row["unit_price_l1"]), "tax_rate": "0"} for row in items]
 
 
 def _make_purchase(db, items, supplier_id):
-    return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="user",
-        items=items, supplier_id=supplier_id,
-        business_date=datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    supplier = db.query(Supplier).filter_by(id=supplier_id, account_id=1).one()
+    total = sum((Decimal(str(row["unit_price_l1"])) * row["quantity_l1"] for row in items), Decimal("0"))
+    day = datetime(2026, 6, 18, 10)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-476-P-{uuid.uuid4().hex}",
+        direction="in", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total,
+        tax_amount=Decimal("0"), amount_with_tax=total,
+        counterparty_name=supplier.name, seller_name=supplier.name,
+        buyer_name="合成测试企业", partner_id=supplier.id,
+        issue_date=day, business_date=day, items=_invoice_lines(items),
+        purchase_order_action="auto_create", payment_method="company", purpose="resale",
     ), db)
+    return db.query(PurchaseOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id,
+        supplier_id=supplier_id).one()
 
 
 def _make_sale(db, items, customer_id):
-    return dispatch(CreateOrder(
-        order_type="sale", account_id=1, operator="user",
-        items=items, customer_id=customer_id,
-        business_date=datetime(2026, 6, 20, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    customer = db.query(Customer).filter_by(id=customer_id, account_id=1).one()
+    total = sum((Decimal(str(row["unit_price_l1"])) * row["quantity_l1"] for row in items), Decimal("0"))
+    day = datetime(2026, 6, 20, 10)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-476-S-{uuid.uuid4().hex}",
+        direction="out", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total,
+        tax_amount=Decimal("0"), amount_with_tax=total,
+        counterparty_name=customer.name, seller_name="合成测试企业",
+        buyer_name=customer.name, partner_id=customer.id,
+        issue_date=day, business_date=day, items=_invoice_lines(items),
+        sale_order_action="auto_create", payment_method=None,
     ), db)
+    return db.query(SaleOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id,
+        customer_id=customer.id).one()
 
 
 def _make_bank(db, balance="1000.00"):
     tag = uuid.uuid4().hex[:8]
-    bank = BankAccount(
-        account_id=1, bank_name=f"测试银行-{tag}", account_number=f"6222{tag}",
-        balance_l4=Decimal(balance),
-    )
-    db.add(bank)
-    db.flush()
+    created = dispatch(CreateBankAccount(
+        account_id=1, operator="user", data=BankAccountCreate(
+            bank_name=f"合成测试银行-{tag}", account_number=f"6222{tag}", balance=Decimal("0")),
+    ), db)
+    assert created.balance == Decimal("0")
+    bank = db.query(BankAccount).filter_by(account_id=1, id=created.id).one()
+    assert bank.balance_l4 == Decimal("0")
+    dispatch(CreateBankEntry(
+        account_id=1, operator="user", entry_type="interest_income",
+        amount=Decimal(balance), transaction_date="2026-06-01",
+        description="合成银行利息入账", bank_account_id=bank.id,
+    ), db)
+    db.refresh(bank)
+    assert bank.balance_l4 == Decimal(balance)
     return bank
 
 
@@ -169,9 +199,10 @@ class Test命令层取消收付款口径:
         assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (0, Decimal("0.00"))
 
         # 已冲销的不重复冲销、不生成重复反向凭证
-        again = reverse_single_payment(db, 1, payment_id)
+        again = dispatch(ReversePayment(
+            account_id=1, operator="user", payment_id=payment_id), db)
         db.flush()
-        assert again.id == mirrors[0].id
+        assert again["reversal_id"] == mirrors[0].id
         assert db.query(Payment).filter(
             Payment.account_id == 1, Payment.amount_l1 < 0,
             Payment.description == f"冲销付款 #{payment_id}",
@@ -185,7 +216,6 @@ class Test命令层取消收付款口径:
     def test_显式退款后任一步失败整事务回滚_不留半笔(self, db):
         product, supplier, order, bank, payment = _seed_paid_purchase(db)
         # 卖掉 1 件，库存价值池只剩 50，取消采购需吸收 100 → 池守卫必拒
-        from tests.factories import make_customer
         customer = make_customer(db, 1)
         _make_sale(db, [
             {"product_id": product.id, "quantity_l1": 1, "unit_price_l1": 60, "tax_rate_l1": 0},

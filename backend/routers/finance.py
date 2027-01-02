@@ -265,11 +265,6 @@ def get_partner_receivable(
 ):
     """往来余额 + 账龄分析"""
     acct_type = "asset_receivable" if partner_type == "customer" else "liability_payable"
-    ledger_id = existing_ledger_id(db, account_id)
-    if ledger_id is None:
-        return PartnerBalanceOut(partner_id=partner_id, partner_type=partner_type,
-                                 balance=Decimal("0"), account_type=acct_type, aging=None)
-
     as_of = as_of_date or date.today().isoformat()
     balance, aging = partner_balance_aging(
         db, account_id, partner_id, partner_type, acct_type, as_of,

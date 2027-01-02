@@ -467,7 +467,7 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
 
 
 def test_posting_failure_after_receipt_and_bank_flush_leaves_no_half_sale(client, db, setup, monkeypatch):
-    from commands import cash_commands
+    from commands import receipt_commands
 
     payload, headers, _ = setup
     before = _sizes(db)
@@ -481,7 +481,7 @@ def test_posting_failure_after_receipt_and_bank_flush_leaves_no_half_sale(client
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "模拟收款凭证落账失败"})
 
-    monkeypatch.setattr(cash_commands, "post_journal", fail_posting)
+    monkeypatch.setattr(receipt_commands, "post_journal", fail_posting)
     failed = client.post(_ROUTE, json=payload, headers=headers, params={"confirm_token": token})
     assert failed.status_code >= 400, failed.text
     assert _sizes(db) == before
@@ -511,3 +511,130 @@ def test_atomic_original_receipt_is_not_rewritten_after_formal_receipt_reversal(
         entity_type="sale_order", entity_id=first["sale_id"], operation="record_atomic_receipt_request").one()
     assert "current" not in audit.business_source["original"]
     assert audit.business_source["original"]["receipt_id"] == first["receipt_id"]
+
+
+def test_mcp_presented_confirmation_is_not_approval_or_unexpired_authority(client, db, setup, monkeypatch):
+    """Routing via the envelope token still requires the real confirmation gate."""
+    from types import SimpleNamespace
+    from commands.orders._no_invoice_sale import CreateNoInvoiceSaleHandler
+    from helpers import guarded_test_engine
+    from tests.integration.test_ledger_identity import _physical_snapshot, _sdk
+
+    payload, headers, other_bank = setup
+    pending = _mcp(payload)
+    assert pending["status"] == "pending_confirmation", pending
+    token = pending["confirm_token"]
+    engine = guarded_test_engine(db)
+    reached = []
+    original = CreateNoInvoiceSaleHandler.handle
+
+    def observe_handle(self, command, session):
+        reached.append(session.get_nested_transaction() is not None)
+        return original(self, command, session)
+
+    monkeypatch.setattr(CreateNoInvoiceSaleHandler, "handle", observe_handle)
+    before = _physical_snapshot(engine)
+    failed, waiting = _sdk(_TOOL, {**payload, "confirm_token": token})
+    assert not failed and waiting["status"] == "pending_confirmation" and waiting["confirm_token"] == token
+    assert not reached and _physical_snapshot(engine) == before
+    _approve(client, headers, token)
+    approved = _physical_snapshot(engine)
+    failed, mismatch = _sdk(_TOOL, {**payload, "bank_account_id": other_bank, "confirm_token": token})
+    assert failed and mismatch["error"]["code"] == "CONFIRMATION_CARD_MISMATCH", mismatch
+    assert not reached and _physical_snapshot(engine) == approved
+
+    # Advance only the confirmation module's clock; the persisted real card,
+    # authenticated principal and production 30-minute TTL remain unchanged.
+    now = confirmation.time.time()
+    with monkeypatch.context() as clock:
+        clock.setattr(confirmation, "time", SimpleNamespace(time=lambda: now + confirmation.TOKEN_TTL + 1))
+        failed, expired = _sdk(_TOOL, {**payload, "confirm_token": token})
+        assert failed and expired["error"]["code"] == "CONFIRMATION_CARD_MISMATCH", expired
+    assert not reached and _physical_snapshot(engine) == approved
+
+
+@pytest.mark.parametrize("path", ["master-data", "sale-with-receipt"])
+def test_preview_validates_actual_undeclared_effect_before_rollback(client, db, setup, monkeypatch, path):
+    """A real extra business-table write cannot be hidden by the preview SAVEPOINT."""
+    import database
+    from helpers import guarded_test_engine
+    from commands.orders._no_invoice_sale import CreateNoInvoiceSaleHandler
+    from commands.product_commands import CreateProductHandler
+    from tests.integration.test_ledger_identity import _physical_snapshot, _sdk
+    from helpers import uniq
+
+    payload, headers, _ = setup
+    customer_id = payload["sale"]["customer_id"]
+    if path == "master-data":
+        handler = CreateProductHandler
+        tool_name = "add_product"
+        args = {"name": uniq("合成预演主数据"), "sku": uniq("PREVIEW-PROOF"),
+                "category": "服务", "unit": "个", "track_inventory": False}
+        failed, preview = _sdk(tool_name, {**args, "dry_run": True})
+        assert not failed and preview["dry_run"], preview
+    else:
+        handler = CreateNoInvoiceSaleHandler
+        tool_name = _TOOL
+        args = payload
+        failed, preview = _sdk(tool_name, {**args, "dry_run": True})
+        assert not failed and preview["dry_run"], preview
+        pending = _mcp(args)
+        assert pending["status"] == "pending_confirmation"
+        _approve(client, headers, pending["confirm_token"])
+    engine = guarded_test_engine(db)
+    before = _physical_snapshot(engine, omit=("pending_command_confirms",))
+    original = handler.handle
+    reached = []
+
+    def faulty_handle(self, command, session):
+        assert session.get_bind() is database.get_engine() is engine
+        result = original(self, command, session)
+        customer = session.get(models.Customer, customer_id)
+        assert customer.account_id == command.account_id
+        customer.notes = "合成故障：未声明的客户写入"
+        session.flush()
+        reached.append((customer.id, session.get_nested_transaction() is not None))
+        return result
+
+    def assert_undeclared_customer(result):
+        error = result["error"]
+        assert error["code"] == "RULE_VIOLATION", error
+        assert error["data"]["stage"] == "pre_commit", error
+        assert any(v["field"] == "customers" and v["rule_id"] == "UNDECLARED_OR_AMBIGUOUS_EFFECT"
+                   for v in error["data"]["violations"]), error
+
+    monkeypatch.setattr(handler, "handle", faulty_handle)
+    execution = {**args}
+    if path == "sale-with-receipt":
+        execution["confirm_token"] = pending["confirm_token"]
+    # Even with an approved token, explicit dry_run must only enter the trial
+    # SAVEPOINT. The token is not consumed and all business/audit rows roll back.
+    failed, preview = _sdk(tool_name, {**execution, "dry_run": True})
+    assert failed, preview
+    assert_undeclared_customer(preview)
+    assert reached == [(customer_id, True)]
+    assert _physical_snapshot(engine, omit=("pending_command_confirms",)) == before
+    if path == "sale-with-receipt":
+        status = client.get(f"/api/confirm/{pending['confirm_token']}/status", headers=headers)
+        assert status.status_code == 200 and status.json()["status"] == "approved", status.text
+    else:
+        assert path == "master-data" and tool_name == "add_product"
+
+    # This second injection must reach the real root write, not another trial
+    # that would merely prove the preview gate again.
+    failed, result = _sdk(tool_name, execution)
+    assert failed, result
+    assert_undeclared_customer(result)
+    assert reached == [(customer_id, True), (customer_id, False)]
+    after = _physical_snapshot(engine, omit=("pending_command_confirms",))
+    before_tables, after_tables = dict(before), dict(after)
+    old_logs, actual_logs = before_tables.pop("operation_logs"), after_tables.pop("operation_logs")
+    assert after_tables == before_tables
+    # Only the root rejection recorder's deliberately separate audit survives.
+    assert len(actual_logs) == len(old_logs) + 1 and actual_logs[:-1] == old_logs
+    log = dict(zip((c.key for c in models.OperationLog.__table__.columns), actual_logs[-1], strict=True))
+    assert log["id"] > max(row[0] for row in old_logs)
+    assert (log["account_id"], log["operation"], log["entity_type"], log["entity_id"], log["operator"]) == (
+        int(headers["X-Account-ID"]), "failed", "pre_commit_check", 0, "ai")
+    assert "RULE_VIOLATION" in log["detail"] and "整笔回滚" in log["detail"]
+    assert log["business_source"] is None and log["created_at"] is not None

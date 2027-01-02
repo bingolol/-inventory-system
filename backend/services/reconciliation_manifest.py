@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from services.independent_reconciliation import (
+from services.reconciliation_types import (
     SECTION_CASH_FLOW,
     SECTION_FUNDS,
     SECTION_INVENTORY,
@@ -28,6 +28,8 @@ RELEASE_VERIFIED_PATH = "verified_path"
 # (分类, 所属分项, 解除方式, 覆盖说明)
 CHECKS = (
     # 销售、采购、退货
+    ("order_status_unverified", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
+     "原单状态是否明确且在唯一状态词表内；未知状态与受影响汇总待核，不推断为完成或未完成"),
     ("purchase_quantity", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
      "按采购原单明细与有效退货推导净入库数量，与出入库流水逐单逐商品比较"),
     ("sale_quantity", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
@@ -59,6 +61,8 @@ CHECKS = (
      "按采购原单明细与含税/抵扣事实推导入库成本，与入库流水成本比较"),
     ("outbound_cost", SECTION_INVENTORY, RELEASE_VERIFIED_PATH,
      "按加权平均与结转口径重算销售出库成本，与出库流水成本比较"),
+    ("inventory_temporal_balance", SECTION_INVENTORY, RELEASE_VERIFIED_PATH,
+     "按商品实际业务日流水确定历日数量/价值，检测负值或零数量残值；仅为源事实不变量"),
     ("inventory_cache_value", SECTION_INVENTORY, RELEASE_VERIFIED_PATH,
      "按期初、有效入库、成本调整与已结转成本重算剩余价值，与库存明细缓存比较"),
     ("inventory_gl_value", SECTION_INVENTORY, RELEASE_OBJECT_EVIDENCE,

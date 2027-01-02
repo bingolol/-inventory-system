@@ -62,10 +62,16 @@ function button(wrapper, label){
   return wrapper.findAll('button').find(element=>element.text()===label)
 }
 
-describe('账套停启后的无票原次实际界面控制',()=>{
-  it('禁用旧执行；显式确认新摘要后只放弃经核实未入账原次',async()=>{
-    const w=await page(stale)
-    expect(w.text()).toContain('账套停启前的原次不能继续执行')
+const lostAuthorityCases=[
+  ['lifecycle_changed','账套停启前的原次不能继续执行','旧执行批准已失效'],
+  ['membership_changed','成员授权已重新授予或变化','旧执行批准已失效'],
+  ['membership_unverified','原次缺少原成员授权证据','不能继续执行旧原次'],
+]
+
+describe('生命周期或成员授权失效后的无票原次实际界面控制',()=>{
+  it.each(lostAuthorityCases)('%s：只放弃经核实未入账原次',async(scope_state,heading,reason)=>{
+    const w=await page({...stale,scope_state})
+    expect(w.text()).toContain(heading)
     expect(w.text()).toContain('系统已核对未入账')
     expect(w.text()).toContain('合成维修服务')
     expect(button(w,'核对原次或重试原单')).toBeUndefined()
@@ -75,7 +81,7 @@ describe('账套停启后的无票原次实际界面控制',()=>{
     expect(button(w,'放弃未入账原次').attributes('disabled')).toBeUndefined()
     await w.get('.confirm-release').trigger('click');await flushPromises()
     expect(confirm).toHaveBeenCalledOnce()
-    expect(confirm.mock.calls[0][0]).toContain('旧执行批准已失效')
+    expect(confirm.mock.calls[0][0]).toContain(reason)
     expect(confirm.mock.calls[0][0]).toContain('合成维修服务 × 1，原单价 100')
     expect(resolve).toHaveBeenCalledOnce()
     expect(resolve.mock.calls[0].slice(0,3)).toEqual(['sale','old-original','discard_not_recorded'])
@@ -85,14 +91,14 @@ describe('账套停启后的无票原次实际界面控制',()=>{
     w.unmount()
   })
 
-  it('取消复核仍保留原次；有证据或未知状态不能放弃',async()=>{
-    const w=await page(stale)
+  it.each(lostAuthorityCases)('%s：取消复核仍保留原次；有证据不能放弃',async(scope_state)=>{
+    const w=await page({...stale,scope_state})
     confirm.mockRejectedValueOnce('cancel')
     await w.get('.confirm-release').trigger('click');await flushPromises()
     expect(resolve).not.toHaveBeenCalled()
     expect(w.find('form').exists()).toBe(false)
     w.unmount()
-    const alt=await page({...stale,state:'needs_review',can_discard_not_recorded:false})
+    const alt=await page({...stale,scope_state,state:'needs_review',can_discard_not_recorded:false})
     expect(button(alt,'放弃未入账原次').attributes('disabled')).toBeDefined()
     await alt.get('.confirm-release').trigger('click');await flushPromises()
     await alt.vm.retryOriginal()
@@ -100,8 +106,8 @@ describe('账套停启后的无票原次实际界面控制',()=>{
     alt.unmount()
   })
 
-  it('已入账只展示已核实原单并重新确认，不出现放弃按钮',async()=>{
-    const w=await page({...stale,state:'committed',can_discard_not_recorded:false,review:null,
+  it.each(lostAuthorityCases)('%s：已入账只展示已核实原单并重新确认',async(scope_state)=>{
+    const w=await page({...stale,scope_state,state:'committed',can_discard_not_recorded:false,review:null,
       receipt:{order_id:5,order_no:'XS-合成-5',total_price:100,tax_amount:0.99,
         original_facts_available:true,current:{order_status:'completed',posting_status:'posted'}}})
     expect(w.text()).toContain('XS-合成-5')

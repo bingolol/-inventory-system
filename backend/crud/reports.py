@@ -19,7 +19,7 @@ from models import PurchaseOrder, SaleOrder, StockMove
 def get_overview(db: Session, account_id: int):
     total_products = db.query(models.Product).filter(models.Product.account_id == account_id).count()
 
-    from reports.inventory import signed_stock_cost_case
+    from domain.stock_valuation import signed_stock_cost_case
     # 成本定号口径唯一出处 signed_stock_cost_case（含 quantity_l1==0 的带符号纯价值调整）
     stock_by_product = db.query(
         models.StockMove.product_id,

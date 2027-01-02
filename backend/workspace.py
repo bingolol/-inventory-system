@@ -9,6 +9,10 @@
 2. 打包模式：sys._MEIPASS 存在时 → %APPDATA%/进销存管理系统
 3. 开发模式：项目根目录（向后兼容，不影响现有开发流程）
 """
+if __package__:
+    from .workspace_paths import workspace_db_path
+else:
+    from workspace_paths import workspace_db_path
 
 import os
 import sys
@@ -80,9 +84,6 @@ def get_internal_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def workspace_db_path(root) -> str:
-    """已选择的工作区内唯一业务库路径。离线副本验证亦复用此名称。"""
-    return os.path.join(root, 'inventory.db')
 
 
 def get_db_path() -> str:

@@ -14,16 +14,18 @@ from schemas.bank import (
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from enums import TransactionType
+from errors import BusinessError, ErrorCode
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from commands.base import dispatch
-from commands.bank_commands import (
-    ClassifyBankTransaction, CreateBankTransaction, RecognizeBankTransaction,
-    RevokeBankTransactionClassification,
+from commands.bank_classification_commands import (
+    ClassifyBankTransaction, RevokeBankTransactionClassification,
 )
+from commands.bank_transaction_commands import CreateBankTransaction, RecognizeBankTransaction
 from commands.finance_commands import ReverseBankTransaction
 from operation_result import OperationResult, EntityType, OperationType
-from services.bank_balance import compute_bank_balances, transaction_payload
+from services.bank_balance import compute_bank_balances
+from services.bank_transaction_projection import transaction_payload
 from services.bank_source import resolve_bank_sources
 
 router = APIRouter()
@@ -70,8 +72,9 @@ def list_bank_transactions(
                 transaction_payload(db, account_id, t, view, authorities[t.id])) for t in items],
             summary=summary,
         )
+    except BusinessError:
+        raise
     except Exception:
-        from errors import BusinessError, ErrorCode
         # 异常原文不进响应（Error-AP1），与 R2a 语义化出口同形状
         raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="银行流水数据格式异常", ai_instruction="STOP_RETRYING. 银行流水数据异常，请检查数据库记录完整性")
 

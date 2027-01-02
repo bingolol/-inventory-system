@@ -17,6 +17,8 @@ from models import TaxpayerTypeHistory
 from models_finance import AccountMove
 from finance_integration import post_journal
 from services.taxpayer_history import identity_segments, resolve_identity_record
+from services.period_voucher_source import require_period_row, invalid
+from services.accounting_periods import get_period_row
 from utils import _d, Q2
 from utils.period import (is_quarter_end_month, parse_period, period_hash, quarter_bounds,
                           quarter_of_date)
@@ -41,7 +43,8 @@ class TaxAccrualEngine:
 
     @reads(TaxpayerTypeHistory.taxpayer_type_l3)
     def execute(self, account_id: int, period: str,
-                is_prior_year: Optional[bool] = None) -> Dict:
+                is_prior_year: Optional[bool] = None, *,
+                account_period_id: int | None = None) -> Dict:
         period_start, close_dt = parse_period(period)
         # 直接补提历史属期时按业务日期自动判定；月结/补结账调用方必须显式传 False，
         # 避免次年 1 月补结 12 月时把当年所得税误记入 6901。
@@ -57,6 +60,13 @@ class TaxAccrualEngine:
         if not ledger:
             return {"status": "error", "msg": "总账未初始化"}
 
+        # This legacy internal entry cannot infer or create a period identity.
+        source_period = require_period_row(self.db, ledger.id, account_period_id, period)
+        if get_period_row(self.db, ledger.id, period) is not source_period:
+            raise invalid("明确期间ID不属于唯一实际会计期间")
+        if source_period.state != "open" or source_period.cost_closed or source_period.profit_closed:
+            raise invalid("税务计提须真实开放期间，不能直接补写已关月份")
+
         # ── 所得税计算 + 资格待核闸门（第一道，必须在任何凭证之前）──
         # 小微资格待核且测算差额非零时整体失败：转出未交增值税、减免结转、
         # 计提/冲回都不发生（月结命令层在折旧/摊销之前还有第二道同闸门兜底）。
@@ -68,12 +78,14 @@ class TaxAccrualEngine:
         curr_vat=vat_plan['curr_vat']
         result_lines=list(vat_plan['lines'])
         for effect in vat_plan['effects']:
-            post_journal(self.db,account_id,effect['source_type'],effect['source'],force=effect['force'])
+            post_journal(self.db,account_id,effect['source_type'],
+                         {**effect['source'], 'account_period_id': source_period.id},force=effect['force'])
 
         if not prior_year:
             income=self.prepare_current_income_tax(account_id,period)
             for effect in income['effects']:
-                post_journal(self.db,account_id,effect['source_type'],effect['source'],force=effect['force'])
+                post_journal(self.db,account_id,effect['source_type'],
+                             {**effect['source'], 'account_period_id': source_period.id},force=effect['force'])
             return {'status':'ok','period':period,'is_prior_year':False,'curr_vat':float(curr_vat),
                     **{key:value for key,value in income.items() if key not in ('effects','lines')},
                     'lines':result_lines+income['lines']}

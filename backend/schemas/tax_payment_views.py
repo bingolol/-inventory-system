@@ -22,6 +22,7 @@ class TaxPaymentDeclaredSourceOut(BaseModel):
 class TaxPaymentPaidEntryOut(BaseModel):
     """正式缴款逐笔来源。"""
     payment_id: int
+    declaration_id: Optional[int] = None
     payment_date: Optional[date] = None
     amount: Decimal
 
@@ -29,6 +30,7 @@ class TaxPaymentPaidEntryOut(BaseModel):
 class TaxPaymentRegisteredEntryOut(BaseModel):
     """登记行逐笔来源：双日期并存保留，不覆盖任何一方。"""
     registration_id: int
+    declaration_id: Optional[int] = None
     amount: Decimal
     tax_office_query_date: Optional[date] = None
     personal_payment_date: Optional[date] = None
@@ -65,6 +67,13 @@ class IncomeTaxDebitBalanceOut(BaseModel):
     note: str
 
 
+class TaxPaymentVersionEvidenceOut(BaseModel):
+    paid_by_version: dict[str, Decimal]
+    payment_count_by_version: dict[str, int]
+    registration_count_by_version: dict[str, int]
+    review_required: bool
+
+
 class TaxPaymentDifferenceRowOut(BaseModel):
     tax_type: str
     tax_type_label: str
@@ -74,6 +83,9 @@ class TaxPaymentDifferenceRowOut(BaseModel):
     registered_amount: Decimal
     total_paid_amount: Decimal
     difference: Optional[Decimal] = None
+    unverified_arithmetic_difference: Optional[Decimal] = None
+    basis_review_required: bool
+    payment_version_evidence: TaxPaymentVersionEvidenceOut
     status: str
     status_label: str
     declared_source: Optional[TaxPaymentDeclaredSourceOut] = None
@@ -87,10 +99,13 @@ class TaxPaymentDifferenceCountsOut(BaseModel):
     unmatched: int
     declared_unpaid: int
     payment_without_declaration: int
+    declaration_incomplete: int
+    declaration_basis_review: int
 
 
 class TaxPaymentDifferencesOut(BaseModel):
     rows: list[TaxPaymentDifferenceRowOut] = []
     counts: TaxPaymentDifferenceCountsOut
     notes: list[str] = []
+    income_tax_debit_balance: Optional[IncomeTaxDebitBalanceOut] = None
     income_tax_debit_balance: Optional[IncomeTaxDebitBalanceOut] = None

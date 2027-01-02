@@ -93,9 +93,11 @@ def test_real_stdio_authority_matches_http(client, db, tmp_path):
     from tests.integration.test_mcp_bank_recognition_context import bank_session
 
     bank = _bank_id(client)
-    _fund_bank(client, "100")
+    _fund_bank(client, "100", bank)
     aid = get_account_id()
     tid = _raw(client, aid, bank, "outflow", "t3-stdio-1")["id"]
+    other = account(client, "T3-STDIO-OTHER", "company")
+    assert _list(client, other, bank) == {}
 
     async def scenario():
         async with bank_session(db, tmp_path) as invoke:
@@ -108,6 +110,24 @@ def test_real_stdio_authority_matches_http(client, db, tmp_path):
             reply = await invoke("list_bank_transactions", bank_account_id=bank)
             after = next(row["source_authority"] for row in reply["bank_transactions"] if row["id"] == tid)
             assert after == _list(client, aid, bank)[tid] and after["status"] == "bank_entry"
+            from tests.integration.test_mcp_bank_recognition_context import snapshot
+            steady = snapshot(db)
+            context = await invoke("get_connection_context")
+            books = {book["id"]: book for book in context["accounts"]}
+            instance = context["identity"]["instance_id"]
+            selected = await invoke("set_current_account", account_id=other,
+                                    instance_id=instance, ledger_uid=books[other]["ledger_uid"])
+            assert selected["current_account"]["id"] == other, selected
+            foreign = await invoke("list_bank_transactions", bank_account_id=bank)
+            assert foreign["bank_transactions"] == []
+            assert snapshot(db) == steady
+            selected = await invoke("set_current_account", account_id=aid,
+                                    instance_id=instance, ledger_uid=books[aid]["ledger_uid"])
+            assert selected["current_account"]["id"] == aid
+            restored = await invoke("list_bank_transactions", bank_account_id=bank)
+            assert next(row["source_authority"] for row in restored["bank_transactions"]
+                        if row["id"] == tid) == after
+            assert snapshot(db) == steady
 
     asyncio.run(scenario())
 

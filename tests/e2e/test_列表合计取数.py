@@ -26,7 +26,7 @@ VATReportSection / FixedAssetsTab / sales·purchases 合计行）：
 | `BankAccounts.vue` 流入/流出 | 确认会少算，且旧参数 `limit` 后端不识别，实际只加载 20 条 | `test_bank_transactions_summary_covers_account_not_the_page` |
 | `VATReportSection.vue` 涉及发票 | 全量集合内求和，条数不会少算，但口径与申报表无锁 | `test_tax_report_invoice_summary_caliber_locks` + 口径相等用例 |
 | `FixedAssetsTab.vue` 原值/折旧 | 确认会少算（资产列表默认 20 条一页） | `test_fixed_assets_summary_covers_whole_filter_not_the_page` |
-| `OrderListView.vue` 数量合计 | **明确安全区**：`validItems` 来自录入表单行明细，不是分页响应 | `test_order_list_view_quantity_reduce_stays_on_entry_form_lines` 锁死边界，防改成对列表求和 |
+| `OrderListView.vue` / `useOrderForm.js` 明细合计 | **明确安全区**：录入、编辑行明细，不是分页响应；列表仅读 `getSummaries` | `test_order_list_view_quantity_reduce_stays_on_entry_form_lines` 锁死边界，防改成对列表求和 |
 """
 import ast
 import re
@@ -49,7 +49,7 @@ IN_UNIT = Decimal("13.13")      # 进项发票单价
 RECEIPT_UNIT = Decimal("5.00")  # 单笔收款
 RECEIPT_PREV = Decimal("7.77")  # 上月收款（月窗口判据）
 PAYMENT_UNIT = Decimal("6.06")  # 单笔付款
-PAYMENT_PREV = Decimal("7.00")   # 上月付款（须 ≤ 该采购单剩余应付 13.13-6.06=7.07）
+PAYMENT_PREV = Decimal("7.00")   # 上月付款（不超过上月独立采购单的实际应付 13.13）
 BANK_IN_COUNT = 11
 BANK_IN_UNIT = Decimal("4.00")
 BANK_OUT_COUNT = 10
@@ -98,8 +98,8 @@ def _snap(client, path, params=None):
     return response.json()
 
 
-def _quick_invoice(client, *, tag, index, direction, unit, product_id, counterparty=None):
-    counterparty = counterparty or f"180分页{'销' if direction == 'out' else '购'}方{tag}{index}"
+def _quick_invoice(client, *, tag, index, direction, unit, product_id,
+                   counterparty, partner_id, business_day):
     payload = {
 
         "certification_status": 'n_a',
@@ -110,8 +110,9 @@ def _quick_invoice(client, *, tag, index, direction, unit, product_id, counterpa
         "counterparty_name": counterparty,
         "seller_name": "本公司" if direction == "out" else counterparty,
         "buyer_name": counterparty if direction == "out" else "本公司",
-        "issue_date": date.today().isoformat(),
-        "business_date": date.today().isoformat(),
+        "issue_date": business_day.isoformat(),
+        "business_date": business_day.isoformat(),
+        "partner_id": partner_id,
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": str(unit), "tax_rate": "0"}],
     }
@@ -120,6 +121,7 @@ def _quick_invoice(client, *, tag, index, direction, unit, product_id, counterpa
     else:
         payload["purchase_order_action"] = "auto_create"
         payload["payment_method"] = "company"
+        payload["purpose"] = "resale"
     response = client.post("/api/invoices/quick", json=payload)
     assert response.status_code in (200, 201), response.text[:600]
     body = response.json()
@@ -129,6 +131,14 @@ def _quick_invoice(client, *, tag, index, direction, unit, product_id, counterpa
                 or entity.get("sale_order_id") or entity.get("purchase_order_id"))
     assert order_id, f"未取到发票驱动自动生成的订单ID：{response.text[:400]}"
     return order_id
+
+
+def _new_partner(client, collection, name):
+    response = client.post(f"/api/{collection}", json={
+        "name": name, "confirm_duplicate_name": False,
+    })
+    assert response.status_code in (200, 201), response.text
+    return get_entity_id(response.json())
 
 
 @pytest.fixture(scope="module")
@@ -156,10 +166,25 @@ def over_page_fixture(client, account_id):
     cash_id = cash_account.json()["id"]
     fund = client.post("/api/bank-transactions", json={
         "bank_account_id": cash_id, "transaction_type": "inflow",
-        "amount": "50000.00", "transaction_date": f"{date.today().isoformat()}T00:00:00",
+        "amount": "50000.00", "transaction_date": PREV_MONTH_FIRST.isoformat(),
         "description": "180资金注入",
     })
     assert fund.status_code in (200, 201), fund.text
+
+    supplier_name = f"180分页合计供应商{tag}"
+    supplier_id = _new_partner(client, "suppliers", supplier_name)
+    # 上月收付款必须有上月真实原单。先建独立原单再取列表 before；
+    # 后续入账仍是 21 笔本月 + 1 笔上月，不挪金额、不超收、不用本月原单倒签。
+    prev_customer_name = f"180分页上月客户{tag}"
+    prev_customer_id = _new_partner(client, "customers", prev_customer_name)
+    prev_sale_order = _quick_invoice(
+        client, tag=tag, index="prev", direction="out", unit=OUT_UNIT,
+        product_id=product_id, counterparty=prev_customer_name,
+        partner_id=prev_customer_id, business_day=PREV_MONTH_FIRST)
+    prev_purchase_order = _quick_invoice(
+        client, tag=tag, index="prev", direction="in", unit=IN_UNIT,
+        product_id=product_id, counterparty=supplier_name,
+        partner_id=supplier_id, business_day=PREV_MONTH_FIRST)
 
     before = {
         "invoices_out": _snap(client, "/api/invoices", {"direction": "out"}),
@@ -174,21 +199,19 @@ def over_page_fixture(client, account_id):
 
     sale_order_ids = []
     for i in range(OVER_PAGE_COUNT):
+        customer_name = f"180分页销方{tag}{i}"
+        customer_id = _new_partner(client, "customers", customer_name)
         sale_order_ids.append(_quick_invoice(
             client, tag=tag, index=i, direction="out",
-            unit=OUT_UNIT, product_id=product_id))
-
-    supplier = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
-        "name": f"180分页合计供应商{tag}",
-    })
-    assert supplier.status_code in (200, 201), supplier.text
-    supplier_name = client.get(f"/api/suppliers/{get_entity_id(supplier.json())}").json()["name"]
+            unit=OUT_UNIT, product_id=product_id, counterparty=customer_name,
+            partner_id=customer_id, business_day=date.today()))
 
     purchase_order_ids = []
     for i in range(OVER_PAGE_COUNT):
         purchase_order_ids.append(_quick_invoice(
             client, tag=tag, index=i, direction="in",
-            unit=IN_UNIT, product_id=product_id, counterparty=supplier_name))
+            unit=IN_UNIT, product_id=product_id, counterparty=supplier_name,
+            partner_id=supplier_id, business_day=date.today()))
 
     # 银行流水链：独立账户、快照紧贴造数，收付款的银行流水不再混入该账户
     # （开户不允许录期初余额，先用一笔流入注资 500 防流出透支；快照按增量断言）
@@ -216,7 +239,17 @@ def over_page_fixture(client, account_id):
         assert tx.status_code in (200, 201), tx.text
     bank_after = _snap(client, "/api/bank-transactions", {"bank_account_id": bank_id})
 
-    # 收款：21 笔本月 + 1 笔上月（同一张销售单，靠显式幂等键区分）
+    # 收款：1 笔上月 + 21 笔本月（各有真实原销售单和显式幂等键）
+    prev_receipt = client.post("/api/receipts", json={
+        "receipt_method": 'company',
+        "sale_order_id": prev_sale_order,
+        "amount": str(RECEIPT_PREV),
+        "receipt_date": f"{PREV_MONTH_FIRST.isoformat()}T12:00:00",
+        "description": f"180上月收款{tag}",
+        "bank_account_id": cash_id,
+        "idempotency_key": f"g180-r-{tag}-prev",
+    })
+    assert prev_receipt.status_code in (200, 201), prev_receipt.text[:400]
     for i in range(OVER_PAGE_COUNT):
         receipt = client.post("/api/receipts", json={
             "receipt_method": 'company',
@@ -228,18 +261,19 @@ def over_page_fixture(client, account_id):
             "idempotency_key": f"g180-r-{tag}-{i}",
         })
         assert receipt.status_code in (200, 201), receipt.text[:400]
-    prev_receipt = client.post("/api/receipts", json={
-        "receipt_method": 'company',
-        "sale_order_id": sale_order_ids[0],
-        "amount": str(RECEIPT_PREV),
-        "receipt_date": f"{PREV_MONTH_FIRST.isoformat()}T12:00:00",
-        "description": f"180上月收款{tag}",
+    # 付款：1 笔上月 + 21 笔本月（各有真实原采购单）
+    prev_payment = client.post("/api/payments", json={
+        "payment_method": 'company', "withholding_tax_amount": 0,
+        "payment_type": "purchase",
+        "related_entity_type": "purchase_order",
+        "related_entity_id": prev_purchase_order,
+        "amount": str(PAYMENT_PREV),
+        "payment_date": f"{PREV_MONTH_FIRST.isoformat()}T12:00:00",
+        "description": f"180上月付款{tag}",
         "bank_account_id": cash_id,
-        "idempotency_key": f"g180-r-{tag}-prev",
+        "idempotency_key": f"g180-p-{tag}-prev",
     })
-    assert prev_receipt.status_code in (200, 201), prev_receipt.text[:400]
-
-    # 付款：21 笔本月 + 1 笔上月（各挂一张采购单）
+    assert prev_payment.status_code in (200, 201), prev_payment.text[:400]
     for i in range(OVER_PAGE_COUNT):
         payment = client.post("/api/payments", json={
             "payment_method": 'company', "withholding_tax_amount": 0,
@@ -253,19 +287,6 @@ def over_page_fixture(client, account_id):
             "idempotency_key": f"g180-p-{tag}-{i}",
         })
         assert payment.status_code in (200, 201), payment.text[:400]
-    prev_payment = client.post("/api/payments", json={
-        "payment_method": 'company', "withholding_tax_amount": 0,
-        "payment_type": "purchase",
-        "related_entity_type": "purchase_order",
-        "related_entity_id": purchase_order_ids[0],
-        "amount": str(PAYMENT_PREV),
-        "payment_date": f"{PREV_MONTH_FIRST.isoformat()}T12:00:00",
-        "description": f"180上月付款{tag}",
-        "bank_account_id": cash_id,
-        "idempotency_key": f"g180-p-{tag}-prev",
-    })
-    assert prev_payment.status_code in (200, 201), prev_payment.text[:400]
-
     for i in range(OVER_PAGE_COUNT):
         asset = client.post("/api/fixed-assets", json={
             "depreciation_method": '年限平均法', "tax_rate": 0, "payment_method": 'company',
@@ -637,21 +658,74 @@ def test_backend_summary_chain_never_aggregates_a_page_slice():
 
 # ── 12) 票面第 8 处 OrderListView.vue：确认安全区并锁死边界 ──
 
-def test_order_list_view_quantity_reduce_stays_on_entry_form_lines():
-    """OrderListView.vue 的 reduce 只对**本次录入明细行**求数量，属票面明确安全区。
+def _order_summary_sources():
+    return tuple((FRONTEND_ROOT / rel).read_text(encoding="utf-8") for rel in (
+        "src/components/OrderListView.vue", "src/composables/useOrderForm.js",
+        "src/composables/useOrderPage.js", "src/composables/useList.js",
+    ))
 
-    一旦有人把它改成对已加载订单列表求和（`list.value.reduce` / `rows.reduce`），
-    就是 #180 的第 8 处复发，本用例红。
-    """
-    source = (FRONTEND_ROOT / "src" / "components" / "OrderListView.vue").read_text(encoding="utf-8")
-    reduced_targets = re.findall(r"([A-Za-z_$][\w$]*)\.reduce\(", source)
-    assert reduced_targets, "OrderListView.vue 已没有 reduce，判据需随实现更新（安全区也要有人守）"
-    assert set(reduced_targets) == {"validItems"}, (
-        f"OrderListView.vue 出现对列表数据 reduce 的合计：{sorted(set(reduced_targets))}（#180 第 8 处复发）"
+
+def _assert_order_summary_boundary(view, form, page, use_list):
+    """锁住实际列表读侧与实际表单合计侧，既不能分页求和，也不能删掉正向锚点。"""
+    reduce_call = r"(?:\.\s*reduce|\[\s*['\"]reduce['\"]\s*\])\s*(?:\?\.)?\s*\("
+    for label, source in (("订单视图", view), ("订单分页", page), ("列表取数", use_list)):
+        assert not re.search(reduce_call, source), f"{label} 对已加载列表求和（#180 回归）"
+
+    # 视图的 validItems 仍只能来自录入或编辑行；创建、编辑不消费 list.value。
+    assert re.search(r"const f\s*=\s*JSON\.parse\(JSON\.stringify\(orderForm\.form\.value\)\)", view)
+    assert re.search(r"const validItems\s*=\s*f\.items\.filter\(", view)
+    assert re.search(r"const validItems\s*=\s*orderForm\.editForm\.value\.items\.filter\(", view)
+    # 现由独立 useOrderForm 负责明细合计，sale 的 cents 只由真实编辑明细派生。
+    assert re.search(r"const form\s*=\s*ref\(\{\s*id:\s*null,\s*items:", form)
+    assert re.search(r"const editForm\s*=\s*ref\(\{\s*id:\s*null,\s*items:", form)
+    targets = re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*reduce\s*\(", form)
+    assert len(re.findall(reduce_call, form)) == len(targets), "表单 reduce 出现不明来源"
+    assert sorted(re.sub(r"\s+", "", target) for target in targets) == [
+        "cents", "editForm.value.items", "form.value.items",
+    ], "表单合计不得读取分页列表，且新建和两种编辑合计必须保留"
+    assert re.search(r"const cents\s*=\s*editForm\.value\.items\.map\(saleLineCents\)", form), (
+        "销售编辑 cents 不再来自本次编辑明细"
     )
-    # validItems 必须来自录入表单的行明细，而不是分页响应
-    assert re.search(r"validItems = (orderForm\.)?editForm\.value\.items\.filter", source) \
-        or "validItems = f.items.filter" in source, (
-        "validItems 不再来自表单行明细，安全区结论失效")
-    assert not re.search(r"(list|items|rows)\.value\.reduce\(", source), \
-        "OrderListView.vue 对已加载列表 ref 求和（#180 第 8 处复发）"
+
+    # 展示层实际 data=list 的表格仅使用共享 summary 取数；不可切换到本页算出的量。
+    assert re.search(r'<el-table\b[^>]*:data="list"[^>]*:summary-method="getSummaries"', view)
+    assert re.search(r"\bgetSummaries\b[\s\S]*?\}\s*=\s*useOrderPage\(", view)
+    assert re.search(r"\bgetSummaries\b[\s\S]*?\}\s*=\s*useList\(", page)
+    assert re.search(r"summaryColumn:\s*'total_price'", page), "订单列表必须读取后端总价合计列"
+    assert re.search(r"const orderForm\s*=\s*useOrderForm\(", page)
+    assert re.search(r"summary:\s*normalized\.summary\s*\?\?\s*page\.raw\.summary\s*\?\?\s*null", use_list)
+    assert re.search(r"const summary\s*=\s*computed\(\(\)\s*=>\s*\(resource\.status\.value\s*===\s*'success'\s*\?\s*resource\.data\.value\.summary\s*:\s*null\)\)", use_list)
+    summary_body = re.search(r"function getSummaries\(param\)\s*\{(.*?)\n\s*function search\(", use_list, re.S)
+    assert summary_body, "getSummaries 真实渲染函数失踪"
+    body = summary_body.group(1)
+    assert re.search(r"const\s*\{\s*columns\s*\}\s*=\s*param", body)
+    assert re.search(r"const backendTotal\s*=\s*summary\.value\s*\?\s*summary\.value\[summaryColumn\]\s*:\s*null", body), (
+        "列表合计必须直接取后端 summary，不能回退到分页"
+    )
+    assert not re.search(r"\b(?:param\s*\.\s*data|list\s*\.\s*value|rows)\b", body), "getSummaries 读取分页行"
+
+
+def test_order_list_view_quantity_reduce_stays_on_entry_form_lines():
+    sources = _order_summary_sources()
+    assert len(sources) == 4 and all(isinstance(source, str) and source.strip() for source in sources)
+    _assert_order_summary_boundary(*sources)
+
+
+@pytest.mark.parametrize("index, old, changed, message", [
+    (0, "const highlightOrderId = ref(null)",
+     "const highlightOrderId = list.value.reduce((sum, row) => sum + row.total_price, 0)", "订单视图"),
+    (1, "form.value.items.reduce(", "list.value.reduce(", "表单合计不得读取分页列表"),
+    (1, "editForm.value.items.map(saleLineCents)", "list.value.map(saleLineCents)", "销售编辑 cents"),
+    (2, "summaryColumn: 'total_price'", "summaryColumn: 'loaded_rows'", "订单列表必须读取后端总价合计列"),
+    (3, "summary.value ? summary.value[summaryColumn] : null",
+     "param.data.map(row => row.total_price).length", "列表合计必须直接取后端 summary"),
+])
+def test_order_summary_boundary_detects_pagination_mutations(index, old, changed, message):
+    original = _order_summary_sources()
+    _assert_order_summary_boundary(*original)
+    edited = list(original)
+    assert old in edited[index], "变异必须命中实际源，不得空跑"
+    edited[index] = edited[index].replace(old, changed, 1)
+    assert edited[index] != original[index]
+    with pytest.raises(AssertionError, match=message):
+        _assert_order_summary_boundary(*edited)

@@ -10,26 +10,42 @@ import os
 import pytest
 from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from commands.base import dispatch
-from commands.orders import CreateOrder, UpdateOrderItems
-from models import Inventory, PurchaseOrder, StockMove
+from commands.orders import CreateInvoice, UpdateOrderItems
+from models import Inventory, PurchaseOrder, StockMove, Supplier
 from models_finance import AccountMove
 from tests.factories import make_product, make_supplier
 
 
 def _make_purchase(db, items, supplier_id):
-    return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="user",
-        items=items, supplier_id=supplier_id,
-        business_date=datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    """保留原有票采购场景，由真实蓝票和正式父子契约建单。"""
+    supplier = db.get(Supplier, supplier_id)
+    assert supplier is not None and supplier.account_id == 1
+    lines = [{"product_id": item["product_id"], "quantity": item["quantity_l1"],
+              "unit_price": str(item["unit_price_l1"]), "tax_rate": str(item["tax_rate_l1"])}
+             for item in items]
+    total = sum((Decimal(line["unit_price"]) * line["quantity"] for line in lines), Decimal("0"))
+    assert all(Decimal(line["tax_rate"]) == 0 for line in lines)
+    day = datetime(2026, 6, 18, 10, 0, 0)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"R2B-PUR-{uuid4().hex}",
+        direction="in", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total, tax_amount=Decimal("0"),
+        amount_with_tax=total, counterparty_name=supplier.name,
+        seller_name=supplier.name, buyer_name="合成测试企业", partner_id=supplier.id,
+        issue_date=day, business_date=day, items=lines,
+        purchase_order_action="auto_create", payment_method="company", purpose="resale",
     ), db)
+    order = db.query(PurchaseOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id).one()
+    assert order.supplier_id == supplier_id
+    assert order.status == "completed" and order.payment_status == "unpaid"
+    assert order.total_price_l1 == total and order.tax_amount_l1 == 0
+    return order
 
 
 def _pool(db, product_id):

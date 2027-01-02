@@ -25,7 +25,7 @@ def test_create_sale_order_has_no_has_invoice_default():
 
 def test_intake_still_rejects_missing_has_invoice():
     """下游拒绝仍在：上游撤默认后，缺值必须真的被拒。"""
-    from commands.orders._intake import _require_bool
+    from services.order_intake import _require_bool
     from errors import BusinessError, ErrorCode
 
     try:
@@ -38,7 +38,7 @@ def test_intake_still_rejects_missing_has_invoice():
 
 def test_explicit_false_still_accepted():
     """显式 False 必须能通过：缺值与显式 False 可区分。"""
-    from commands.orders._intake import _require_bool
+    from services.order_intake import _require_bool
 
     assert _require_bool({"has_invoice": False}, "has_invoice", "是否有发票") is False
     assert _require_bool({"has_invoice": True}, "has_invoice", "是否有发票") is True

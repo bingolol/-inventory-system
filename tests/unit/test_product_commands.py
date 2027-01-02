@@ -6,6 +6,8 @@ from decimal import Decimal
 import models
 from commands.base import dispatch
 from commands.product_commands import CreateProduct, AdjustInventory
+from commands.finance_commands import CreateOpeningBalance
+from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from errors import BusinessError, ErrorCode
 
 
@@ -84,6 +86,20 @@ class TestProductCommands:
         assert "估值" in failed.value.data["details"]
         assert command_db.query(models.StockMove).filter_by(product_id=product_id).count() == 0
 
+    def test_gain_with_explicit_cost_but_without_classification_is_rejected(self, command_db):
+        product = dispatch(CreateProduct(account_id=ACCOUNT_ID, operator=OPERATOR, name="无分类商品",
+            sku="UNCLASSIFIED", purchase_price=10, sale_price=20, track_inventory=True), command_db)
+        before = command_db.query(AccountMove).count()
+        with pytest.raises(BusinessError) as failed:
+            dispatch(AdjustInventory(account_id=ACCOUNT_ID, operator=OPERATOR, product_id=product.id,
+                quantity=100, unit_cost=10, adjust_date="2026-01-15", reason="实物盘盈待核分类",
+                gain_account_code="6601", idempotency_key="unclassified-adjustment"), command_db)
+        assert failed.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+        assert failed.value.data["field"] == "inventory_account_code"
+        assert command_db.query(models.StockMove).filter_by(account_id=ACCOUNT_ID, product_id=product.id).count() == 0
+        assert command_db.query(models.Inventory).filter_by(account_id=ACCOUNT_ID, product_id=product.id).count() == 0
+        assert command_db.query(AccountMove).count() == before
+
     def test_adjustment_positive_ok(self, command_db):
         """正向库存调整正常执行"""
         product = dispatch(CreateProduct(
@@ -93,9 +109,20 @@ class TestProductCommands:
         track_inventory=True), command_db)
         command_db.commit()
 
+        # One actual opening unit establishes the class; keep the original gain of 100 units.
+        opening = dispatch(CreateOpeningBalance(
+            account_id=ACCOUNT_ID, operator=OPERATOR, date="2026-01-01",
+            bank_balance=Decimal("0"), bank_items=[],
+            inventory_value=Decimal("10"), paid_in_capital=Decimal("10"),
+            items=[{"product_id": product.id, "quantity": 1, "unit_cost": Decimal("10")}],
+        ), command_db)
+        stock = command_db.query(models.StockMove).filter_by(account_id=ACCOUNT_ID, product_id=product.id,
+                                                                source_type="product_opening").one()
+        assert stock.source_id == opening.id and stock.quantity_l1 == 1
+        assert stock.total_cost_l2 == Decimal("10")
         result = dispatch(AdjustInventory(
             account_id=ACCOUNT_ID, operator=OPERATOR,
-            product_id=product.id, quantity=100, unit_cost=10,
+            product_id=product.id, quantity=101, unit_cost=10,
             idempotency_key="positive-adjustment",
             adjust_date="2026-01-15",
             reason="初始化",
@@ -103,11 +130,23 @@ class TestProductCommands:
         command_db.commit()
         assert result is not None
         from models import StockMove as SM
-        move = command_db.query(SM).filter(SM.product_id == product.id).first()
-        assert move is not None and move.quantity_l1 == 100, "调整未落 StockMove"
+        move = command_db.query(SM).filter_by(account_id=ACCOUNT_ID, product_id=product.id,
+                                               source_type="inventory_adjustment").one()
+        assert move.quantity_l1 == 100, "调整未落 StockMove"
+        assert move.total_cost_l2 == Decimal("1000")
         from models import Inventory as Inv
-        inv = command_db.query(Inv).filter(Inv.product_id == product.id).first()
-        assert inv is not None and inv.quantity_l4 == 100, "调整未更新 Inventory"
+        inv = command_db.query(Inv).filter(Inv.product_id == product.id).one()
+        assert inv.quantity_l4 == 101, "1个已核期初 + 100个盘盈"
+        assert inv.total_value_l4 == Decimal("1010")
+        ledger = command_db.query(Ledger).join(models.Account, Ledger.account_uid == models.Account.ledger_uid).filter(
+            models.Account.id == ACCOUNT_ID).one()
+        voucher = command_db.query(AccountMove).filter_by(ledger_id=ledger.id, source_type="inventory_adjustment",
+                                                           source_id=move.source_id, state="posted").one()
+        lines = {account.code: (line.debit_l2, line.credit_l2)
+                 for line, account in command_db.query(AccountMoveLine, LedgerAccount).join(
+                     LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+                     AccountMoveLine.move_id == voucher.id).all()}
+        assert lines == {"1405": (Decimal("1000"), Decimal("0")), "1901": (Decimal("0"), Decimal("1000"))}
 
     @pytest.mark.parametrize("extra,tag", [
         ({}, "NO-DATE"),

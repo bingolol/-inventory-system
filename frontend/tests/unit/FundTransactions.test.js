@@ -8,10 +8,10 @@ import { ElMessage } from 'element-plus'
 import FundTransactions from '../../src/views/FundTransactions.vue'
 
 vi.mock('../../src/api/payments', () => ({
-  default: { getPayments: vi.fn(), createPayment: vi.fn(), reversePayment: vi.fn() }
+  default: { getPayments: vi.fn(), getPayment: vi.fn(), createPayment: vi.fn(), reversePayment: vi.fn() }
 }))
 vi.mock('../../src/api/receipts', () => ({
-  default: { getReceipts: vi.fn(), createReceipt: vi.fn(), reverseReceipt: vi.fn() }
+  default: { getReceipts: vi.fn(), getReceipt: vi.fn(), createReceipt: vi.fn(), reverseReceipt: vi.fn() }
 }))
 vi.mock('../../src/api/orders', () => ({
   default: { getPurchases: vi.fn(), getSales: vi.fn() }
@@ -539,5 +539,121 @@ describe('资金流水参考数据加载提示（#433）', () => {
     expect(errorSpy).toHaveBeenCalledWith('网络连接失败，请检查网络')
     errorSpy.mockRestore()
     wrapper.unmount()
+  })
+})
+
+// 两张真实资金表独立编号：同一个数值ID绝不能代替收/付款类型。
+const FOCUS_RECEIPT = { id: 1, account_id: 1, receipt_type: 'sale',
+  receipt_date: '2026-06-20T00:00:00', amount: '51.00', description: '真实收款原单' }
+const FOCUS_PAYMENT = { id: 1, account_id: 1, payment_type: 'purchase',
+  payment_date: '2026-06-12T00:00:00', amount: '43.00', description: '真实付款原单' }
+
+async function mountFundFocus(kind, wire) {
+  const pinia = selectedLedgerPinia()
+  const router = createRouter({ history: createMemoryHistory(),
+    routes: [{ path: '/fund-transactions', component: FundTransactions }] })
+  const api = kind === 'receipt' ? receiptsApi.getReceipt : paymentsApi.getPayment
+  api.mockResolvedValueOnce(wire)
+  await router.push({ path: '/fund-transactions', query: {
+    tab: kind, source_id: '1', source_account: '1', source_instance: testBinding._boundInstanceId,
+    source_ledger: testBinding._boundLedgerUid, source_session: String(testBinding._boundAuthSession),
+  } })
+  const wrapper = mount(FundTransactions, {
+    global: { plugins: [pinia, router], stubs, directives: { loading: {} } },
+  })
+  await flushPromises()
+  return { wrapper, card: () => wrapper.get('[data-testid="fund-source-focus"]').text(), api }
+}
+
+describe('资金原单专属类型和完整读回', () => {
+  const cases = [
+    { kind: 'receipt', right: FOCUS_RECEIPT, wrong: FOCUS_PAYMENT, date: 'receipt_date', label: '原收款单' },
+    { kind: 'payment', right: FOCUS_PAYMENT, wrong: FOCUS_RECEIPT, date: 'payment_date', label: '原付款单' },
+  ]
+  it.each(cases)('$kind 合法同账原件的日期、金额和摘要都真实显示', async ({kind, right, date, label}) => {
+    const {wrapper,card,api} = await mountFundFocus(kind,right)
+    try {
+      expect(card()).toContain(label)
+      expect(card()).toContain(right[date].slice(0,10))
+      expect(card()).toContain(right.amount)
+      expect(card()).toContain(right.description)
+      expect(card()).not.toContain('原单读取失败')
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(api).toHaveBeenCalledWith(1, testBinding)
+    } finally { wrapper.unmount() }
+  })
+  it.each(cases)('$kind 同号同账的另一资金类型绝不能冒充原单', async ({kind,wrong}) => {
+    const {wrapper,card} = await mountFundFocus(kind,wrong)
+    try {
+      expect(card()).toContain('原单读取失败')
+      expect(card()).not.toContain(wrong.description)
+      expect(card()).not.toContain(wrong.amount)
+      expect(card()).not.toContain('已按当前账套、原单编号读取记录')
+    } finally { wrapper.unmount() }
+  })
+  const badCases=cases.flatMap(({kind,right,date}) => [
+    {kind, name:'缺少专属日期', wire:Object.fromEntries(Object.entries(right).filter(([key])=>key!==date))},
+    {kind, name:'缺金额', wire:Object.fromEntries(Object.entries(right).filter(([key])=>key!=='amount'))},
+    {kind, name:'空金额', wire:{...right,amount:null}},
+    {kind, name:'错日期格式', wire:{...right,[date]:'not-a-date'}},
+    {kind, name:'缺资金类型', wire:Object.fromEntries(Object.entries(right).filter(([key])=>key!==kind+'_type'))},
+    {kind, name:'混入另一资金类型', wire:{...right,[kind==='receipt'?'payment_type':'receipt_type']:'wrong'}},
+    {kind, name:'非数金额', wire:{...right,amount:'坏金额'}},
+    {kind, name:'缺摘要', wire:Object.fromEntries(Object.entries(right).filter(([key])=>key!=='description'))},
+    {kind, name:'错原件ID', wire:{...right,id:2}},
+    {kind, name:'异账', wire:{...right,account_id:2}},
+  ])
+  it.each(badCases)('$kind $name 不发布为已核实的原单', async ({kind,wire}) => {
+    const {wrapper,card} = await mountFundFocus(kind,wire)
+    try {
+      expect(card()).toContain('原单读取失败')
+      expect(card()).not.toContain('已按当前账套、原单编号读取记录')
+    } finally { wrapper.unmount() }
+  })
+})
+
+describe('收款提交原次回执',()=>{
+  const payload={receipt_type:'sale',related_entity_type:'sale_order',related_entity_id:7,
+    receipt_method:'company',bank_account_id:4,receipt_date:'2026-06-20',amount:'50.00',
+    idempotency_key:'fund-transactions.receipt-intent.v1:one',description:'销售收款'}
+  const receipt={...payload,id:5,account_id:1,idempotency_key:'key:'+payload.idempotency_key,receipt_date:'2026-06-20T00:00:00'}
+  const response={success:true,entity_type:'receipt',entity_id:5,data:receipt}
+  it.each([
+    ['失败回执',{...response,success:false}],
+    ['错误原单',{...response,entity_id:6}],
+    ['其他账本',{...response,data:{...receipt,account_id:2}}],
+    ['错误金额',{...response,data:{...receipt,amount:'49.00'}}],
+    ['错误日期',{...response,data:{...receipt,receipt_date:'2026-06-21T00:00:00'}}],
+    ['其他订单',{...response,data:{...receipt,related_entity_id:8}}],
+    ['不同幂等键',{...response,data:{...receipt,idempotency_key:'other'}}],
+  ])('拒绝%s且保留原次待核',async(_name,bad)=>{
+    const pinia=selectedLedgerPinia(),router=createRouter({history:createMemoryHistory(),
+      routes:[{path:'/fund-transactions',component:FundTransactions}]})
+    await router.push('/fund-transactions?tab=receipt')
+    const wrapper=mount(FundTransactions,{global:{plugins:[pinia,router],stubs,directives:{loading:{}}}})
+    try{
+      await flushPromises()
+      const state=wrapper.vm.$.setupState
+      state.mode='receipt';state.openCreateDialog()
+      await flushPromises()
+      const key=state.receiptRequestId
+      const input={...payload,idempotency_key:key}
+      const returned={...bad,data:{...bad.data,
+        idempotency_key:bad.data.idempotency_key===receipt.idempotency_key?'key:'+key:bad.data.idempotency_key}}
+      receiptsApi.createReceipt.mockResolvedValueOnce(returned)
+      await expect(state.createFundRecord(input,{_boundAccountId:'1'})).rejects.toThrow('回执待核')
+      expect(state.uncertainReceipt).toEqual(input)
+    }finally{wrapper.unmount()}
+  })
+  it('同账同原次的真实形状可以返回',async()=>{
+    const pinia=selectedLedgerPinia(),router=createRouter({history:createMemoryHistory(),
+      routes:[{path:'/fund-transactions',component:FundTransactions}]})
+    await router.push('/fund-transactions?tab=receipt')
+    const wrapper=mount(FundTransactions,{global:{plugins:[pinia,router],stubs,directives:{loading:{}}}})
+    try{
+      await flushPromises()
+      receiptsApi.createReceipt.mockResolvedValueOnce(response)
+      await expect(wrapper.vm.$.setupState.createFundRecord(payload,{_boundAccountId:'1'})).resolves.toEqual(response)
+    }finally{wrapper.unmount()}
   })
 })

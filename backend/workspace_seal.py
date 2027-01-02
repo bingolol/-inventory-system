@@ -49,15 +49,11 @@ def _epoch(value) -> bool:
     return isinstance(value, str) and _EPOCH_PATTERN.fullmatch(value) is not None
 
 
-def _ident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
 def _db_path(root: Path) -> Path:
     if __package__:
-        from .workspace import workspace_db_path
+        from .workspace_paths import workspace_db_path
     else:
-        from workspace import workspace_db_path
+        from workspace_paths import workspace_db_path
     selected = Path(workspace_db_path(root.resolve()))
     if selected.is_symlink():
         raise WorkspaceSealError("拒绝将恢复批次绑定到符号链接数据库。")
@@ -140,6 +136,11 @@ def prepare_offline_activation(root: Path, *, expected_current_epoch: str | None
 
 
 def _seal_manifest(connection) -> dict[str, str]:
+    from sqlalchemy.dialects.sqlite import dialect
+
+    # quote_identifier (not conditional quote) preserves exactly the historical
+    # double-quoted SQLite trigger text, including escaped internal quotes.
+    quote_identifier = dialect().identifier_preparer.quote_identifier
     table_names = [row[0] for row in connection.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
     )]
@@ -150,7 +151,7 @@ def _seal_manifest(connection) -> dict[str, str]:
         for operation in ("insert", "update", "delete"):
             name = f"workspace_epoch_{operation}_{table}"
             guards[name] = (
-                f"CREATE TRIGGER {_ident(name)} BEFORE {operation.upper()} ON {_ident(table)} "
+                f"CREATE TRIGGER {quote_identifier(name)} BEFORE {operation.upper()} ON {quote_identifier(table)} "
                 f"WHEN NOT EXISTS (SELECT 1 FROM {_MARKER} WHERE id=1 AND epoch={_RUNTIME_FUNCTION}()) "
                 "BEGIN SELECT RAISE(ABORT, 'workspace epoch not verified'); END"
             )
@@ -158,7 +159,7 @@ def _seal_manifest(connection) -> dict[str, str]:
         name = f"workspace_epoch_{operation}_marker"
         test = (f" WHEN OLD.id IS NOT NEW.id OR {_INSTALL_FUNCTION}(OLD.epoch, NEW.epoch) IS NOT 1"
                 if operation == "update" else "")
-        guards[name] = (f"CREATE TRIGGER {_ident(name)} BEFORE {operation.upper()} ON {_MARKER}{test} "
+        guards[name] = (f"CREATE TRIGGER {quote_identifier(name)} BEFORE {operation.upper()} ON {_MARKER}{test} "
                         "BEGIN SELECT RAISE(ABORT, 'workspace marker is sealed'); END")
     return guards
 
@@ -167,7 +168,7 @@ def _read_epoch(connection, *, required: bool):
     marker = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_MARKER,)
     ).fetchone()
-    row = connection.execute(f"SELECT epoch FROM {_MARKER} WHERE id=1").fetchone() if marker else None
+    row = connection.execute("SELECT epoch FROM inventory_workspace_epoch WHERE id=1").fetchone() if marker else None
     if row is None and not required and not marker:
         return None
     if row is None or not _epoch(row[0]):
@@ -267,14 +268,15 @@ def seal_offline_copy(root: Path, candidate: Path, plan: OfflineActivation) -> N
             if _read_epoch(con, required=False) != plan.source_epoch:
                 raise WorkspaceSealError("副本来源与准备时核对的恢复批次不一致。")
             if plan.source_epoch is None:
-                con.execute(f"CREATE TABLE {_MARKER} (id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL)")
-                con.execute(f"INSERT INTO {_MARKER} (id,epoch) VALUES (1,?)", (plan.epoch,))
+                con.execute("CREATE TABLE inventory_workspace_epoch "
+                            "(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL)")
+                con.execute("INSERT INTO inventory_workspace_epoch (id,epoch) VALUES (1,?)", (plan.epoch,))
                 for sql in _seal_manifest(con).values():
                     con.execute(sql)
             else:
                 con.create_function(_INSTALL_FUNCTION, 2, lambda old, new:
                                     int((old, new) == (plan.source_epoch, plan.epoch)))
-                con.execute(f"UPDATE {_MARKER} SET epoch=? WHERE id=1", (plan.epoch,))
+                con.execute("UPDATE inventory_workspace_epoch SET epoch=? WHERE id=1", (plan.epoch,))
             if _read_epoch(con, required=True) != plan.epoch:
                 raise WorkspaceSealError("封印后的副本批次复核未通过。")
             con.commit()

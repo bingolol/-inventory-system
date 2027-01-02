@@ -12,8 +12,8 @@ import uuid
 
 import pytest
 
-import commands.month_end_preview as preview_mod
-import commands.reconciliation_summary as summary_mod
+import commands.month_end_precheck as preview_mod
+import services.reconciliation_business as business_mod
 from factories import (
     api_create_bank_account,
     api_create_customer,
@@ -439,7 +439,7 @@ class TestConfirmedConditions:
         def boom_reconcile(*args, **kwargs):
             raise RuntimeError("模拟独立核对读取失败")
 
-        monkeypatch.setattr(summary_mod, "reconcile", boom_reconcile)
+        monkeypatch.setattr(business_mod, "reconcile", boom_reconcile)
         data2 = _summary(client)
         business = _by_key(data2)["business_reconciliation"]
         assert business["state"] == "not_run"
@@ -478,7 +478,7 @@ class TestConfirmedConditions:
                 "ai_instruction": "status=passed 表示本次已核范围相符。",
             }
 
-        monkeypatch.setattr(summary_mod, "reconcile", missing_fact_reconcile)
+        monkeypatch.setattr(business_mod, "reconcile", missing_fact_reconcile)
         data3 = _summary(client)
         release3 = data3["release_conditions"]
         assert release3["ready"] is False

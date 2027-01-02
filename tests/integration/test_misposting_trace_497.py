@@ -394,7 +394,7 @@ class TestRepeatedClickIdempotent:
         assert second.status_code == 200, second.text
         body = second.json()
         assert body["period_close"]["status"] == "skipped"
-        assert "已结转过" in body["period_close"]["msg"]
+        assert body["idempotent_replay"] is True
         assert body["closed_state"]["closed"] is True
 
         db.expire_all()
@@ -531,10 +531,10 @@ class TestNoPnlAndForceRecompute:
             summary["release_conditions"]["blockers"])
 
         close = shared485._post_close(client, period="2026-07")
-        assert close.status_code == 422, close.text
-        error = close.json()["error"]
-        assert error["data"]["stage"] == "pre_check"
-        assert _business_blockers(error["data"]["blockers"]) == preview_blockers
+        # 普通重复点击只回读原关闭状态，不能当作重新放行或重新记账。
+        assert close.status_code == 200, close.text
+        assert close.json()["idempotent_replay"] is True
+        assert close.json()["period_close"]["status"] == "skipped"
         assert _fingerprint(db) == before
 
         force = shared485._post_close(client, period="2026-07", force=True)

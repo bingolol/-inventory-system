@@ -24,7 +24,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 import models
 from account_codes import ADMINISTRATIVE_EXPENSES,VAT_INPUT
-from enums import CertificationStatus, InvoiceDirection, InvoiceType, OrderSourceKind, OrderStatus, TaxpayerType
+from enums import AccountMoveState, CertificationStatus, InvoiceDirection, InvoiceType, OrderSourceKind, OrderStatus, TaxpayerType
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal
 from operation_result import EntityType
@@ -45,7 +45,7 @@ def supplement_voucher_invoice(db, account_id: int, purchase_order_id: int,
     「该采购单是否已补账」要经关联关系回查——linked 到本采购单的其他发票里只要有一张
     名下存在 purchase_invoice_supplement 凭证，本采购单就算已补账。
     """
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     gl=get_existing_ledger_id(db,account_id)
     if gl is None:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"当前账套永久总账归属未核"})
     query = db.query(models.Invoice).join(
@@ -152,7 +152,7 @@ def prepare_supplement_adjustment(db, account_id: int, invoice):
             if purchase_order.source_invoice_id!=invoice.id:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"认证票不是实际初始采购发票"})
         elif purchase_order.auto_generated_from:
             candidates=db.query(models.Invoice.id).filter_by(account_id=account_id,invoice_no=purchase_order.auto_generated_from,
-                related_order_id=purchase_order.id,related_order_type="purchase_order",direction="in",is_red_invoice=False).all()
+                related_order_id=purchase_order.id,related_order_type=EntityType.PURCHASE_ORDER.value,direction=InvoiceDirection.IN,is_red_invoice=False).all()
             if len(candidates)!=1 or candidates[0][0]!=invoice.id:
                 raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"source_invoice_id","field_label":"实际唯一初始发票关系"})
         else:raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"source_invoice_id","field_label":"原发票驱动证据"})
@@ -168,7 +168,7 @@ def prepare_supplement_adjustment(db, account_id: int, invoice):
             raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                                 data={"field": f"Invoice.{field}", "field_label": label})
 
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     gl=get_existing_ledger_id(db,account_id)
     if gl is None:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"当前账套永久总账归属未核"})
     existing_rows = db.query(models.AccountMove).filter(
@@ -179,7 +179,7 @@ def prepare_supplement_adjustment(db, account_id: int, invoice):
     ).all()
     if existing_rows:
         if len(existing_rows)!=1 or db.query(models.AccountMove.id).filter_by(ledger_id=gl,
-                reversed_entry_id=existing_rows[0].id,is_reversal=True,state="posted").first():
+                reversed_entry_id=existing_rows[0].id,is_reversal=True,state=AccountMoveState.POSTED).first():
             raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原补票凭证已反向或多个，需核查，不能再登记"})
         from services.purchase_effective_basis import effective_purchase_basis
         basis=effective_purchase_basis(db,account_id,purchase_order)
@@ -210,7 +210,7 @@ def prepare_supplement_adjustment(db, account_id: int, invoice):
 
     deductible = _deductible(db, account_id, invoice_date)
 
-    from services.purchase_return_source import resolve_original_purchase_accounts
+    from services.purchase_original_source import resolve_original_purchase_accounts
     liability,partner,partner_type,debit_codes=resolve_original_purchase_accounts(db,account_id,purchase_order.id)
     intended_vat=(_required_money(invoice.tax_amount_l1,"Invoice.tax_amount_l1","发票税额") if deductible else Decimal(0))
     old_vat=debit_codes.get(VAT_INPUT,Decimal(0))

@@ -69,10 +69,22 @@ def test_ambiguous_dates_never_create_receipts(client, db, setup):
 
 
 @pytest.mark.parametrize("explicit", [True, False])
-@pytest.mark.parametrize("raw", ["20260605", "2026-06-05T17:05:01Z"])
+@pytest.mark.parametrize("raw", [
+    str(int(datetime(2026, 6, 5, tzinfo=timezone.utc).timestamp())),
+    "2026-06-05T17:05:01Z",
+])
 def test_legacy_date_replays_are_readonly(client, db, setup, explicit, raw):
+    from helpers import get_entity_id
     facts = dict(_facts(client, setup, explicit), receipt_date=raw)
-    receipt_id = _history(db, facts)
+    # The original date must be backed by an actual original receipt, cash
+    # event and voucher, not merely a historical row with the matching key.
+    _, headers, _ = setup
+    first = client.post("/api/receipts", headers=headers,
+                        json={**facts, "receipt_date": _legacy_wall(raw).date().isoformat()})
+    assert first.status_code == 200, first.text
+    receipt_id = get_entity_id(first.json())
+    db.expire_all()
+    assert db.get(models.Receipt, receipt_id).bank_transaction_id is not None
     before = _sizes(db)
     preview = _receipt_call(facts, True)
     assert preview["status"] == "already_recorded" and preview["receipt_id"] == receipt_id
@@ -81,6 +93,19 @@ def test_legacy_date_replays_are_readonly(client, db, setup, explicit, raw):
     assert result["result"]["entity_id"] == receipt_id
     assert "未改日期" in result["accounting_hint"]
     assert _sizes(db) == before
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("raw", ["20260605", "2026-06-05T17:05:01Z"])
+def test_legacy_date_without_original_financial_evidence_is_not_verified(client, db, setup, explicit, raw):
+    facts = dict(_facts(client, setup, explicit), receipt_date=raw)
+    receipt_id = _history(db, facts)
+    assert db.get(models.Receipt, receipt_id).bank_transaction_id is None
+    before = _sizes(db)
+    for dry_run in (True, False):
+        denied = _receipt_call(facts, dry_run)
+        assert denied["error"]["code"] == "DATA_INTEGRITY_ERROR", denied
+        assert _sizes(db) == before
 
 
 @pytest.mark.parametrize("explicit", [True, False])

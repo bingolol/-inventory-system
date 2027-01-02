@@ -18,7 +18,7 @@ from decimal import Decimal
 from test_support.http_client import IsolatedTestClient as TestClient
 
 from main import app
-from database import get_db, Base
+from database import Base
 import database
 import models
 from helpers import get_entity_id
@@ -44,37 +44,34 @@ test_engine, TestingSessionLocal, _db_cleanup = make_temp_file_db("invasset_")
 
 @pytest.fixture(autouse=True)
 def setup_db(monkeypatch):
-    """每个测试前重建数据库，并完全隔离生产数据库"""
-    # 覆盖 database 模块的全局变量，确保完全隔离
-    # _engine 是私有全局，get_engine() 读取它；SessionLocal 是 session 工厂
-    monkeypatch.setattr(database, '_engine', test_engine)
-    monkeypatch.setattr(database, 'SessionLocal', TestingSessionLocal)
-
-    # 创建表
-    Base.metadata.create_all(bind=test_engine)
-
+    """Own a synthetic DB; application transport always uses the physical guarded engine."""
+    from sqlalchemy.orm import sessionmaker
     from factories import ensure_default_account
-    _db = TestingSessionLocal()
+
+    Base.metadata.create_all(bind=test_engine)
+    database.run_schema_migrations(test_engine)
+    database.verify_schema_matches_models(test_engine)
+    with TestingSessionLocal() as fixture_db:
+        ensure_default_account(fixture_db)
+
+    guarded = database._make_engine(str(test_engine.url))
+    session_factory = sessionmaker(bind=guarded, class_=database.SecureSession, autoflush=False)
+    monkeypatch.setattr(database, '_engine', guarded)
+    monkeypatch.setattr(database, 'SessionLocal', session_factory)
+    # No get_db override or middleware bypass: the HTTP API must observe DML and
+    # enforce the same real ledger authority as production.
     try:
-        ensure_default_account(_db)
+        yield
     finally:
-        _db.close()
+        guarded.dispose()
+        Base.metadata.drop_all(bind=test_engine)
 
-    # 覆盖 FastAPI 依赖
-    def override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
 
-    app.dependency_overrides[get_db] = override_get_db
-
-    yield
-
-    # 清理
-    Base.metadata.drop_all(bind=test_engine)
-    app.dependency_overrides.clear()
+@pytest.fixture
+def db(setup_db):
+    """Independent read/fixture session on the same exact temporary database."""
+    with TestingSessionLocal() as session:
+        yield session
 
 
 # ── 隔离验证测试 ──
@@ -100,21 +97,12 @@ def test_database_isolation(prod_db_url):
     assert test_url != prod_db_url, "测试数据库与生产数据库路径相同"
 
 
-@pytest.fixture(autouse=True)
-def disable_readonly_middleware(monkeypatch):
-    from middleware.readonly_middleware import ReadonlyMiddleware
-    original_call = ReadonlyMiddleware.__call__
-    async def fake_call(self, scope, receive, send):
-        if scope.get("type") != "http":
-            return await original_call(self, scope, receive, send)
-        return await self.app(scope, receive, send)
-    monkeypatch.setattr(ReadonlyMiddleware, '__call__', fake_call)
-
-
 @pytest.fixture
-def client():
-    """测试客户端"""
-    with TestClient(app) as c:
+def client(setup_db):
+    """The actual API receives a genuine synthetic admin token, not a fake operator."""
+    from test_support.auth import test_auth_headers
+    with TestClient(app, token_provider=lambda: test_auth_headers(
+            account_id=1, session_factory=TestingSessionLocal)) as c:
         c.headers.update({"X-Operator": "user"})
         yield c
 
@@ -440,8 +428,13 @@ def test_response_contains_complete_invoice_and_asset_info(client):
 
 # ── Behavior 7: 冲红发票 → 原发票标记为已冲红，资产保留（High）──
 
-def test_reverse_invoice_keeps_asset(client):
-    """冲红发票时，原发票标记为已冲红，关联固定资产保留"""
+@pytest.mark.parametrize("mode", ["same_month", "next_month", "closed_original", "closed_red", "wrong_voucher_date"])
+def test_reverse_invoice_keeps_asset(client, db, monkeypatch, mode):
+    """真实完整红票可用其日期；原/新关期或故意伪日期仍整笔回滚。"""
+    from datetime import date
+    from models_finance import AccountMove, AccountPeriod, Ledger
+    from rules.runtime_checks import check_as15
+
     pid = _create_product(client)
     body = {
 
@@ -487,7 +480,7 @@ def test_reverse_invoice_keeps_asset(client):
         "counterparty_name": "测试供应商",
         "seller_name": "测试供应商",
         "buyer_name": "测试公司",
-        "issue_date": "2026-06-20",
+        "issue_date": "2026-06-20" if mode == "same_month" else "2026-07-20",
         "related_order_id": asset_id,
         "related_order_type": "fixed_asset",
         "is_red_invoice": True,
@@ -497,11 +490,93 @@ def test_reverse_invoice_keeps_asset(client):
     red_resp = client.post("/api/invoices", json=red_body, headers={"X-Account-ID": "1"})
     assert red_resp.status_code in (200, 201), red_resp.text
     red_invoice_id = get_entity_id(red_resp.json())
+    ledger = db.query(Ledger).filter_by(account_uid=db.get(models.Account, 1).ledger_uid).one()
+    orig_move = db.query(AccountMove).filter_by(ledger_id=ledger.id, source_id=asset_id,
+        source_type="fixed_asset_purchase", state="posted", is_reversal=False).one()
+    original_id = orig_move.id
+    if mode in ("closed_original", "closed_red"):
+        month = 6 if mode == "closed_original" else 7
+        db.add(AccountPeriod(ledger_id=ledger.id, name=f"2026-{month:02d}", state="closed",
+            date_start=date(2026, month, 1), date_end=date(2026, month, 30 if month == 6 else 31)))
+        db.commit()
+    elif mode == "wrong_voucher_date":
+        # Preserve the real engine and intentionally supply a wrong date at
+        # the actual posting seam; the source-based AS-15 guard must reject.
+        import finance_integration
+        real_reverse = finance_integration.reverse_journal
+        def wrong_date(*args, **kwargs):
+            kwargs["reversal_date"] = date(2026, 7, 21)
+            return real_reverse(*args, **kwargs)
+        monkeypatch.setattr(finance_integration, "reverse_journal", wrong_date)
+    from crud.business_settlement import fixed_asset_purchase_payable
+    assert fixed_asset_purchase_payable(db, 1, asset_id) == (Decimal("11300"), Decimal("0"))
+    before = db.query(AccountMove).count()
+    db.rollback()
+    from commands import impact_runtime
+    from commands.fixed_asset_commands import ReverseFixedAssetPurchase
+    from commands.orders import ReverseInvoice
+    from errors import BusinessError, ErrorCode
+    observed_child = []
+    actual_prepare = impact_runtime.prepare_impact_frame
+    expected_dates = (date(2026, 6, 19), date.fromisoformat(red_body["issue_date"]))
 
+    def observe_child(working_db, cmd, declaration, *, nested):
+        frame = actual_prepare(working_db, cmd, declaration, nested=nested)
+        if isinstance(cmd, ReverseFixedAssetPurchase):
+            assert frame.parent is not None
+            assert isinstance(frame.parent.dispatch_cmd, ReverseInvoice)
+            assert frame.parent.plan.scope == frame.plan.scope
+            assert frame.dispatch_cmd is cmd
+            assert impact_runtime.resolved_plan_fact_dates(cmd, working_db) == expected_dates
+            with pytest.raises(BusinessError) as borrowed_parent:
+                impact_runtime.resolved_plan_fact_dates(frame.parent.dispatch_cmd, working_db)
+            assert borrowed_parent.value.code is ErrorCode.RULE_VIOLATION
+            assert borrowed_parent.value.data["violations"][0]["rule_id"] == "INVALID_IMPACT_PLAN"
+            observed_child.append(expected_dates)
+        return frame
+
+    monkeypatch.setattr(impact_runtime, "prepare_impact_frame", observe_child)
     reverse_resp = client.post(f"/api/invoices/{invoice_id}/reverse",
                                json={"red_invoice_id": red_invoice_id, "reason": "测试冲红"},
                                headers={"X-Account-ID": "1"})
-    assert reverse_resp.status_code == 200
+    # A closed red period is rejected by the parent before the child.
+    # A closed original period must reach the child's exact two-date plan.
+    assert observed_child == ([] if mode == "closed_red" else [expected_dates])
+    db.expire_all()
+    if mode in ("closed_original", "closed_red", "wrong_voucher_date"):
+        error = reverse_resp.json()["error"]
+        assert error["code"] == ("RULE_VIOLATION" if mode == "wrong_voucher_date" else "PERIOD_CLOSED"), reverse_resp.text
+        assert ("AS-15" in error["message"]) == (mode == "wrong_voucher_date"), error
+        assert db.query(AccountMove).count() == before
+        assert db.get(models.Invoice, red_invoice_id).booked_date_l1 is None
+        assert not db.get(models.Invoice, invoice_id).is_reversed
+        assert db.get(models.FixedAsset, asset_id).status == "在用"
+        return
+    else:
+        assert mode in ("same_month", "next_month")
+    assert reverse_resp.status_code == 200, reverse_resp.text
+    reversed_move = db.query(AccountMove).filter_by(reversed_entry_id=original_id, is_reversal=True, state="posted").one()
+    assert reversed_move.date_l1 == date.fromisoformat(red_body["issue_date"])
+    assert db.get(AccountMove, original_id).date_l1 == date(2026, 6, 19)
+    assert db.get(models.Invoice, red_invoice_id).booked_date_l1 == reversed_move.date_l1
+    assert db.get(models.Invoice, invoice_id).is_reversed
+    assert db.get(models.FixedAsset, asset_id).status == "已冲红"
+    assert check_as15(db, {"move_id": reversed_move.id}) == []
+
+    # 实际原券与反向券按借贷净额抵销，已冲红购置不得再挂一笔付款。
+    from models import Payment, PersonalAdvance
+    assert fixed_asset_purchase_payable(db, 1, asset_id) == (Decimal("0"), Decimal("0"))
+    counts = tuple(db.query(model).count() for model in (Payment, PersonalAdvance, AccountMove))
+    db.rollback()
+    payment = client.post("/api/payments", json={
+        "payment_type": "purchase", "related_entity_type": "fixed_asset",
+        "related_entity_id": asset_id, "amount": "1.00", "payment_method": "private_advance",
+        "advancer_name": "测试垫付人", "payment_date": "2026-08-01",
+        "description": "已冲红资产不得再付款", "withholding_tax_amount": 0,
+    }, headers={"X-Account-ID": "1"})
+    assert payment.status_code == 422, payment.text
+    db.expire_all()
+    assert tuple(db.query(model).count() for model in (Payment, PersonalAdvance, AccountMove)) == counts
 
     # 冲红后原发票标记为已冲红，红字发票由用户录入
     invoice_list = client.get("/api/invoices", headers={"X-Account-ID": "1"})
@@ -512,6 +587,46 @@ def test_reverse_invoice_keeps_asset(client):
     assert asset_list.status_code == 200
     assets = asset_list.json()["items"]
     assert any(a["id"] == asset_id for a in assets)
+
+    # Close both actual dates *after* this exact original succeeded. The
+    # formal parent replay remains a historical readback, not a new child
+    # reversal authorized to write into a closed period.
+    from models_finance import AccountMoveLine
+    from sqlalchemy import select
+    reversal_id = reversed_move.id
+    reversed_day = reversed_move.date_l1
+    for month in sorted({6, reversed_day.month}):
+        db.add(AccountPeriod(ledger_id=ledger.id, name=f"2026-{month:02d}", state="closed",
+            date_start=date(2026, month, 1), date_end=date(2026, month, 30 if month == 6 else 31)))
+    db.commit()
+
+    def financial_facts():
+        # Exact physical persisted rows, not merely a success response/count.
+        tables = (models.Invoice.__table__, models.FixedAsset.__table__,
+                  AccountMove.__table__, AccountMoveLine.__table__,
+                  Payment.__table__, PersonalAdvance.__table__)
+        return tuple(tuple(tuple(row) for row in db.execute(select(table).order_by(table.c.id)))
+                     for table in tables)
+
+    closed_facts = financial_facts()
+    db.rollback()
+    replay = client.post(f"/api/invoices/{invoice_id}/reverse",
+        json={"red_invoice_id": red_invoice_id, "reason": "测试冲红"},
+        headers={"X-Account-ID": "1"})
+    assert replay.status_code == 200, replay.text
+    assert "不重复冲红" in " ".join(_extract_data(replay.json())["cascade"])
+    db.expire_all()
+    assert financial_facts() == closed_facts
+    assert db.query(AccountMove).filter_by(reversed_entry_id=original_id, is_reversal=True,
+        state="posted").one().id == reversal_id
+    db.rollback()
+    different = client.post(f"/api/invoices/{invoice_id}/reverse",
+        json={"red_invoice_id": red_invoice_id, "reason": "不同请求不能冒充原次"},
+        headers={"X-Account-ID": "1"})
+    assert different.status_code == 409, different.text
+    assert different.json()["error"]["code"] == "DUPLICATE_ENTRY"
+    db.expire_all()
+    assert financial_facts() == closed_facts
 
 
 # ── Behavior 8: 已入账资产与原发票均锁定──
@@ -609,12 +724,13 @@ def test_delete_asset_rejected_with_guidance(client):
     asset_id = cr_data["fixed_asset"]["id"]
 
     delete_resp = client.delete(f"/api/fixed-assets/{asset_id}", headers={"X-Account-ID": "1"})
-    assert delete_resp.status_code == 422, delete_resp.text
-    # 钉错误码，不靠 repr(json) 文本包含：响应结构一改就红，且 err/text 是同一判据的重复写法
+    assert delete_resp.status_code == 403, delete_resp.text
+    # 正式HTTP中间件先拒绝物理删除，不能为了命中旧handler停用它。
     error = delete_resp.json()["error"]
-    assert error["code"] == "VALIDATION_ERROR", error
-    assert "不支持物理删除" in error["data"]["details"], error
-    assert "dispose" in error["data"]["details"], error
+    assert error["code"] == "READONLY_DATA", error
+    assert error["data"] == {"path": f"/api/fixed-assets/{asset_id}", "method": "DELETE"}, error
+    assert "固定资产已锁定" in error["message"], error
+    assert "/dispose" in error["message"], error
 
     # 资产未被删除，发票关联未被清空
     invoice_resp = client.get(f"/api/invoices", headers={"X-Account-ID": "1"})
@@ -763,7 +879,29 @@ def _fa_cmd_kwargs(invoice_no, invoice_type="ordinary", **overrides):
 def _dispatch_fa(db, **kwargs):
     from commands.base import dispatch
     from commands.orders import CreateInvoiceWithFixedAsset
-    return dispatch(CreateInvoiceWithFixedAsset(account_id=1, operator="user", **kwargs), db)
+    from instance_identity import get_runtime_identity
+    from ledger_authority import bind_ledger_authority, ledger_authority_scope
+    from ledger_identity import ledger_write_scope
+    from test_support.auth import test_auth_headers
+
+    account = db.get(models.Account, 1)
+    token = test_auth_headers(account_id=1, db=db)["Authorization"][7:]
+    authority = bind_ledger_authority(account.id, account.ledger_uid,
+        get_runtime_identity()["instance_id"], token)
+    # Direct command tests have no HTTP middleware, but still use the same
+    # verified authority and secure application connection; never maintenance mode.
+    permission = database._request_write_perm.set(True)
+    try:
+        with database.SessionLocal() as app_db, ledger_authority_scope(authority), ledger_write_scope((account.id, account.ledger_uid)):
+            result = dispatch(CreateInvoiceWithFixedAsset(account_id=1, operator="user", **kwargs), app_db)
+            # Successful callers only read the returned invoice id; load it from
+            # the independent same-database read session after real commit.
+            invoice_id, asset_id = result["invoice"].id, result["asset"].id
+        db.expire_all()
+        return {"invoice": db.get(models.Invoice, invoice_id),
+                "asset": db.get(models.FixedAsset, asset_id)}
+    finally:
+        database._request_write_perm.reset(permission)
 
 
 def _blue_original_via_quick(client):
@@ -771,6 +909,7 @@ def _blue_original_via_quick(client):
     pid = _create_product(client)
     resp = client.post("/api/invoices/quick", json={
         "invoice_no": "FA-272-BLUE",
+        "certification_status": "n_a",
         "is_red_invoice": False,
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": 11300, "tax_amount": 1300, "tax_rate": 0.13,
@@ -867,7 +1006,11 @@ def test_certification_from_confirmed_facts_unchanged(client):
             kwargs = _fa_cmd_kwargs(invoice_no, invoice_type=invoice_type,
                                     confirmed_business=facts)
             kwargs.pop("certification_status")
-            created = _dispatch_fa(db, **kwargs)
+            from errors import BusinessError
+            try:
+                created = _dispatch_fa(db, **kwargs)
+            except BusinessError as exc:
+                raise AssertionError((invoice_no, expected, exc.code, exc.data)) from exc
             db.commit()
             inv = created["invoice"]
             assert inv.certification_status_l3 == expected, (invoice_no, expected)
@@ -878,3 +1021,100 @@ def test_certification_from_confirmed_facts_unchanged(client):
         assert inv.certification_status_l3 == "pending"
     finally:
         db.close()
+
+
+def _later_certification_kwargs(invoice_no):
+    facts = {"input_tax_deducted": True, "input_tax_deduction_date": "2026-07-20",
+             "actual_date": "2026-06-19", "amount_with_tax": "11300", "tax_amount": "1300"}
+    kwargs = _fa_cmd_kwargs(invoice_no, invoice_type="special", confirmed_business=facts)
+    kwargs.pop("certification_status")
+    return kwargs
+
+
+@pytest.mark.parametrize("closed_month", [6, 7])
+def test_asset_invoice_certification_actual_later_closed_period_rejected(client, db, closed_month):
+    """Both the actual purchase and independently confirmed certification date must be open."""
+    from datetime import date
+    from errors import BusinessError, ErrorCode
+    from models_finance import AccountMove, AccountMoveLine, AccountPeriod, Ledger
+    from sqlalchemy import select
+
+    ledger = db.query(Ledger).filter_by(account_uid=db.get(models.Account, 1).ledger_uid).one()
+    db.add(AccountPeriod(ledger_id=ledger.id, name=f"2026-{closed_month:02d}", state="closed",
+        date_start=date(2026, closed_month, 1), date_end=date(2026, closed_month, 30 if closed_month == 6 else 31)))
+    db.commit()
+    tables = (models.Invoice.__table__, models.FixedAsset.__table__, AccountMove.__table__, AccountMoveLine.__table__)
+    before = tuple(tuple(tuple(row) for row in db.execute(select(table).order_by(table.c.id))) for table in tables)
+    db.rollback()
+    kwargs = _later_certification_kwargs("FA-CERT-CLOSED-REAL-DATE")
+    with pytest.raises(BusinessError) as failure:
+        _dispatch_fa(db, **kwargs)
+    assert failure.value.code is ErrorCode.PERIOD_CLOSED
+    assert failure.value.data["period"] == f"2026-{closed_month:02d}"
+    db.expire_all()
+    assert tuple(tuple(tuple(row) for row in db.execute(select(table).order_by(table.c.id)))
+                 for table in tables) == before
+
+
+def test_asset_invoice_certification_actual_later_open_period_posts_source(client, db, monkeypatch):
+    """The same confirmed later date is valid with both periods open."""
+    from copy import deepcopy
+    from datetime import date
+    from commands.orders import CreateInvoiceWithFixedAsset
+    from commands import impact_runtime
+    from errors import BusinessError, ErrorCode
+    from models_finance import AccountMove, Ledger
+
+    # Observe the actual resolved, authenticated and locked frame. Keep
+    # the real dispatcher/handler/gates; a same-valued different command
+    # object must not borrow this invocation's authorized source dates.
+    observed = []
+    prepare = impact_runtime.prepare_impact_frame
+
+    def observe(working_db, cmd, declaration, *, nested):
+        frame = prepare(working_db, cmd, declaration, nested=nested)
+        if isinstance(cmd, CreateInvoiceWithFixedAsset):
+            independent_copy = deepcopy(cmd)
+            assert independent_copy == cmd and independent_copy is not cmd
+            assert frame.cmd == cmd and frame.cmd is not cmd
+            assert frame.dispatch_cmd is cmd
+            dates = (date(2026, 6, 19), date(2026, 7, 20))
+            assert impact_runtime.resolved_plan_fact_dates(cmd, working_db) == dates
+            with pytest.raises(BusinessError) as unrelated:
+                impact_runtime.resolved_plan_fact_dates(independent_copy, working_db)
+            assert unrelated.value.code is ErrorCode.RULE_VIOLATION
+            assert unrelated.value.data["violations"][0]["rule_id"] == "INVALID_IMPACT_PLAN"
+            original_certification = cmd.confirmed_business["input_tax_deduction_date"]
+            try:
+                cmd.confirmed_business["input_tax_deduction_date"] = "2026-07-21"
+                with pytest.raises(BusinessError) as changed:
+                    impact_runtime.resolved_plan_fact_dates(cmd, working_db)
+                assert changed.value.code is ErrorCode.RULE_VIOLATION
+                assert changed.value.data["violations"][0]["rule_id"] == "INVALID_IMPACT_PLAN"
+                assert frame.cmd.confirmed_business["input_tax_deduction_date"] == original_certification
+            finally:
+                cmd.confirmed_business["input_tax_deduction_date"] = original_certification
+            assert impact_runtime.resolved_plan_fact_dates(cmd, working_db) == dates
+            observed.append(dates)
+        return frame
+
+    monkeypatch.setattr(impact_runtime, "prepare_impact_frame", observe)
+    result = _dispatch_fa(db, **_later_certification_kwargs("FA-CERT-OPEN-REAL-DATE"))
+    assert observed == [(date(2026, 6, 19), date(2026, 7, 20))]
+    invoice, asset = result["invoice"], result["asset"]
+    assert invoice.account_id == asset.account_id == 1
+    assert invoice.certification_status_l3 == "certified"
+    assert invoice.certification_date_l3.date() == date(2026, 7, 20)
+    assert invoice.issue_date_l1.date() == asset.start_date_l1 == date(2026, 6, 19)
+    assert invoice.related_order_type == "fixed_asset" and invoice.related_order_id == asset.id
+    assert invoice.amount_with_tax_l1 == Decimal("11300")
+    assert invoice.tax_amount_l1 == Decimal("1300")
+    # Existing fixture is small-scale: recording the supplied certification
+    # fact does not create a deductible input-tax posting or reduce asset cost.
+    assert db.get(models.Account, 1).taxpayer_type_l3 == "small_scale"
+    assert asset.original_value_l1 == Decimal("11300")
+    ledger = db.query(Ledger).filter_by(account_uid=db.get(models.Account, 1).ledger_uid).one()
+    move = db.query(AccountMove).filter_by(ledger_id=ledger.id, source_type="fixed_asset_purchase",
+        source_id=asset.id, state="posted", is_reversal=False).one()
+    assert move.date_l1 == date(2026, 6, 19)
+    assert move.amount_total_l2 == Decimal("11300")

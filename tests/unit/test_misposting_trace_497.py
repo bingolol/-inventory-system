@@ -1,5 +1,5 @@
 """#497 月结放行合并：本期差异与历史旧错按对象去重并带上确认进度。"""
-from commands.reconciliation_summary import business_check_view
+from services.reconciliation_business import business_check_view
 from services.observation_period import (
     CONDITION_OBJECT_MISMATCH,
     CONDITION_UNEXPLAINED_DIFFERENCE,

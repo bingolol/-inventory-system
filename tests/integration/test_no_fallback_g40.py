@@ -67,7 +67,7 @@ def test_red_return_without_line_gross_is_rejected(db):
 
 def test_asset_purchase_journal_derives_gross_via_price_module(db):
     """资产凭证缺 amount_with_tax：只准按恒等式经 utils.price.with_tax_from 合成，不得引擎手写加法。"""
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     from utils.price import with_tax_from
 
     source = {
@@ -81,7 +81,7 @@ def test_asset_purchase_journal_derives_gross_via_price_module(db):
         "partner_type": "supplier",
         "account_config": {"enable_vat_deduction": True},
     }
-    lines, move_type, meta = JournalEngine(db)._build_asset_purchase(source, "1601")
+    lines, move_type, meta = JournalLayoutBuilder(db)._build_asset_purchase(source, "1601")
     assert with_tax_from(Decimal("1000.00"), Decimal("30.00")) == Decimal("1030.00")
     assert move_type == "GEN" and meta["balance_check"] is True
     assert sum(line["debit"] for line in lines) == sum(line["credit"] for line in lines) == Decimal("1030.00")
@@ -89,18 +89,50 @@ def test_asset_purchase_journal_derives_gross_via_price_module(db):
 
 def test_seed_direction_and_decision_action_require_explicit_values():
     """对账项方向与核销决策动作缺值必须拒绝，不按 in/confirm 猜（#177）。"""
+    from datetime import date
+    from pydantic import ValidationError
+    from commands.receivable_reconciliation_commands import ApplyReceiptReconciliation
+    from services.receivable_reconciliation_plan import _confirmation_items
+    from schemas.receivable_reconciliation import ReceivableReconciliationApply
     from engine_bank_reconcile import _seed_direction
-    from commands.receivable_reconciliation_commands import _decision_action
     from mcp_server.tools import _require_argument
 
     with pytest.raises(BusinessError) as seed:
         _seed_direction({"amount": "10.00"})
     assert seed.value.code.value == "TRUTH_SOURCE_FIELD_MISSING"
-    with pytest.raises(BusinessError) as decision:
-        _decision_action({})
-    assert decision.value.code.value == "TRUTH_SOURCE_FIELD_MISSING"
     with pytest.raises(BusinessError) as arg:
         _require_argument({}, "payment_method", "付款方式")
     assert arg.value.code.value == "TRUTH_SOURCE_FIELD_MISSING"
     assert _seed_direction({"direction": "in", "amount": "1"}) == "in"
-    assert _decision_action({"action": "confirm"}) == "confirm"
+
+    # HTTP and MCP share the full request schema; the actual apply/replay
+    # command independently revalidates the explicit per-line action before
+    # matching any receipt or allocating money. All other fields are valid so
+    # the check cannot pass merely because an unrelated field is missing.
+    base = {"receipt_id": 1, "sale_order_id": 2, "amount": "10.00",
+            "confirmed_by": "合成核对人", "confirmed_at": "2026-06-30",
+            "evidence": "合成收款及销售原件逐笔核对"}
+    plan_hash = "a" * 64
+    as_of = date(2026, 6, 30)
+    for fields, expected_type in (({}, "missing"), ({"action": None}, "literal_error"),
+                                  ({"action": "reject"}, "literal_error")):
+        decision = {**base, **fields}
+        with pytest.raises(ValidationError) as public:
+            ReceivableReconciliationApply.model_validate({"as_of": as_of, "plan_hash": plan_hash,
+                                                          "confirmations": [decision]})
+        assert [(error["loc"], error["type"]) for error in public.value.errors()] == [
+            (("confirmations", 0, "action"), expected_type)]
+        command = ApplyReceiptReconciliation(account_id=1, operator="user", as_of=as_of,
+            expected_plan_hash=plan_hash, confirmations=[decision])
+        with pytest.raises(BusinessError) as authority:
+            _confirmation_items(command)
+        assert authority.value.code.value == "VALIDATION_ERROR"
+        assert authority.value.data["details"] == "每笔核销应明确确认，请重新核对确认清单。"
+
+    explicit = {**base, "action": "confirm"}
+    validated = ReceivableReconciliationApply.model_validate({"as_of": as_of, "plan_hash": plan_hash,
+                                                             "confirmations": [explicit]})
+    assert validated.confirmations[0].action == "confirm"
+    command = ApplyReceiptReconciliation(account_id=1, operator="user", as_of=as_of,
+        expected_plan_hash=plan_hash, confirmations=[explicit])
+    assert _confirmation_items(command) == [validated.confirmations[0].model_dump(mode="json")]

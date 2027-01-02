@@ -193,8 +193,8 @@ def test_evidence_source_types_stay_out_of_the_source_reference_vocabulary():
     pattern = re.compile(EVIDENCE_SOURCE_TYPE_PATTERN)
     assert all(pattern.fullmatch(v) for v in evidence_intake)
     record = FactRecordInput(as_of=date(2026, 1, 1), subject_type='product', subject_id=1,
-                             fact_kind='usage', source_type='screenshot')
+                             fact_kind='usage', source_type='screenshot', confirmed=False)
     assert record.source_type == 'screenshot'
     with pytest.raises(ValidationError):
         FactRecordInput(as_of=date(2026, 1, 1), subject_type='product', subject_id=1,
-                        fact_kind='usage', source_type='account_move')
+                        fact_kind='usage', source_type='account_move', confirmed=False)

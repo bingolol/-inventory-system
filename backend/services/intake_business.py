@@ -9,7 +9,7 @@ from models_finance import AccountMove, AccountPeriod, LedgerAccount
 from schemas.intake_business import (BusinessFacts, asks_input_tax_deducted,
                                      assert_settlement_matches_kind,
                                      missing_fact_fields, FACT_LABELS)
-from commands.intake_commands import missing_posting_fields
+from schemas.intake import missing_posting_fields
 from domain.line_tax import resolve_line_tax, summary_tax_rate
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
@@ -172,7 +172,7 @@ def fingerprint(db, account_id, intake, row):
         data['dependencies'][model.__tablename__] = [
             {c.name: getattr(obj, c.name) for c in model.__table__.columns} for obj in query.order_by(model.id)]
     data['last_move'] = last_move_id(db, account_id)
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     ledger_id = get_existing_ledger_id(db, account_id)
     data['periods'] = [{c.name: getattr(period, c.name) for c in AccountPeriod.__table__.columns}
         for period in db.query(AccountPeriod).filter(AccountPeriod.ledger_id == ledger_id).order_by(AccountPeriod.id)]
@@ -180,7 +180,7 @@ def fingerprint(db, account_id, intake, row):
 
 
 def account_moves(db, account_id):
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     return db.query(AccountMove).filter(AccountMove.ledger_id == get_existing_ledger_id(db, account_id))
 
 

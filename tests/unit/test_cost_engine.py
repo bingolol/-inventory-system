@@ -74,27 +74,27 @@ class TestWeightedAverageSequence:
 
         # 入库 10@10（move_date 必须显式传入——L1 零兜底铁律）
         engine.inbound(1, product.id, 10, Decimal("10"), "purchase", 101,
-                       move_date=datetime(2026, 6, 1))
+                       operator="fixture-stock", move_date=datetime(2026, 6, 1))
         inv = db.query(Inventory).filter(Inventory.product_id == product.id).one()
         assert inv.quantity_l4 == Decimal("10")
         assert inv.average_cost_l4 == Decimal("10")
 
         # 再入库 5@16 → (100+80)/15 = 12
         engine.inbound(1, product.id, 5, Decimal("16"), "purchase", 102,
-                       move_date=datetime(2026, 6, 2))
+                       operator="fixture-stock", move_date=datetime(2026, 6, 2))
         assert inv.quantity_l4 == Decimal("15")
         assert inv.average_cost_l4 == Decimal("12")
 
         # 出库 4 → 按加权平均 12 结转，剩 11 件 / 132 元
         unit_cost = engine.outbound(1, product.id, 4, "sale", 201,
-                                    move_date=datetime(2026, 6, 3))
+                                    operator="fixture-stock", move_date=datetime(2026, 6, 3))
         assert unit_cost == Decimal("12")
         assert inv.quantity_l4 == Decimal("11")
         assert inv.total_value_l4 == Decimal("132")
 
         # 再入库 1@13 → 12 件 / 145 元，单价 12.083333
         engine.inbound(1, product.id, 1, Decimal("13"), "purchase", 103,
-                       move_date=datetime(2026, 6, 4))
+                       operator="fixture-stock", move_date=datetime(2026, 6, 4))
         assert inv.quantity_l4 == Decimal("12")
         assert inv.total_value_l4 == Decimal("145")
         # 与纯函数独立互证：缓存单价 == weighted_average(Σ数量, Σ价值)

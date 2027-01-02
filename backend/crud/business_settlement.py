@@ -5,6 +5,7 @@ from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from errors import BusinessError, ErrorCode
 from account_codes import ACCOUNTS_PAYABLE, OTHER_PAYABLES
+from domain.ledger_sign import signed_by_side
 
 # 固定资产采购凭证并存两种来源：直接路由（fixed_asset）与采购/收件路径
 # （fixed_asset_purchase）；历史凭证不改，定位时同时兼容。
@@ -42,16 +43,18 @@ def fixed_asset_purchase_payable(db, account_id, asset_id):
     """
     from finance_integration import get_existing_ledger_id
     ledger_id = get_existing_ledger_id(db, account_id)
-    rows = db.query(LedgerAccount.code, AccountMoveLine.credit_l2, AccountMoveLine.debit_l2,
-                    AccountMove.is_reversal).join(
+    rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,
+                    AccountMoveLine.credit_l2).join(
         AccountMove, AccountMove.id == AccountMoveLine.move_id).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
         AccountMove.ledger_id == ledger_id, AccountMove.source_type.in_(_FIXED_ASSET_SOURCES),
         AccountMove.source_id == asset_id, AccountMove.state == 'posted',
+        LedgerAccount.ledger_id == ledger_id,
         LedgerAccount.code.in_((ACCOUNTS_PAYABLE, OTHER_PAYABLES))).all()
     company = private = Decimal("0")
-    for code, credit, debit, is_reversal in rows:
-        amount = Decimal(str(credit if not is_reversal else debit))
+    for code, debit, credit in rows:
+        # 原券贷方增加，冲红借方减少。按实际分录净额，而不是按红冲标记猜符号。
+        amount = signed_by_side(Decimal(str(debit or 0)), Decimal(str(credit or 0)), "credit_net")
         if code == ACCOUNTS_PAYABLE:
             company += amount
         else:

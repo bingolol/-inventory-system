@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ConfigDict, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 from typing import Optional, List, Literal
 from datetime import date, datetime
 from decimal import Decimal
@@ -10,45 +10,8 @@ from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_ME
                    PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
                    RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode, legal_values_text
-from utils import normalize_business_key
-from .common import AssetCategoryInput, PaginatedResponse
-
-
-_NO_INVOICE_SENTINEL = "无票"
-
-
-def normalize_invoice_no(value: Optional[str]) -> Optional[str]:
-    """发票号码归一化：NFKC（全角转半角）+ 去所有空白 + 大写。
-
-    空串或纯空格明确拒绝，不允许落空号码；None 用于更新时表示「本次不改号码」。
-    「无票」是保留哨兵值：归一化后完全相等即显式拒绝，含前缀的票号
-    （如「无票-2026-001」）不受影响；无票业务走正式无票采购入口。
-    只在录入 schema 与命令层调用；InvoiceOut 回显路径不调用。
-    """
-    if value is None:
-        return None
-    normalized = normalize_business_key(value)
-    if not normalized:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "发票号码不能为空"},
-            ai_instruction="STOP_RETRYING. 请提供真实发票号码；无票采购请走正式无票采购入口。",
-        )
-    if normalized == _NO_INVOICE_SENTINEL:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "发票号码不能为『无票』；无票业务请走正式无票采购入口"},
-            ai_instruction="STOP_RETRYING. 『无票』是无票业务的保留哨兵值，不能当发票号码；"
-                           "无票采购请走正式无票采购入口。",
-        )
-    return normalized
-
-
-def normalize_invoice_code(value: Optional[str]) -> Optional[str]:
-    """发票代码归一化：NFKC + 去所有空白 + 大写；空值表示未填（走无代码唯一索引）。"""
-    if value is None:
-        return None
-    return normalize_business_key(value)
+from domain.invoice_identity import normalize_invoice_code, normalize_invoice_no
+from .common import AssetCategoryInput, OperationResultOut, PaginatedResponse
 
 
 def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
@@ -281,6 +244,8 @@ class InvoiceItemOut(BaseModel):
 
 class InvoiceOut(InvoiceBase):
     id: int
+    seller_name: Optional[str] = None
+    buyer_name: Optional[str] = None
     can_edit: bool
     is_reversed: bool
     created_at: datetime
@@ -297,6 +262,25 @@ class InvoiceOut(InvoiceBase):
     items: List[InvoiceItemOut] = []
 
     model_config = {"from_attributes": True}
+
+
+class QuickInvoiceReceiptIdentity(BaseModel):
+    # Do not coerce money or drop extra receipt metadata. The actual command's
+    # serialization owns the dynamic invoice/asset/discrepancy evidence.
+    model_config = ConfigDict(extra="allow")
+    id: StrictInt = Field(gt=0)
+    invoice_no: StrictStr
+    direction: StrictStr
+    related_order_type: StrictStr | None
+    related_order_id: StrictInt | None
+    is_red_invoice: StrictBool
+
+
+class QuickInvoiceReceiptOut(OperationResultOut):
+    entity_id: StrictInt = Field(gt=0)
+    data: QuickInvoiceReceiptIdentity
+    # Only sale order creation has this top-level alias in the existing wire.
+    sale_order_id: StrictInt | None = None
 
 
 class FixedAssetBlock(BaseModel):
@@ -342,6 +326,13 @@ class DeriveAmountsLineResult(BaseModel):
 
 class DeriveAmountsResponse(BaseModel):
     results: List[DeriveAmountsLineResult]
+
+
+class InvoicePdfUploadResponse(BaseModel):
+    """受授权暂存的真实PDF原件引用，不暴露服务器文件路径。"""
+
+    model_config = {"extra": "forbid"}
+    pdf_path: str = Field(description="暂存原件的不透明引用，供实际建票时绑定")
 
 
 class InvoiceQuickCreate(BaseModel):

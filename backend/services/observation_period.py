@@ -11,10 +11,10 @@
 - 分类待确认（待核事项）与已证实账务错误分开显示，不当作已证实错账，也不单独
   成为放行阻断条件。
 
-单一真相源：差异项与覆盖范围取自 commands.reconciliation_summary.business_check_view
+单一真相源：差异项与覆盖范围取自 services.reconciliation_business.business_check_view
 （其上游是 services.independent_reconciliation.reconcile）；历史错误取自
 services.history_replay.replay_history；银行对账状态取自
-commands.month_end.read_bank_reconciliation_status 的聚合视图。本模块只读，不写
+commands.month_end_read.read_bank_reconciliation_status 的聚合视图。本模块只读，不写
 任何业务数据。
 """
 from __future__ import annotations
@@ -400,7 +400,7 @@ def evaluate_release_conditions(
 ) -> dict:
     """评估月结放行条件（只读）。
 
-    business 为 commands.reconciliation_summary.business_check_view 的输出（含
+    business 为 services.reconciliation_business.business_check_view 的输出（含
     confirmed_errors / pending_classification / history_errors / coverage.skipped）。
     返回 ready（放行条件是否全部满足）、blockers（每项写明条件与原因）等。
 
@@ -598,8 +598,8 @@ def evaluate_release_conditions(
         "ai_instruction": ai_instruction,
         "sources": [
             RELEASE_SOURCE,
-            "commands.reconciliation_summary.business_check_view",
+            "services.reconciliation_business.business_check_view",
             "services.history_replay.replay_history",
-            "commands.month_end.read_bank_reconciliation_status",
+            "commands.month_end_read.read_bank_reconciliation_status",
         ],
     }

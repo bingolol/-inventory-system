@@ -7,14 +7,17 @@ import hashlib
 import json
 from uuid import uuid4
 
-from commands.impact_runtime import actual_auth_scope
+from ledger_authority import actual_auth_scope
 from errors import BusinessError, ErrorCode
+from ledger_authority import valid_membership_generation
 from models_facts import PendingNoInvoiceAttempt
-from operation_result import EntityType
 from policy.business_date import as_business_date
 from pydantic import ValidationError
+from schemas.business_attempts import ATTEMPT_SCHEMAS
 
-ENTRY_KINDS = frozenset({"sale","purchase",EntityType.SALE_RETURN.value,EntityType.PURCHASE_RETURN.value,"inventory_adjust"})
+ENTRY_KINDS = frozenset(ATTEMPT_SCHEMAS)
+RESOLUTION_ONLY_SCOPES = frozenset({"lifecycle_changed","membership_changed","membership_unverified"})
+REVIEW_SCOPES = RESOLUTION_ONLY_SCOPES | {"session_changed"}
 
 
 def invalid(message="原次请求或原单指向无法安全核对，请先人工确认，不能另录同一笔"):
@@ -73,38 +76,35 @@ def source_scope(row,scope):
         # Same durable owner and restore generation, but the old write authority
         # is no longer valid. Only explicitly reviewed control resolution is allowed.
         return "lifecycle_changed"
+    # A renewed grant is different authority even for the same login/user.
+    # Never infer a historical grant from today's permission.
+    if not valid_membership_generation(row.membership_generation):
+        return "membership_unverified"
+    if row.membership_generation!=scope.membership_generation:
+        return "membership_changed"
     return "current" if row.session_uid==scope.session_uid else "session_changed"
 
 
 def review_fingerprint(row,scope):
-    if source_scope(row,scope)!="lifecycle_changed":
+    state=source_scope(row,scope)
+    if state not in REVIEW_SCOPES:
         return row.request_fingerprint
-    # Do not let a confirmation displayed before disable/re-enable authorize a
-    # disposal in the new generation. Bind review to actual current authority.
-    facts=("resolve_stale_lifecycle_attempt",row.attempt_id,row.request_fingerprint,
-           row.lifecycle_revision,scope.account_id,scope.ledger_uid,scope.workspace_id,
-           scope.instance_id,scope.restore_epoch,scope.authenticated_user_id,
-           scope.session_uid,scope.lifecycle_revision,scope.membership_generation)
+    # Bind every explicit review to the actual original and current authority.
+    # The same user's confirmation from another login or grant cannot be reused.
+    facts=("review_business_attempt_v2",state,row.attempt_id,row.request_fingerprint,
+           row.session_uid,row.lifecycle_revision,row.membership_generation,
+           scope.account_id,scope.ledger_uid,scope.workspace_id,scope.instance_id,
+           scope.restore_epoch,scope.authenticated_user_id,scope.session_kind,
+           scope.session_uid,scope.parent_session_uid,scope.lifecycle_revision,
+           scope.membership_generation)
     return hashlib.sha256(json.dumps(facts,separators=(",",":")).encode()).hexdigest()
 
 
-def child_spec(entry):
-    from commands.orders import CreateNoInvoicePurchase,CreateNoInvoiceSale,ReturnOrder
-    from commands.product_commands import AdjustInventory
-    from schemas.order import NoInvoicePurchaseCreate,NoInvoiceSaleCreate,PurchaseReturnCreate,SaleReturnCreate,InventoryAttemptCreate
-
-    return {
-        "sale":(CreateNoInvoiceSale,NoInvoiceSaleCreate),
-        "purchase":(CreateNoInvoicePurchase,NoInvoicePurchaseCreate),
-        "sale_return":(ReturnOrder,SaleReturnCreate),
-        "purchase_return":(ReturnOrder,PurchaseReturnCreate),
-        "inventory_adjust":(AdjustInventory,InventoryAttemptCreate),
-    }[require_entry(entry)]
 
 
 def normalize_request(entry,payload,key):
     """The server allocates a stable key only on the first real prepared intent."""
-    _,schema=child_spec(entry)
+    schema=ATTEMPT_SCHEMAS[require_entry(entry)]
     facts=dict(payload)
     facts["idempotency_key"]=key
     if entry.endswith("_return"):
@@ -155,60 +155,24 @@ def create_slot(db,scope,entry,identity):
         ledger_uid=scope.ledger_uid,user_id=int(scope.authenticated_user_id),entry=entry,
         request_key=key,request_json=json.dumps(data,sort_keys=True,ensure_ascii=False,separators=(",",":")),
         instance_id=scope.instance_id,restore_epoch=scope.restore_epoch,session_uid=scope.session_uid,
-        lifecycle_revision=scope.lifecycle_revision,request_fingerprint=fingerprint,business_date=day)
+        lifecycle_revision=scope.lifecycle_revision,membership_generation=scope.membership_generation,
+        request_fingerprint=fingerprint,business_date=day)
     db.add(row);db.flush()
     return row
 
 
 def source_receipt(db,scope,row):
-    """Read durable result through actual original-row keys and same ledger ownership."""
-    import models
-    from models_finance import AccountMove,PurchaseReturn,SaleReturn
-    from services.no_invoice_receipt_status import current_order_state,read_original_receipt,original_request_history
-    from commands.orders._return_request import original_return_receipt
-
-    if row.entry=="inventory_adjust":
-        from services.inventory_adjustment_source import original,receipt
+    """Read durable results from the owning business source, never from a command."""
+    if row.entry == "inventory_adjust":
+        import models
+        from services.inventory_adjustment_source import original, receipt
         stock=db.query(models.StockMove).filter_by(account_id=scope.account_id,adjustment_request_key=row.request_key).one_or_none()
         if stock is None:return None
         verified=original(db,scope.account_id,stock.product_id,stock.source_id)
         record=receipt(db,scope.account_id,scope.gl_ledger_id,verified)
         return stock.source_id,stock.id,stock.adjustment_request_fingerprint,record
-    sale=row.entry.startswith("sale")
-    kind=EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value
-    model=models.SaleOrder if sale else models.PurchaseOrder
-    if row.entry.endswith("_return"):
-        ret_model=SaleReturn if sale else PurchaseReturn
-        ret_kind=EntityType.SALE_RETURN.value if sale else EntityType.PURCHASE_RETURN.value
-        ret=db.query(ret_model).filter_by(ledger_id=scope.gl_ledger_id,idempotency_key=row.request_key).one_or_none()
-        if ret is None:return None
-        order=db.query(model).filter_by(account_id=scope.account_id,id=ret.original_order_id).one_or_none()
-        move=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,id=ret.move_id,
-                 source_type=ret_kind,source_id=ret.id,state="posted",is_reversal=False).one_or_none()
-        if order is None or move is None or ret.status!="posted" or move.date_l1!=as_business_date(ret.return_date_l1):
-            raise invalid("原退货回执、原单和原凭证未核实")
-        if not ret.request_fingerprint:
-            raise invalid("原退货缺真实首次摘要，不能解释成成功新原次")
-        record=original_return_receipt(ret)
-        record["current"]=current_order_state(db,order,kind)
-        return order.id,ret.id,ret.request_fingerprint,record
-    order=db.query(model).filter_by(account_id=scope.account_id,idempotency_key=row.request_key).one_or_none()
-    if order is None:return None
-    if order.source_type!="no_invoice":
-        raise invalid()
-    origin=read_original_receipt(db,order,kind)
-    history=original_request_history(db,scope.account_id,kind,order.id)
-    record={"order_id":order.id,"order_no":origin["order_no"] if origin else order.order_no,
-            "total_price":origin["total_price"] if origin else None,"tax_amount":origin["tax_amount"] if origin else None,
-            "inventory_account_code":origin["inventory_account_code"] if origin else None,
-            "original_facts_available":origin is not None,"current":current_order_state(db,order,kind)}
-    if not sale and order.payment_method=="private_advance":
-        from commands.orders._no_invoice import _order_payload
-        verified=_order_payload(db,order,replay=True)
-        record["personal_advance"]=verified["original_receipt"]["personal_advance"]
-        record["current"]=verified["current"]
-    return order.id,order.id,history.get("fingerprint") if history else None,record
-
+    from services.order_receipt_projection import attempt_order_receipt
+    return attempt_order_receipt(db,scope,row)
 
 def verify_committed(db,scope,row):
     result=source_receipt(db,scope,row)
@@ -244,7 +208,7 @@ def describe_attempt(db,scope,row):
     if row is None:return None
     state_scope=source_scope(row,scope)
     base={"attempt_id":row.attempt_id,"entry":row.entry,"scope_state":state_scope,
-          "requires_reauthorization":state_scope in ("session_changed","lifecycle_changed"),
+          "requires_reauthorization":state_scope in REVIEW_SCOPES,
           "review_fingerprint":review_fingerprint(row,scope)}
     if row.result_order_id is not None:
         result=verify_committed(db,scope,row)
@@ -276,7 +240,7 @@ def describe_attempt(db,scope,row):
             review["items"]=[dict(item,product_name=products.get(item["product_id"]),
                                   original_quantity=original.get(item["product_id"])) for item in review.get("items",[])]
         review["reason"]=data.get("reason")
-    if state_scope=="lifecycle_changed":
+    if state_scope in RESOLUTION_ONLY_SCOPES:
         try:
             require_unrecorded(db,scope,row)
         except BusinessError:
@@ -287,19 +251,3 @@ def describe_attempt(db,scope,row):
                 "original_facts_available":True,"can_discard_not_recorded":True}
     return {**base,"state":"reserved" if state_scope!="unknown" else "needs_review","review":review,
             "original_facts_available":state_scope!="unknown"}
-
-
-def child_command(row,scope,operator):
-    data,_,_=stored_request(row)
-    command,schema=child_spec(row.entry)
-    account=scope.account_id
-    if row.entry.endswith("_return"):
-        order_id=data.pop("order_id")
-        info=schema.model_validate(data)
-        return command(account_id=account,operator=operator,order_type=row.entry.split("_")[0],
-                       order_id=order_id,return_date=info.return_date,reason=info.reason,
-                       items=[{"product_id":i.product_id,"quantity":i.quantity} for i in info.items],
-                       idempotency_key=row.request_key,red_invoice_id=getattr(info,"red_invoice_id",None))
-    if row.entry=="inventory_adjust":
-        return command(account_id=account,operator=operator,**schema.model_validate(data).model_dump())
-    return command(account_id=account,operator=operator,data=schema.model_validate(data))

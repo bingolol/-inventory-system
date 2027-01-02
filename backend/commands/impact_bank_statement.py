@@ -5,17 +5,15 @@ from commands.impact_contract import (ImpactContractError, ImpactDecl, ImpactKin
     ObservedWrite, Operation, ResultProof, RowRef, WritePermit, WriteRole)
 from models_bank import BankStatement, BankStatementLine, BankReconciliation
 from lineage import reads
+from services.bank_statement_source import prepare_statement_import
+from commands.bank_reconciliation_observations import fee_confirmation_facts
+from commands.bank_reconciliation_observations import prepare_reconciliation_creation, prepare_existing_reconciliation
 
 _REASON = "只登记明确银行原件及逐行原始证据，不改变任何账务或银行账载余额"
 
 
-def _prepare(cmd, db):
-    from commands.bank_reconcile import prepare_statement_import
-    return prepare_statement_import(cmd, db)
-
-
 def _plan(cmd, db, scope):
-    bank, _start, _end, _opening, _closing, _basis, facts, prior = _prepare(cmd, db)
+    bank, _start, _end, _opening, _closing, _basis, facts, prior = prepare_statement_import(cmd, db)
     bank_ref = RowRef("bank_accounts", bank.id)
     slots = frozenset({"statement"})
     if prior:
@@ -34,7 +32,7 @@ def _plan(cmd, db, scope):
 
 
 def _result(cmd, db, result, scope):
-    bank, *_rest, prior = _prepare(cmd, db)
+    bank, *_rest, prior = prepare_statement_import(cmd, db)
     row = RowRef("bank_statements", result["id"])
     valid = bool(prior and prior.id == row.id and prior.account_id == scope.account_id
                  and result["bank_account_id"] == bank.id == prior.bank_account_id)
@@ -69,50 +67,25 @@ def _observe(db, records, scope):
     return tuple(writes), tuple(errors)
 
 
-IMPORT_STATEMENT_IMPACT = ImpactDecl(_plan, _result, _observe, read_prior=lambda cmd,db,scope: _prepare(cmd,db)[-1] is not None)
+IMPORT_STATEMENT_IMPACT = ImpactDecl(_plan, _result, _observe, read_prior=lambda cmd,db,scope: prepare_statement_import(cmd,db)[-1] is not None)
 
 
 RECON_REASON = "仅登记或确认同银行同原件调节证据；不创建资金或会计凭证"
 
 
-def reconciliation_source(cmd, db):
-    from commands.bank_reconcile import assert_reconciliation_source_current
-    from engine_bank_reconcile import BankReconcileEngine
-    from errors import BusinessError, ErrorCode
-    from models_bank import BankReconciliation
-    from services.bank_statement_source import resolve_bank_scope, require_statement
-    from utils.period import period_bounds
-
-    if type(cmd).__name__ == "ReconcileBank":
-        try:
-            period_bounds(cmd.period)
-        except ValueError as exc:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "对账期间不是有效月份"}) from exc
-        bank = resolve_bank_scope(db, cmd.account_id, cmd.bank_account_id)
-        if bank is None:
-            raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={"field": "bank_account_id", "field_label": "当前账本明确银行账户（多户不得默认）"})
-        stmt = require_statement(db, cmd.account_id, bank.id, cmd.period, cmd.statement_id)
-        engine = BankReconcileEngine(db, cmd.account_id, bank.id, cmd.period, stmt.id)
-        stmt, _balance, _fingerprint, rec = engine.reconciliation_inputs(cmd.seed or [],cmd.replaces_id,cmd.correction_reason)
-        if rec is not None:
-            assert_reconciliation_source_current(db, rec)
-        return engine, stmt, rec
-    rec = db.query(BankReconciliation).filter_by(id=cmd.reconciliation_id, account_id=cmd.account_id).first()
-    if rec is None:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表", "order_id": cmd.reconciliation_id})
-    stmt = assert_reconciliation_source_current(db, rec)
-    return BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period, stmt.id), stmt, rec
-
-
 def _reconciliation_plan(cmd, db, scope):
     from services.reconciliation_inputs import book_rows, freeze_inputs
     from decimal import Decimal
-    from engine_bank_reconcile import plan_statement_matches, plan_revision_matches, reconciliation_lines_snapshot, _seed_direction
+    from services.reconciliation_inputs import (
+        plan_statement_matches, plan_revision_matches, reconciliation_lines_snapshot, seed_direction,
+    )
     from models_bank import ReconciliationItem
     from errors import BusinessError, ErrorCode
 
-    engine, stmt, rec = reconciliation_source(cmd, db)
-    name = type(cmd).__name__; stmt_ref = RowRef("bank_statements", stmt.id)
+    name = type(cmd).__name__
+    prepare_source = prepare_reconciliation_creation if name == "ReconcileBank" else prepare_existing_reconciliation
+    _bank, stmt, rec = prepare_source(cmd, db)
+    stmt_ref = RowRef("bank_statements", stmt.id)
     root_ref = RowRef("bank_reconciliations", rec.id) if rec else None
     slots = frozenset({"reconciliation"}); permits = []
     def replay():
@@ -139,13 +112,13 @@ def _reconciliation_plan(cmd, db, scope):
         permits.append(WritePermit("reconciliation", "bank_reconciliations",Operation.INSERT,WriteRole.EVIDENCE,
             result_slot="reconciliation",relation_refs=frozenset({stmt_ref}),expected_attrs=attrs,min_count=1,max_count=1))
         permits.append(WritePermit("calculation", "bank_reconciliations",Operation.UPDATE,WriteRole.EVIDENCE,
-            row_slot="reconciliation",relation_refs=frozenset({stmt_ref}),fields=frozenset({"statement_balance_l1","adjusted_book_l4","adjusted_statement_l4","balanced","status"}),max_count=1))
+            row_slot="reconciliation",relation_refs=frozenset({stmt_ref}),fields=frozenset({"adjusted_book_l4","adjusted_statement_l4","balanced","status"}),max_count=1))
         for sid, ids in pairs.items():
             if tuple(next(line for line in lines if line.id==sid).matched_tx_ids or ())==tuple(ids):continue
             permits.append(WritePermit(f"match_{sid}","bank_statement_lines",Operation.UPDATE,WriteRole.EVIDENCE,
                 row_refs=frozenset({RowRef("bank_statement_lines",sid)}), relation_refs=frozenset({stmt_ref,*[RowRef("bank_transactions",i) for i in ids]}),
                 expected_attrs=(("matched_tx_ids",tuple(ids)),),fields=frozenset({"matched_tx_ids","match_group_id"}),min_count=1,max_count=1))
-        for i, ((item_type, amount, direction), count) in enumerate(Counter((seed["item_type"], Decimal(str(seed["amount"])), _seed_direction(seed)) for seed in (cmd.seed or [])).items()):
+        for i, ((item_type, amount, direction), count) in enumerate(Counter((seed["item_type"], Decimal(str(seed["amount"])), seed_direction(seed)) for seed in (cmd.seed or [])).items()):
             permits.append(WritePermit(f"seed_{i}","reconciliation_items",Operation.INSERT,WriteRole.EVIDENCE,
                 relation_slots=("reconciliation",),expected_attrs=(("item_type",item_type),("amount",amount),("direction",direction),("source_ids",())),min_count=count,max_count=count))
         matched_tx={i for ids in pairs.values() for i in ids}
@@ -195,12 +168,11 @@ def _reconciliation_plan(cmd, db, scope):
 def verify_actual_reconciliation_values(db,rec):
     from services.bank_statement_source import require_reconciliation_statement
     from services.bank_book_balance import require_bank_book_balance
-    from engine_bank_reconcile import BankReconcileEngine
+    from services.bank_reconciliation_source import calculate_reconciliation_balances
     from utils.period import period_bounds
     stmt=require_reconciliation_statement(db,rec)
-    engine=BankReconcileEngine(db,rec.account_id,rec.bank_account_id,rec.period,stmt.id)
     _start,cutoff=period_bounds(rec.period)
-    ob,os,balanced=engine.calculate_balances(rec)
+    ob,os,balanced=calculate_reconciliation_balances(db,rec)
     from services.reconciliation_inputs import current_inputs
     return (current_inputs(db, rec) and rec.statement_balance_l1==stmt.closing_balance_l1 and rec.book_balance_l4==require_bank_book_balance(db,rec.account_id,rec.bank_account_id,cutoff)
             and rec.adjusted_book_l4==ob and rec.adjusted_statement_l4==os and rec.balanced==balanced)
@@ -286,7 +258,6 @@ RECONCILIATION_EVIDENCE_IMPACT=ImpactDecl(_reconciliation_plan,_reconciliation_r
 
 
 def _fee_kind_plan(cmd,db,scope):
-    from commands.bank_reconcile import fee_confirmation_facts
     rec,item,line,replay=fee_confirmation_facts(cmd,db)
     ref=RowRef("bank_reconciliations",rec.id);itemref=RowRef("reconciliation_items",item.id);slots=frozenset({"reconciliation"})
     if replay:

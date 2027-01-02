@@ -7,6 +7,8 @@ from typing import List
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from schemas.action_receipts import (AccountRetirementOut, TaxpayerIdentityConfirmationOut,
+                                     TaxpayerIdentityCorrectionOut)
 from fastapi import FastAPI, Request, Depends, Header
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -750,14 +752,14 @@ def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = D
 
 # Identity history reads use actual selected account authorization; all three
 # tax profile/history writes use the same command authorization and actual effects.
-@app.get("/api/accounts/{account_id}/taxpayer-identities")
+@app.get("/api/accounts/{account_id}/taxpayer-identities", response_model=list[schemas.TaxpayerIdentityHistoryOut])
 def list_taxpayer_identities(account_id: int, db: Session = Depends(get_db)):
     """列出账本全部身份记录（含未确认与已被更正）。作用域：路径 account_id 即账本。"""
     from services.taxpayer_history import list_identity_records
     return list_identity_records(db, account_id)
 
 
-@app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm")
+@app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm", response_model=TaxpayerIdentityConfirmationOut)
 def confirm_taxpayer_identity(account_id: int, record_id: int, body: schemas.TaxpayerIdentityConfirmCreate,
                               operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     """新追加同身份/生效日的实际已核实依据；保留旧推断。"""
@@ -766,7 +768,7 @@ def confirm_taxpayer_identity(account_id: int, record_id: int, body: schemas.Tax
     return dispatch(ConfirmTaxpayerIdentity(account_id=account_id,operator=operator,record_id=record_id,basis=body.basis),db)
 
 
-@app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/correction")
+@app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/correction", response_model=TaxpayerIdentityCorrectionOut)
 def correct_taxpayer_identity(account_id: int, record_id: int, body: schemas.TaxpayerIdentityCorrectionCreate,
                               operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     """追加有真实新依据的新版本；原版本保留，已封存历史不普通更改。"""
@@ -785,7 +787,7 @@ def set_account_lifecycle(account_id: int, body: schemas.AccountLifecycleChange,
     return dispatch(SetAccountLifecycle(account_id=account_id, operator=operator, data=body), db)
 
 
-@app.delete("/api/accounts/{account_id}")
+@app.delete("/api/accounts/{account_id}", response_model=AccountRetirementOut)
 def retire_account(account_id: int, body: schemas.AccountRetirementRequest,
                    operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     from commands import dispatch

@@ -19,7 +19,7 @@ from engine_inventory import InventoryEngine
 from models import Inventory, StockMove
 from policy.surcharge_facts import SURCHARGE_HALVING_FACTOR, load_surcharge_facts
 from policy.vat_facts import PolicyExpiredError
-from reports.inventory import stock_components
+from domain.stock_valuation import stock_components
 from tests.factories import ensure_default_account, make_product
 from utils import _d, Q2
 from utils.price import minus, quantum, quantize, quantize_to, without_tax_from
@@ -151,10 +151,10 @@ class TestInventoryTotalValueSource:
         for index, (qty, unit_cost, move_date) in enumerate(moves, start=1):
             if qty > 0:
                 engine.inbound(1, product.id, qty, unit_cost, "purchase", 100 + index,
-                               move_date=move_date)
+                               operator="fixture-stock", move_date=move_date)
             else:
                 engine.outbound(1, product.id, -qty, "sale", 200 + index,
-                                move_date=move_date)
+                                operator="fixture-stock", move_date=move_date)
         inv = db.query(Inventory).filter(Inventory.product_id == product.id).one()
         stock_moves = db.query(StockMove).filter(StockMove.product_id == product.id).all()
         return inv, stock_moves

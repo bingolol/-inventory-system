@@ -84,7 +84,7 @@ def _seed(db, stock_quantity=10):
     # 入库流水指向本采购单，并生成采购凭证，保证月结放行核对（库存与凭证）一致
     InventoryEngine(db).inbound(
         1, product.id, stock_quantity, Decimal("10"), EntityType.PURCHASE_ORDER.value, order.id,
-        move_date=datetime(2026, 6, 1),
+        operator="fixture-stock", move_date=datetime(2026, 6, 1),
     )
     FinanceEngine(db, 1).record_purchase(order)
     project = Project(

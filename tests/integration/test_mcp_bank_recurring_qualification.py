@@ -13,7 +13,7 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import assert_tools_registered, get_account_id
+from helpers import assert_tools_registered, get_account_id, make_headers
 from models_finance import EntityQualificationFact
 
 NEW_TOOLS = (
@@ -33,17 +33,24 @@ NEW_TOOLS = (
 
 
 @pytest.fixture
-def mcp(client, fresh_tables, db):
-    """选中默认账本，返回 (tools 模块, 集成层 db 会话)。"""
+def mcp(client, fresh_tables, db, monkeypatch):
+    """用真实合成登录身份选中测试账本，返回工具及独立读取会话。"""
     from mcp_server import account_context, tools
+    from test_support.auth import test_auth_headers
+    from test_support.ledger_binding import discovered_test_selection
 
+    account_id = get_account_id()
+    authorization = test_auth_headers(account_id=account_id, db=db)["Authorization"]
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", authorization.removeprefix("Bearer "))
     identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                               "instance_id": identity["instance_id"]})
+    tools.set_current_account(discovered_test_selection(
+        tools, {"account_id": account_id, "instance_id": identity["instance_id"]}))
     try:
         yield tools, db
     finally:
         account_context._current_account_id = 0
+        account_context._current_ledger_uid = None
+        account_context._current_lifecycle_revision = None
 
 
 def _bank_id(client):
@@ -52,13 +59,13 @@ def _bank_id(client):
         "balance": 0,
         "bank_name": "虚构2g测试银行",
         "account_number": f"6222{uuid.uuid4().hex[:8]}",
-    }, headers={"X-Operator": "user", "X-Account-Id": str(get_account_id())})
+    }, headers=make_headers(account_id=get_account_id()))
     assert response.status_code == 200, response.text
     body = response.json()
     return body.get("id") or body.get("data", {}).get("id")
 
 
-def _fund_bank(client, amount):
+def _fund_bank(client, amount, bank_id):
     """给银行账户注入余额：走期初余额（资产 = 负债 + 权益），系统自动过账 1002。"""
     account_id = get_account_id()
     response = client.post("/api/opening-balances", json={
@@ -70,7 +77,8 @@ def _fund_bank(client, amount):
         "accounts_payable": "0", "tax_payable": "0", "long_term_borrowings": "0",
         "paid_in_capital": str(amount), "retained_earnings": "0",
         "force": False,
-    }, headers={"X-Operator": "user", "X-Account-Id": str(account_id)})
+        "bank_items": [{"bank_account_id": bank_id, "amount": str(amount)}],
+    }, headers=make_headers(account_id=account_id))
     assert response.status_code == 200, response.text
 
 
@@ -159,7 +167,7 @@ class Test银行流水:
         """红冲生成镜像流水冲回，原记录保留审计轨迹。"""
         tools, db = mcp
         bank_id = _bank_id(client)
-        _fund_bank(client, "5000.00")
+        _fund_bank(client, "5000.00", bank_id)
         created = tools.create_bank_transaction({
             "bank_account_id": bank_id, "transaction_type": "outflow",
             "amount": "150.00", "transaction_date": "2026-06-17",
@@ -338,3 +346,15 @@ class Test应收核销:
                 }],
             })
         assert no_evidence.value.code == ErrorCode.VALIDATION_ERROR
+
+
+def test_reconciliation_mcp_requires_explicit_action(mcp):
+    tools, _ = mcp
+    with pytest.raises(BusinessError) as error:
+        tools.apply_receivable_reconciliation({
+            "as_of": "2026-06-30", "plan_hash": "a" * 64,
+            "confirmations": [{"receipt_id": 1, "sale_order_id": 1, "amount": "100.00",
+                               "confirmed_by": "bigboss", "confirmed_at": "2026-06-30T10:00:00",
+                               "evidence": "合成银行回单"}],
+        })
+    assert error.value.code == ErrorCode.VALIDATION_ERROR

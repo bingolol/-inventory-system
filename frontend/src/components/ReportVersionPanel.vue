@@ -47,6 +47,7 @@ import ReportEvidencePanel from './ReportEvidencePanel.vue'
 import { listReportVersions, getReportVersion, saveReportVersion } from '../api/reportVersions'
 import { summarizeStatusChain } from '../utils/reportStatus'
 import {createLedgerScope} from '../utils/ledgerScope'
+import { decodeReportVersionDetail } from '../utils/reportVersionDetail'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 
@@ -67,10 +68,11 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const statusSummary = computed(() => summarizeStatusChain(detail.value?.status_chain || []))
-let epoch=0
+let epoch=0, detailReadRevision=0
 const authority=createLedgerScope()
 watch(authority.key,()=>{invalidate();versions.value=[];basisNote.value=''},{flush:'sync'})
 const columnLabel = column => ({ period_amount: '本期', cumulative_amount: '本年累计', prior_amount: '上年', end_amount: '期末', start_amount: '年初' })[column] || column
+const sameVersion=(result,id,scope)=>Number.isInteger(id)&&id>0&&result?.id===id&&result.account_id===Number(scope.api._boundAccountId)
 function invalidate() {
   epoch++
   detail.value = null
@@ -115,27 +117,43 @@ async function save() {
   const version=epoch,scope=authority.capture()
   if (!scope.verified||!scope.writable||saving.value || !basisNote.value.trim()) return
   saving.value = true
+  ++detailReadRevision
   error.value = ''
   try {
     const result = await saveReportVersion({ report_type: props.reportType, date: props.date, basis_note: basisNote.value, expected_fingerprint: props.fingerprint },scope.api)
     if (version !== epoch) return
     pendingVersionId.value = null
-    selectedId.value=result.id
-    try{const actual=await getReportVersion(result.id,scope.api);if(version!==epoch||!authority.same(scope))return;if(actual?.id!==result.id)throw new Error('版本未核实');detail.value=actual;versions.value=[actual,...versions.value];ElMessage.success('已读回保存的本地版本，尚未报送')}catch{if(version===epoch&&authority.same(scope))error.value='保存结果已返回，实际版本待核。请重新读取，不重复保存。'}
+    detail.value=null
+    try{
+      if(!Number.isInteger(result?.id)||result.id<=0||result.account_id!==Number(scope.api._boundAccountId))throw new Error('版本未核实')
+      selectedId.value=result.id
+      const revision=++detailReadRevision
+      const actual=await getReportVersion(result.id,scope.api)
+      if(version!==epoch||revision!==detailReadRevision||!authority.same(scope))return
+      if(!sameVersion(actual,result.id,scope))throw new Error('版本未核实')
+      const verified=decodeReportVersionDetail(actual)
+      detail.value=verified
+      versions.value=[verified,...versions.value]
+      ElMessage.success('已读回保存的本地版本，尚未报送')
+    }catch{if(version===epoch&&authority.same(scope))error.value='保存结果已返回，实际版本待核。请重新读取，不重复保存。'}
   } catch (e) {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '保存报表版本失败' }).message
   } finally { if (version === epoch) saving.value = false }
 }
 async function readSelected() {
   const version=++epoch,scope=authority.capture()
+  const id=selectedId.value
   if(!scope.verified)return
+  const revision=++detailReadRevision
   detail.value = null
   error.value = ''
   try {
-    const result = await getReportVersion(selectedId.value,scope.api)
-    if (version === epoch) detail.value = result
+    const result = await getReportVersion(id,scope.api)
+    if(version!==epoch || revision!==detailReadRevision || id!==selectedId.value || !authority.same(scope))return
+    if(!sameVersion(result,id,scope))throw new Error('返回的固定版本或账本与选择不一致，请重新读取')
+    detail.value = decodeReportVersionDetail(result)
   } catch (e) {
-    if (version === epoch) error.value = handleError(e, { defaultMsg: '读取固定版本失败' }).message
+    if (version === epoch && revision===detailReadRevision && id===selectedId.value && authority.same(scope)) error.value = handleError(e, { defaultMsg: '读取固定版本失败' }).message
   }
 }
 
@@ -146,13 +164,16 @@ function onSelectChange() {
 }
 async function refreshDetail() {
   const version=epoch,scope=authority.capture()
-  if(!scope.verified)return
+  if(!scope.verified||saving.value)return
+  const revision=++detailReadRevision
   const id = selectedId.value
   try {
     const result = await getReportVersion(id,scope.api)
-    if (version === epoch && id === selectedId.value) detail.value = result
+    if(version!==epoch || revision!==detailReadRevision || id!==selectedId.value || !authority.same(scope))return
+    if(!sameVersion(result,id,scope)){detail.value=null;throw new Error('返回的固定版本或账本与选择不一致，请重新读取')}
+    detail.value = decodeReportVersionDetail(result)
   } catch (e) {
-    if (version === epoch) error.value = handleError(e, { defaultMsg: '资料已保存，刷新版本失败，请重新读取' }).message
+    if (version === epoch && revision===detailReadRevision && id===selectedId.value && authority.same(scope)) {detail.value=null;error.value = handleError(e, { defaultMsg: '资料已保存，刷新版本失败，请重新读取' }).message}
   }
 }
 watch(() => [props.reportType, props.date, props.fingerprint], load)

@@ -61,7 +61,8 @@ def _key(prefix="recon"):
 
 
 def _opening(client, *, date_str="2026-01-01", bank="0", inventory="0",
-             capital="0", retained="0", cash="0", ar="0", ap="0", items=None):
+             capital="0", retained="0", cash="0", ar="0", ap="0", items=None,
+             bank_items=None):
     payload = {
         "date": date_str,
         "cash_balance": cash, "bank_balance": bank, "accounts_receivable": ar,
@@ -77,6 +78,9 @@ def _opening(client, *, date_str="2026-01-01", bank="0", inventory="0",
             {"product_id": pid, "quantity": qty, "unit_cost": str(cost)}
             for pid, qty, cost in items
         ]
+    if bank_items is not None:
+        payload["bank_items"] = [{"bank_account_id": bank_id, "amount": str(amount)}
+                                 for bank_id, amount in bank_items]
     resp = client.post("/api/opening-balances", json=payload, headers=_h())
     assert resp.status_code in (200, 201), resp.text
     return resp.json()
@@ -114,9 +118,11 @@ def _no_invoice_sale(client, product_id, qty, gross_unit_price,
 
 
 def _sale_return(client, sale_id, product_id, qty, date_str="2026-06-20"):
+    # This fixture is called only for a newly intended return, not a retry.
     resp = client.post(f"/api/sales/{sale_id}/return", headers=_h(), json={
         "return_date": date_str,
         "reason": "测试退货",
+        "idempotency_key": _key("return"),
         "items": [{"product_id": product_id, "quantity": qty}],
     })
     assert resp.status_code == 200, resp.text
@@ -132,6 +138,7 @@ def _receipt(client, sale_id, bank_id, amount, date_str="2026-06-20"):
         "receipt_method": "company",
         "receipt_date": f"{date_str}T00:00:00",
         "bank_account_id": bank_id,
+        "idempotency_key": _key("receipt"),
     }, headers=_h())
     assert resp.status_code in (200, 201), resp.text
     return field(resp.json(), "entity_id")
@@ -146,6 +153,7 @@ def _payment(client, purchase_id, bank_id, amount, date_str="2026-06-25"):
         "amount": str(amount),
         "payment_date": f"{date_str}T00:00:00",
         "bank_account_id": bank_id,
+        "idempotency_key": _key("payment"),
     }, headers=_h())
     assert resp.status_code in (200, 201), resp.text
     return field(resp.json(), "entity_id")
@@ -198,7 +206,7 @@ class TestNormalChainAndReadOnly:
         bank_id, _ = api_create_bank_account(client, h)
 
         _opening(client, bank="1000", inventory="500", capital="1500",
-                 items=[(pid, 10, "50")])
+                 items=[(pid, 10, "50")], bank_items=[(bank_id, "1000")])
         purchase_id = _no_invoice_purchase(client, supplier_id, pid, 2, "50")
         sale_id = _no_invoice_sale(client, pid, 1, "113.00", customer_id=customer_id)
         _sale_return(client, sale_id, pid, 1)
@@ -223,6 +231,103 @@ class TestNormalChainAndReadOnly:
         assert bs_after.status_code == 200
         assert bs_after.json() == bs_before.json()
         assert _fingerprint(db) == before
+
+
+    def test_actual_cache_comparison_never_replaces_independent_facts_or_cutoff(self, client, db):
+        """Only actual L4 observations change; original facts and GL stay true."""
+        from tests.integration.test_purchase_invoice_linked_advance_result import _physical
+
+        h = _h()
+        pid, _ = api_create_product(client, h)
+        supplier_id, _ = api_create_supplier(client, h)
+        bank_id, _ = api_create_bank_account(client, h)
+        _opening(client, bank="1000", inventory="500", capital="1500",
+                 items=[(pid, 10, "50")], bank_items=[(bank_id, "1000")])
+        purchase_id = _no_invoice_purchase(client, supplier_id, pid, 2, "50")
+        _payment(client, purchase_id, bank_id, "100")
+        db.expire_all()
+        inv = db.query(Inventory).filter_by(account_id=get_account_id(), product_id=pid).one()
+        bank = db.get(BankAccount, bank_id)
+        assert (inv.quantity_l4, inv.total_value_l4, bank.balance_l4) == (
+            12, Decimal("600"), Decimal("900"),
+        )
+
+        categories = {"inventory_cache_value", "bank_account_balance"}
+
+        def cache_items(result):
+            return {row["category"]: row for row in result["items"]
+                    if row["category"] in categories}
+
+        def summary_business(day):
+            response = client.get("/api/accounting/reconciliation-summary", params={"date": day}, headers=h)
+            assert response.status_code == 200, response.text
+            row, = [item for item in response.json()["checks"] if item["key"] == "business_reconciliation"]
+            assert row["run"] is True, row
+            return row
+
+        def assert_independent_totals(result, stock, funds):
+            inventory, = [row for row in result["object_results"] if row["category"] == "inventory_gl_value"]
+            assert (inventory["expected"], inventory["actual"]) == (stock, stock)
+            total = result["sections"]["funds_counterparties"]["bank_book_evidence"]["total"]
+            assert (total["expected"], total["actual"]) == (funds, funds)
+
+        def assert_cache_not_observed(result):
+            assert cache_items(result) == {}
+            skipped = {category for row in result["coverage"]["skipped"] for category in row.get("categories", [])}
+            assert categories <= skipped
+
+        today = date.today().isoformat()
+        # Positive control through both actual user-facing read paths.
+        baseline = _recon(client)
+        assert cache_items(baseline) == {}
+        assert_independent_totals(baseline, "600.00", "900.00")
+        assert cache_items(summary_business(today)) == {}
+
+        # Import a separate, synthetic historical copy with only L4 corruption.
+        # No production mutation or normal write bypass; original rows stay intact.
+        original_engine = db.get_bind()
+        original_rows = _physical(original_engine)
+        db.load_history(
+            (inv, {"quantity_l4": 14, "average_cost_l4": Decimal("60"),
+                   "total_value_l4": Decimal("840")}),
+            (bank, {"balance_l4": Decimal("1080")}),
+        )
+        db.expire_all()
+        copied_engine = db.get_bind()
+        assert copied_engine is not original_engine
+        assert _physical(original_engine) == original_rows
+        # The isolated HTTP fixture keys its real login token by engine.
+        # Seed that test identity on the copied database before measuring
+        # read-only effects; no application endpoint has run on it yet.
+        assert client._provider_headers(h).get("Authorization")
+        corrupted_rows = _physical(copied_engine)
+
+        current = _recon(client)
+        assert_independent_totals(current, "600.00", "900.00")
+        # The dated summary still includes current observations on today's date.
+        for business in (current, summary_business(today)):
+            observed = cache_items(business)
+            assert set(observed) == categories, observed
+            inventory = observed["inventory_cache_value"]
+            assert inventory["source_document"]["id"] == pid
+            assert (inventory["expected_value"], inventory["actual_value"],
+                    inventory["difference_amount"]) == ("600.00", "840.00", "240.00")
+            balance = observed["bank_account_balance"]
+            assert balance["source_document"]["id"] == bank_id
+            assert (balance["expected_value"], balance["actual_value"],
+                    balance["difference_amount"]) == ("900.00", "1080.00", "180.00")
+            assert balance["evidence_identity"] == "cache_consistency"
+
+        # Explicit cutoff on the raw independent endpoint has always omitted
+        # current caches, including today; the summary only omits truly past ones.
+        assert_cache_not_observed(_recon(client, as_of=today))
+        historic = _recon(client, as_of="2026-05-31")
+        assert_independent_totals(historic, "500.00", "1000.00")
+        assert_cache_not_observed(historic)
+        assert_cache_not_observed(summary_business("2026-05-31"))
+        # Neither endpoint writes a fix or changes original source evidence.
+        assert _physical(copied_engine) == corrupted_rows
+        assert _physical(original_engine) == original_rows
 
 
 class TestDuplicateStockAndLedgerFoundFromSource:
@@ -680,6 +785,7 @@ class TestPaymentStatusNeedsReviewAndReturnNetting:
         resp = client.post(f"/api/purchases/{purchase_id}/return", headers=h, json={
             "return_date": "2026-06-15", "reason": "测试退货",
             "items": [{"product_id": pid, "quantity": 1}],
+            "idempotency_key": _key("purchase-return"),
         })
         assert resp.status_code == 200, resp.text
         _payment(client, purchase_id, bank_id, "50.00", date_str="2026-06-20")

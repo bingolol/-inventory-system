@@ -8,7 +8,7 @@
 4. 仅缺外部调节表显示「未对账」不阻断；已有调节表未确认仍阻断；
 5. 分类待确认与已证实账务错误分开显示，分类待确认不当作已证实错账。
 """
-from commands.reconciliation_summary import business_check_view
+from services.reconciliation_business import business_check_view
 from services.observation_period import (
     CONDITION_BANK_UNCONFIRMED,
     CONDITION_DUPLICATE_ENTRY,

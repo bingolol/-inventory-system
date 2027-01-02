@@ -35,18 +35,20 @@ from models_finance import (
     PurchaseReturn,
     SaleReturn,
 )
-from services.independent_reconciliation import (
+from services.independent_reconciliation import reconcile
+from services.reconciliation_format import (
     DIRECTION_LABELS,
     DIRECTION_OVERSTATED,
     DIRECTION_UNDERSTATED,
     ITEM_DIFFERENCE,
     ITEM_PENDING,
+)
+from services.reconciliation_types import (
     SECTION_KEYS,
     SECTION_LABELS,
     STATUS_DIFFERENCES,
     STATUS_NEEDS_REVIEW,
     STATUS_PASSED,
-    reconcile,
 )
 from services.observation_period import observation_brief
 from services.reconciliation_manifest import (
@@ -683,7 +685,7 @@ def _account_ledger(db: Session, account_id: int) -> tuple:
         models.Account.id == account_id).first()
     if account is None:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-    from finance_integration import get_existing_ledger
+    from services.general_ledger_identity import get_existing_ledger
     ledger = get_existing_ledger(db, account.id)
     return account, ledger
 

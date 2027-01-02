@@ -23,76 +23,23 @@
   资产负债表：资产 132,012 = 负债 1,612 + 权益 130,400
 """
 
-import sys, os, pytest, uuid
-from datetime import date
+import uuid
 from decimal import Decimal
 
-pytestmark = pytest.mark.golden
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'backend'))
+import pytest
 
-from test_support.http_client import IsolatedTestClient as TestClient
-
-from main import app
-from database import get_db, Base, init_db
-import database
-from models import Account, Inventory, StockMove
+from helpers import make_headers
+from models import Invoice, Inventory, StockMove, Payment, Receipt
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from rules import enforce_rules
-from services.taxpayer_history import record_type_change
+from tests.integration.test_purchase_invoice_vat import _switch_to_general
 
-
-from test_support.db_builder import make_temp_file_db
-_engine, _SessionLocal, _db_cleanup = make_temp_file_db("gtax_")
-
-
-@pytest.fixture(autouse=True)
-def setup_db(monkeypatch):
-    monkeypatch.setattr(database, '_engine', _engine)
-    monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
-    Base.metadata.create_all(bind=_engine)
-    init_db()
-
-    from factories import ensure_default_account
-    db = _SessionLocal()
-    try:
-        ensure_default_account(db)
-        acc = db.query(Account).first()
-        if acc:
-            record_type_change(db, acc, "general",
-                               effective_date=date(2025, 1, 1),
-                               basis="测试一般纳税人")
-            acc.enable_vat_deduction = True
-            db.commit()
-    finally:
-        db.close()
-
-    def _get_db():
-        db = _SessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-    app.dependency_overrides[get_db] = _get_db
-    yield
-    Base.metadata.drop_all(bind=_engine)
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        c.headers.update({"X-Operator": "user"})
-        yield c
+pytestmark = pytest.mark.golden
 
 
 ACCT_ID = 1
-HEADERS = {"X-Account-ID": str(ACCT_ID)}
+HEADERS = make_headers("user", account_id=ACCT_ID)
 UNIQUE = str(uuid.uuid4().hex[:6])
-
-
-def _db():
-    """获取测试用独立 DB Session，用于直接查询真相源表。"""
-    return _SessionLocal()
 
 
 def _extract_invoice_and_order_id(resp_json):
@@ -129,9 +76,10 @@ def _collect_move_lines(db, move):
     actual = {}
     for line in move.line_ids:
         code = db.query(LedgerAccount).filter(LedgerAccount.id == line.ledger_account_id).first().code
+        debit, credit = actual.get(code, (Decimal("0"), Decimal("0")))
         actual[code] = (
-            actual.get(code, Decimal("0")) + Decimal(str(line.debit_l2 or 0)),
-            actual.get(code, Decimal("0")) + Decimal(str(line.credit_l2 or 0)),
+            debit + Decimal(str(line.debit_l2 or 0)),
+            credit + Decimal(str(line.credit_l2 or 0)),
         )
     return actual
 
@@ -142,14 +90,16 @@ def _assert_move_lines(db, source_type: str, source_id: int, expected_lines: lis
         AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
-    ).first()
-    assert move is not None, f"{source_type}#{source_id} 应生成凭证"
+    ).one()
+    assert move.state == "posted"
     _verify_move_lines(db, move, expected_lines, label=f"{source_type}#{source_id}")
 
 
 def _verify_move_lines(db, move, expected_lines: list, label: str = ""):
     """直接验证给定凭证的分录。"""
     actual = _collect_move_lines(db, move)
+    assert set(actual) == {row[0] for row in expected_lines}, (label, actual)
+    assert sum(v[0] for v in actual.values()) == sum(v[1] for v in actual.values())
     for code, exp_debit, exp_credit in expected_lines:
         act_debit, act_credit = actual.get(code, (Decimal("0"), Decimal("0")))
         assert abs(act_debit - Decimal(str(exp_debit))) <= Decimal("0.01"), \
@@ -158,24 +108,22 @@ def _verify_move_lines(db, move, expected_lines: list, label: str = ""):
             f"{label} 科目{code} 贷方应为{exp_credit}，实际{act_credit}"
 
 
-def _assert_bank_move(db, move_type: str, amount: Decimal):
-    """收付款凭证没有 source_model/source_id，按 move_type + 金额匹配。"""
-    moves = db.query(AccountMove).filter(
-        AccountMove.move_type == move_type,
-        AccountMove.is_reversal == False,
-    ).all()
-    for move in moves:
-        total = sum(Decimal(str(line.debit_l2 or 0)) for line in move.line_ids)
-        if abs(total - amount) <= Decimal("0.01"):
-            return move
-    raise AssertionError(f"未找到 {move_type} 金额={amount} 的凭证")
+def _assert_bank_move(db, move_type, source_id, amount):
+    """按真实来源单唯一定位已记账凭证，不用其它同额单据代替。"""
+    move = db.query(AccountMove).filter_by(
+        source_type=move_type, source_id=source_id, is_reversal=False, state="posted"
+    ).one()
+    assert sum(Decimal(str(line.debit_l2)) for line in move.line_ids) == amount
+    return move
 
 
 class TestGeneralTaxpayerFullCycle:
 
-    def test_full_monthly_cycle(self, client):
+    def test_full_monthly_cycle(self, client, _fresh_module_schema):
         c = client
         s = {}
+        # 真正的选账、身份登记和权限（非另造 plain 应用 Session）。
+        _switch_to_general(c)
 
         # ═══════════════════════════════════════════
         # 第一幕：期初建账
@@ -196,6 +144,7 @@ class TestGeneralTaxpayerFullCycle:
             "date": "2026-01-01",
             "bank_balance": 100000,
             "paid_in_capital": 100000,
+            "bank_items": [{"bank_account_id": s["bank_id"], "amount": 100000}],
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
 
@@ -253,6 +202,7 @@ class TestGeneralTaxpayerFullCycle:
                 "issue_date": f"2026-01-{day:02d}",
                 "business_date": f"2026-01-{day:02d}",
                 "purchase_order_action": "auto_create",
+                "purpose": "resale", "partner_id": s["supplier_id"],
                 "payment_method": "company",
                 "items": [{"product_id": s["pid"], "quantity": qty, "unit_price": str(price), "tax_rate": "0.13"}],
             }, headers=HEADERS)
@@ -260,12 +210,13 @@ class TestGeneralTaxpayerFullCycle:
             inv_id, pid = _extract_invoice_and_order_id(r.json())
             purchase_ids.append(pid)
             # 认证进项专票（一般纳税人抵扣必需）
-            c.post(f"/api/invoices/{inv_id}/certify",
-                   json={"certification_date": f"2026-01-{day:02d}"}, headers=HEADERS)
 
             # 真相源：StockMove
-            db = _db()
+            db = _fresh_module_schema()
             try:
+                invoice = db.get(Invoice, inv_id)
+                assert invoice.certification_status_l3 == "certified"
+                assert invoice.tax_amount_l1 == tax and invoice.related_order_id == pid
                 sm = db.query(StockMove).filter(
                     StockMove.account_id == ACCT_ID,
                     StockMove.product_id == s["pid"],
@@ -290,7 +241,7 @@ class TestGeneralTaxpayerFullCycle:
         total_input_tax = sum(p[4] for p in purchases)    # 6,500
         total_payable = sum(p[5] for p in purchases)      # 56,500
 
-        db = _db()
+        db = _fresh_module_schema()
         try:
             inv = db.query(Inventory).filter(
                 Inventory.account_id == ACCT_ID,
@@ -326,14 +277,16 @@ class TestGeneralTaxpayerFullCycle:
                 "payment_date": f"2026-01-{day + 1:02d}T00:00:00",
                 "bank_account_id": s["bank_id"],
                 "description": f"支付第{idx}笔采购货款",
+                "idempotency_key": f"{UNIQUE}-purchase-pay-{idx}",
             }, headers=HEADERS)
             assert r.status_code == 200, r.text
             payment_id = r.json()["data"]["id"]
 
-            db = _db()
+            db = _fresh_module_schema()
             try:
                 # 付款凭证：借 2202 应付，贷 1002 银行
-                move = _assert_bank_move(db, "payment", total)
+                assert db.get(Payment, payment_id).settled_entity_id == purchase_ids[idx - 1]
+                move = _assert_bank_move(db, "payment", payment_id, total)
                 _verify_move_lines(db, move, [
                     ("2202", total, Decimal("0")),
                     ("1002", Decimal("0"), total),
@@ -341,7 +294,7 @@ class TestGeneralTaxpayerFullCycle:
             finally:
                 db.close()
 
-        db = _db()
+        db = _fresh_module_schema()
         try:
             assert _credit_balance(db, "2202") == Decimal("0"), "采购付款后应付账款应为0"
         finally:
@@ -372,14 +325,14 @@ class TestGeneralTaxpayerFullCycle:
                 "seller_name": "本公司", "buyer_name": f"客户B-{UNIQUE}",
                 "issue_date": f"2026-01-{day:02d}",
                 "business_date": f"2026-01-{day:02d}",
-                "sale_order_action": "auto_create",
+                "sale_order_action": "auto_create", "partner_id": s["customer_id"],
                 "items": [{"product_id": s["pid"], "quantity": qty, "unit_price": str(price), "tax_rate": "0.13"}],
             }, headers=HEADERS)
             assert r.status_code in (200, 201), r.text
             _, sid = _extract_invoice_and_order_id(r.json())
             sale_ids.append(sid)
 
-            db = _db()
+            db = _fresh_module_schema()
             try:
                 # 真相源：销售出库 StockMove
                 sm = db.query(StockMove).filter(
@@ -413,7 +366,7 @@ class TestGeneralTaxpayerFullCycle:
         ending_inventory_qty = total_qty - total_sold     # 200
         ending_inventory_value = total_cost - total_cogs  # 20,000
 
-        db = _db()
+        db = _fresh_module_schema()
         try:
             inv = db.query(Inventory).filter(
                 Inventory.account_id == ACCT_ID,
@@ -447,12 +400,15 @@ class TestGeneralTaxpayerFullCycle:
                 "receipt_date": f"2026-01-{day + 1:02d}T10:00:00",
                 "bank_account_id": s["bank_id"],
                 "description": f"收到第{idx}笔销售货款",
+                "idempotency_key": f"{UNIQUE}-sale-receipt-{idx}",
             }, headers=HEADERS)
             assert r.status_code == 200, r.text
+            receipt_id = r.json()["data"]["id"]
 
-            db = _db()
+            db = _fresh_module_schema()
             try:
-                move = _assert_bank_move(db, "receipt", total)
+                assert db.get(Receipt, receipt_id).settled_entity_id == sale_ids[idx - 1]
+                move = _assert_bank_move(db, "receipt", receipt_id, total)
                 _verify_move_lines(db, move, [
                     ("1002", total, Decimal("0")),
                     ("1122", Decimal("0"), total),
@@ -460,7 +416,7 @@ class TestGeneralTaxpayerFullCycle:
             finally:
                 db.close()
 
-        db = _db()
+        db = _fresh_module_schema()
         try:
             assert _ledger_balance(db, "1122") == Decimal("0"), "销售收款后应收账款应为0"
         finally:
@@ -479,11 +435,12 @@ class TestGeneralTaxpayerFullCycle:
             "expense_date": "2026-01-25T00:00:00",
             "payment_method": "company",
             "description": "办公室房租",
+            "request_id": f"{UNIQUE}-expense",
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
         expense_id = r.json().get("data", r.json())["id"]
 
-        db = _db()
+        db = _fresh_module_schema()
         try:
             # 费用创建凭证：借 6601 管理费用，贷 2202 其他应付款
             _assert_move_lines(db, "expense", expense_id, [
@@ -502,13 +459,16 @@ class TestGeneralTaxpayerFullCycle:
             "payment_date": "2026-01-25T00:00:00",
             "bank_account_id": s["bank_id"],
             "description": "支付房租",
+            "idempotency_key": f"{UNIQUE}-expense-pay",
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
+        expense_payment_id = r.json()["data"]["id"]
 
-        db = _db()
+        db = _fresh_module_schema()
         try:
+            assert db.get(Payment, expense_payment_id).settled_entity_id == expense_id
             # 费用付款凭证：借 2202 其他应付款，贷 1002 银行存款
-            move = _assert_bank_move(db, "payment", Decimal("2000"))
+            move = _assert_bank_move(db, "payment", expense_payment_id, Decimal("2000"))
             _verify_move_lines(db, move, [
                 ("2202", Decimal("2000"), Decimal("0")),
                 ("1002", Decimal("0"), Decimal("2000")),
@@ -573,7 +533,7 @@ class TestGeneralTaxpayerFullCycle:
             f"净利润({pl['net_profit']}) != 当期损益({period_profit_from_bs})"
 
         # AS-01：全月凭证借贷平衡
-        db = _db()
+        db = _fresh_module_schema()
         try:
             enforce_rules(db, ["AS-01"], {"account_id": ACCT_ID})
         finally:

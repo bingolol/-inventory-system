@@ -157,3 +157,53 @@ def test_existing_engine_factory_registers_only_its_selected_runtime_authority(t
             _request_write_perm.reset(permission)
             valid.dispose()
             unbound.dispose()
+
+
+def test_seal_preserves_quoted_table_identifiers_and_rejects_incomplete_manifest(tmp_path):
+    stage = tmp_path / "quoted-table-stage.sqlite3"
+    _initial(stage)
+    with closing(sqlite3.connect(stage)) as con:
+        # SQLite identifiers can contain a quote, spaces and punctuation; this
+        # is a literal synthetic name, not an externally supplied SQL string.
+        con.execute('CREATE TABLE "synthetic ""quoted""; item" (id INTEGER PRIMARY KEY, amount INTEGER)')
+        con.execute('INSERT INTO "synthetic ""quoted""; item" VALUES (1, 23)')
+        con.commit()
+    plan = prepare_offline_activation(tmp_path, expected_current_epoch=None, source_epoch=None, initialize=True)
+    seal_offline_copy(tmp_path, stage, plan)
+    db = tmp_path / "inventory.db"
+    os.replace(stage, db)
+    finalize_offline_activation(tmp_path, plan)
+    with closing(sqlite3.connect(db)) as con:
+        # Match the persisted, old-format trigger definition byte-for-byte.
+        # A new quoting library must not invalidate valid prior installations.
+        legacy_sql = (
+            'CREATE TRIGGER "workspace_epoch_update_synthetic ""quoted""; item" '
+            'BEFORE UPDATE ON "synthetic ""quoted""; item" '
+            'WHEN NOT EXISTS (SELECT 1 FROM inventory_workspace_epoch WHERE id=1 '
+            'AND epoch=inventory_verified_workspace_epoch()) '
+            "BEGIN SELECT RAISE(ABORT, 'workspace epoch not verified'); END"
+        )
+        assert con.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+            ('workspace_epoch_update_synthetic "quoted"; item',)).fetchone() == (legacy_sql,)
+        with pytest.raises(sqlite3.OperationalError, match="no such function"):
+            con.execute('UPDATE "synthetic ""quoted""; item" SET amount=99 WHERE id=1')
+        assert con.execute('SELECT amount FROM "synthetic ""quoted""; item"').fetchall() == [(23,)]
+    with acquire_runtime_authority(tmp_path) as authority:
+        with closing(sqlite3.connect(db)) as con:
+            bind_sqlite_writer(con, str(db), authority)
+            con.execute('UPDATE "synthetic ""quoted""; item" SET amount=? WHERE id=?', (24, 1))
+            con.commit()
+            assert con.execute('SELECT amount FROM "synthetic ""quoted""; item"').fetchall() == [(24,)]
+            assert con.execute("SELECT amount FROM expenses WHERE id=10").fetchone() == (58,)
+            with pytest.raises(sqlite3.Error, match="sealed|no such function"):
+                con.execute("UPDATE inventory_workspace_epoch SET epoch=? WHERE id=1", ("f" * 32,))
+            con.rollback()
+            assert con.execute("SELECT epoch FROM inventory_workspace_epoch WHERE id=1").fetchone() == (plan.epoch,)
+    # A deliberately damaged isolated synthetic copy cannot be accepted as a
+    # complete sealed workspace. Never rebuild a missing on-disk guard at read.
+    with closing(sqlite3.connect(db)) as con:
+        con.execute('DROP TRIGGER "workspace_epoch_update_synthetic ""quoted""; item"')
+        con.commit()
+    with pytest.raises(WorkspaceSealError, match="写封印不完整"):
+        with acquire_runtime_authority(tmp_path):
+            pytest.fail("缺失动态表写封印时不得启动")

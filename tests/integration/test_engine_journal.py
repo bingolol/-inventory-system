@@ -522,7 +522,8 @@ class TestTwoLineRegistry:
     """声明式两行镜像注册表（TWO_LINE_VOUCHERS）— 逐类型断言科目/方向/附加字段"""
 
     def _build(self, db, move_type, source):
-        return JournalEngine(db)._build(move_type, source)
+        from services.journal_layout import JournalLayoutBuilder
+        return JournalLayoutBuilder(db).build(move_type, source)
 
     def test_tax_income(self, db):
         lines, journal, opts = self._build(db, "tax_income", {"amount": "100"})

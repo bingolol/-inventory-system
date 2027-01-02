@@ -58,18 +58,9 @@ _SCHEMA_DIR_PREFIX = "backend/schemas/"
 _DATACLASS_EXCLUDED_PREFIXES = ("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/")
 _ORM_EMPTY_DEFAULTS = frozenset({"None", "datetime.now", "''", '""'})
 _SCHEMA_EMPTY_DEFAULTS = frozenset({"None", "''", '""'})
-# G-45 位置默认的显式缺口登记：登记的是「确属猜值、但按别的票收口」的位置。
-# 每条必须在源文件里查得回同名字段的位置默认（g45_unresolvable_gaps 校验），
-# 查不回即红——否则它会退化成第二张 allowlist。
-# (相对路径, 字段名) -> (reason, doc_ref, expires)
-_G45_POSITION_DEFAULT_GAPS: dict[tuple[str, str], tuple[str, str, str]] = {
-    ("backend/schemas/finance.py", "counter_account_code"): (
-        "属 #251 范围：该字段的默认值 ACCOUNTS_PAYABLE（2202）是替调用方猜「对方科目」，"
-        "改必填会打挂现有调用面，按 §2.9 待 #251 收口",
-        "docs/架构/单一真相源原则.md §2.9",
-        "2026-12-31",
-    ),
-}
+# #251 已将现金流水对方科目改为必填，原位置默认已不存在。
+# 保留缺口解析器以拦截未来的无依据登记，不保留已消除的豁免。
+_G45_POSITION_DEFAULT_GAPS: dict[tuple[str, str], tuple[str, str, str]] = {}
 _DATACLASS_EMPTY_DEFAULTS = frozenset({"None", "''", '""', "0", "0.0", "False", "[]", "{}"})
 # 条目层 G-47 的扫描口径：写入链路内 `_lN or 0/Decimal(...)` 形态，按 A/B 类定性
 # 逐条登记进基线 items（A 类 NULL 会计上就是 0、B 类 NULL 是「不知道」）。

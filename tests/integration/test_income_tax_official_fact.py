@@ -70,7 +70,8 @@ def _amount(value):
 
 def _row_of(db, period):
     return db.query(models_finance.IncomeTaxDeclaration).filter(
-        models_finance.IncomeTaxDeclaration.period == period).one()
+        models_finance.IncomeTaxDeclaration.period == period,
+        models_finance.IncomeTaxDeclaration.is_current.is_(True)).one()
 
 
 class TestOfficialFactsSaveVerbatim:
@@ -105,10 +106,9 @@ class TestOfficialFactsSaveVerbatim:
         assert _amount(data["differences"]["system_vs_declared_tax_payable"]) == (
             Decimal("381.81") - system_actual)
 
-    def test_saved_official_amounts_survive_later_estimate_changes(self, client, db):
+    def test_saved_official_amounts_survive_later_estimate_changes(self, client, db, fresh_tables):
         _profit(db, date(2026, 9, 20), "90000", "0", "Q3")
-        resp = client.post("/api/tax/income-tax-declaration?force=true",
-                           json={"period": "2026-Q3", **Q3_FACTS}, headers=HEADERS)
+        resp = _declare(client, "2026-Q3", **Q3_FACTS)
         assert resp.status_code in (200, 201), resp.text
 
         # 申报后账面利润再增（系统测算变化），已保存官方申报金额不变
@@ -262,16 +262,19 @@ class TestOverrideProtection:
 
         forced = client.post("/api/tax/income-tax-declaration?force=true", json={
             "period": period, **facts,
+            "expected_current_id": old_id, "revision_reason": "核对官方申报原件",
             "source_evidence": "更正后的申报查询页",
         }, headers=HEADERS)
         assert forced.status_code in (200, 201), forced.text
         logs = db.query(models.OperationLog).filter_by(
             entity_type="income_tax_declaration").all()
-        assert any(row.operation == "delete" and row.entity_id == old_id
-                   and expected_supplement in row.detail for row in logs), \
-            [row.detail for row in logs]
-        assert any(row.operation == "create" for row in logs)
-        # 覆盖后官方金额仍按事实原样；未录的官方列保持 NULL，不得补值
+        new_id = extract_data(forced.json())["declaration"]["id"]
+        assert any(row.operation == "create" and row.entity_id == old_id for row in logs)
+        assert any(row.operation == "correct" and row.entity_id == new_id
+                   and row.business_source["original_declaration_id"] == old_id for row in logs)
+        old = db.get(models_finance.IncomeTaxDeclaration, old_id)
+        assert old is not None and not old.is_current
+        # The new version retains official facts; the original remains immutable.
         row = _row_of(db, period)
         if supplement_is_null:
             assert row.tax_supplement_l1 is None, "未录官方应补必须保持 NULL"
@@ -330,10 +333,8 @@ class TestReadSideKeepsMissingAsUnknown:
         # 系统测算单列不受影响
         assert summary["system_estimated_tax_payable"] is not None
 
-    def test_payment_differences_keeps_unknown_for_missing_supplement(self, client, db):
-        resp = client.post("/api/tax/income-tax-declaration?force=true", json={
-            "period": "2026-Q3", "special_business_prepaid": 0,
-            "declared_prepaid_cumulative": "0"}, headers=HEADERS)
+    def test_payment_differences_keeps_unknown_for_missing_supplement(self, client, db, fresh_tables):
+        resp = _declare(client, "2026-Q3", declared_prepaid_cumulative="0")
         assert resp.status_code in (200, 201), resp.text
 
         payload = client.get("/api/tax/payment-differences", headers=HEADERS).json()

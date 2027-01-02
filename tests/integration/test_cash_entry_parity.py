@@ -14,18 +14,49 @@ HEADERS = make_headers(operator="user")
 BUSINESS_DATE = "2026-09-10"
 
 
+@pytest.fixture
+def authenticated_cash_mcp(client, fresh_tables, db, monkeypatch):
+    """Sign the real synthetic MCP host into this test's fresh book; restore all scope."""
+    from collections import defaultdict
+    from instance_identity import get_runtime_identity
+    from mcp_server import account_context
+    from routers import auth
+    from test_support.auth import ensure_test_admin, login_test_mcp_host
+
+    monkeypatch.delenv("INVENTORY_MCP_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    # Authentication failure remains real; the new host must not inherit scope.
+    with pytest.raises(BusinessError) as denied:
+        tools.get_connection_context({})
+    assert denied.value.code is ErrorCode.AUTH_REQUIRED
+    # Each fresh database is a separate synthetic installation; the in-process
+    # limiter otherwise counts unrelated reinstalls against the same test username.
+    # The real login still executes its normal rate check against this case.
+    monkeypatch.setattr(auth, "_login_attempts", defaultdict(list))
+    ensure_test_admin(db, account_id=1)
+    login_test_mcp_host(client, get_runtime_identity()["instance_id"])
+    assert tools.get_connection_context({})["current_account"] is None
+    yield
+
+
 @pytest.fixture(autouse=True)
-def _clean_db(fresh_tables):
-    """每条用例独立账本，避免月结状态串到同类的正常录入用例。"""
+def _clean_db(authenticated_cash_mcp):
+    """Each case gets its own fresh book and a genuine, unselected MCP login."""
     yield
 
 
 def _set_account():
     identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account(discovered_test_selection(tools, {
+    selection = discovered_test_selection(tools, {
         "account_id": 1,
         "instance_id": identity["instance_id"],
-    }))
+    })
+    selected = tools.set_current_account(selection)
+    assert selected["current_account"]["id"] == selection["account_id"]
+    assert selected["current_account"]["ledger_uid"] == selection["ledger_uid"]
 
 
 def _tag():
@@ -233,19 +264,25 @@ class Test收付款零金额与预演:
 class Test收付款月结与正常入账:
     @pytest.mark.parametrize("kind", ["payment", "receipt"])
     def test_已月结期间两个入口一致拒绝(self, client, db, kind):
+        # Seed a genuinely balanced opening bank before any business; a bare
+        # statement inflow is not a GL entry and correctly blocks month close.
+        from tests.integration.test_payment_installments import _seed_bank as seed_opening_bank
+        bank_id = seed_opening_bank(client)
         entity_id = _create_expense(client) if kind == "payment" else _create_sale(client)
         _close_period(client)
-        payload = (_payment_payload(entity_id) if kind == "payment"
-                   else _receipt_payload(entity_id))
+        before = (_count(client, kind), _move_count(client))
+        payload = (_payment_payload(entity_id, bank_account_id=bank_id) if kind == "payment"
+                   else _receipt_payload(entity_id, bank_account_id=bank_id))
         path = "/api/payments" if kind == "payment" else "/api/receipts"
         response = client.post(path, headers=HEADERS, json=payload)
         assert response.status_code == 409, response.text
         assert _error(response)["code"] == ErrorCode.PERIOD_CLOSED.value
 
         _set_account()
-        error = _mcp_error(kind, _mcp_payload(kind, entity_id, dry_run=True))
+        error = _mcp_error(kind, _mcp_payload(kind, entity_id, dry_run=True, bank_account_id=bank_id))
         assert error.code is ErrorCode.PERIOD_CLOSED
         assert error.data["period"] == "2026-09"
+        assert (_count(client, kind), _move_count(client)) == before
 
     @pytest.mark.parametrize("kind", ["payment", "receipt"])
     def test_正常录入生成相同凭证行(self, client, db, kind):
@@ -280,12 +317,12 @@ class Test执行中失败不留半笔:
         bank_id = _seed_bank(client)
         payments_before = _count(client, "payment")
         moves_before = _move_count(client)
-        from commands import cash_commands
+        from commands import payment_commands
 
         def reject_voucher(*args):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR, data={"details": "测试强制拒绝付款凭证"})
-        monkeypatch.setattr(cash_commands, "post_journal", reject_voucher)
+        monkeypatch.setattr(payment_commands, "post_journal", reject_voucher)
         if entry == "http":
             response = client.post("/api/payments", headers=HEADERS,
                                    json=_payment_payload(expense_id, bank_account_id=bank_id))
@@ -313,14 +350,21 @@ class Test收付款工具不得改写或丢弃入参:
     def test_个人垫付付款信息必须透传(self, client, db):
         expense_id = _create_expense(client)
         _set_account()
-        result = tools.create_payment(_mcp_payload(
+        payload = _mcp_payload(
             "payment", expense_id, payment_method="private_advance",
-            advancer_name="测试垫付人", bank_account_id=None))
+            advancer_name="测试垫付人", bank_account_id=None)
+        result = tools.create_payment(payload)
         assert result["ok"] is True, result
         data = result["result"]["data"]
         assert data["payment_method"] == "private_advance"
         assert data["advancer_name"] == "测试垫付人"
         assert data["personal_advance_id"] is not None
+        counts = (_count(client, "payment"), _move_count(client))
+        replay = tools.create_payment(payload)
+        assert replay["ok"] is True and replay["result"]["_idempotent"] is True
+        assert replay["result"]["entity_id"] == result["result"]["entity_id"]
+        assert replay["result"]["data"]["personal_advance_id"] == data["personal_advance_id"]
+        assert (_count(client, "payment"), _move_count(client)) == counts
 
     def test_收款方式必须透传(self, client, db):
         sale_id = _create_sale(client)
@@ -353,11 +397,16 @@ class Test收付款工具不得改写或丢弃入参:
                            receipt_method="private_advance", idempotency_key=f'key:{payload["idempotency_key"]}')
         db.add(previous)
         db.commit()
-        result = tools.create_receipt(payload)
-        assert result["ok"] is True and result["result"]["_idempotent"] is True
-        assert result["result"]["entity_id"] == previous.id
-        assert result["result"]["data"]["receipt_method"] == "private_advance"
-        assert _count(client, "receipt") == 1
+        old_id = previous.id
+        moves = _move_count(client)
+        for dry_run in (True, False):
+            error = _mcp_error("receipt", {**payload, "dry_run": dry_run})
+            assert error.code is ErrorCode.DATA_INTEGRITY_ERROR
+            assert _count(client, "receipt") == 1
+            assert _move_count(client) == moves
+        db.expire_all()
+        historical = db.get(Receipt, old_id)
+        assert historical is not None and historical.receipt_method == "private_advance"
 
 
 class Test收付款工具契约:

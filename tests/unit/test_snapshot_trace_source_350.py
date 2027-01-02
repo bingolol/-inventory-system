@@ -25,7 +25,7 @@ from account_codes import (
 from crud.finance._snapshot import LedgerSnapshot
 from database import Base
 from enums import InvoiceDirection
-from models import Account, BankAccount, BankTransaction, Expense, Invoice, Product, StockMove
+from models import Account, BankAccount, BankTransaction, Expense, Invoice, Product, SaleOrder, StockMove
 from models_finance import (
     AccountMove, AccountMoveLine, Ledger, LedgerAccount, LedgerAccountBalance,
 )
@@ -86,11 +86,12 @@ def ledger_db():
 
 
 def post_move(db, ledger, lines, move_date, *, source_type='manual', source_id=0,
-              name='MOVE'):
+              name='MOVE', reversal_of=None):
     """直写一条已过账凭证（绕过引擎，只布置取数所需的账本事实）。"""
+    reversal = {} if reversal_of is None else {"is_reversal": True, "reversed_entry_id": reversal_of}
     move = AccountMove(ledger_id=ledger.id, move_type='entry', date_l1=move_date,
                        source_type=source_type, source_id=source_id, name=name,
-                       state='posted')
+                       state='posted', **reversal)
     db.add(move)
     db.flush()
     ids = []
@@ -335,10 +336,16 @@ def test_unrequested_fact_families_are_none(ledger_db):
 
 def test_revenue_invoices_locate_blue_and_red_coverage(ledger_db):
     db, ledger, accounts = ledger_db
+    order = SaleOrder(account_id=ledger.id, order_no='SO-1', order_type='retail',
+                      payment_status='unpaid', status='completed', has_invoice_l1=True,
+                      sale_date_l1=datetime(2026, 6, 12), total_price_l1=Decimal('113'),
+                      tax_amount_l1=Decimal('13'), source_type='invoice')
+    db.add(order)
+    db.flush()
     move, ids = post_move(db, ledger, [('1122', '113.00', '0'),
                                        ('6001', '0', '100.00'),
                                        ('222101', '0', '13.00')], date(2026, 6, 12),
-                          source_type='sale_order', source_id=1, name='SO-1')
+                          source_type='sale_order', source_id=order.id, name='SO-1')
     blue = Invoice(account_id=1, direction=InvoiceDirection.OUT, invoice_no='BLUE-1',
                    invoice_type='special', amount_without_tax_l1=Decimal('100'),
                    tax_amount_l1=Decimal('13'), amount_with_tax_l1=Decimal('113'),
@@ -346,7 +353,7 @@ def test_revenue_invoices_locate_blue_and_red_coverage(ledger_db):
                    counterparty_name='虚构客户', certification_status_l3='n_a',
                    change_type_l1='normal', is_red_invoice=False,
                    review_status_l1='not_required',
-                   related_order_type='sale_order', related_order_id=1)
+                   related_order_type='sale_order', related_order_id=order.id)
     db.add(blue)
     db.flush()
     red = Invoice(account_id=1, direction=InvoiceDirection.OUT, invoice_no='RED-1',
@@ -355,16 +362,30 @@ def test_revenue_invoices_locate_blue_and_red_coverage(ledger_db):
                   issue_date_l1=date(2026, 6, 20), buyer_name='虚构客户',
                   counterparty_name='虚构客户', certification_status_l3='n_a',
                   change_type_l1='return', is_red_invoice=True,
-                  review_status_l1='not_required')
+                  review_status_l1='not_required', related_order_type='sale_order', related_order_id=order.id,
+                  related_original_invoice_id=blue.id)
     db.add(red)
-    db.commit()
+    db.flush()
+    red_move, red_ids = post_move(db, ledger, [('1122', '0', '22.60'),
+                                              ('6001', '20.00', '0'),
+                                              ('222101', '2.60', '0')], date(2026, 6, 20),
+                                 source_type='invoice', source_id=red.id, name='RED-1', reversal_of=move.id)
     source, _sn = make_source(db)
 
     facts = _load(source, want_revenue_invoices=True).revenue_invoices
 
     by_no = {fact.invoice_no: fact for fact in facts}
     assert 'BLUE-1' in by_no, '蓝票必须出现在收入行下钻里'
-    assert by_no['BLUE-1'].covered_aml_ids, '蓝票必须定位到它覆盖的凭证行'
+    assert set(by_no['BLUE-1'].covered_aml_ids) == set(ids), '蓝票必须定位到原销售凭证行'
+    assert set(by_no['RED-1'].covered_aml_ids) == set(red_ids), '红票必须定位到实际红票凭证行'
+    # A linked but missing original order is not silently treated as a valid source.
+    db.delete(order)
+    db.commit()
+    from errors import BusinessError, ErrorCode
+    source, _ = make_source(db)
+    with pytest.raises(BusinessError) as failure:
+        _load(source, want_revenue_invoices=True)
+    assert failure.value.code == ErrorCode.DATA_INTEGRITY_ERROR
 
 
 def test_revenue_invoices_are_empty_when_no_revenue_in_period(ledger_db):

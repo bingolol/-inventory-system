@@ -1,10 +1,12 @@
 """Independent advance reversal must really undo its own original posted voucher."""
 from decimal import Decimal
 
+from enums import AccountMoveState
 import models
+from domain.ledger_sign import signed_by_side
 from account_codes import OTHER_PAYABLES
 from commands.impact_advance_create import _target
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, journal_day as _day, observe_journal_posting
 from commands.impact_cash_reverse import reversal_settlement_permits, observe_reversal_settlement
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
@@ -14,6 +16,7 @@ from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from services.personal_advance_link import posted_original_move
+from services.advance_reversal_source import validate_advance_reversal
 
 TABLE=models.PersonalAdvance.__tablename__
 SOURCE=EntityType.PERSONAL_ADVANCE.value
@@ -24,17 +27,16 @@ def _deny(detail):
 
 
 def _resolve(cmd,db,scope):
-    from commands.personal_advance_commands import validate_advance_reverse
     from commands.impact_runtime import verify_gl_ownership
     verify_gl_ownership(db,scope,scope.gl_ledger_id)
-    advance=validate_advance_reverse(cmd,db)
+    advance=validate_advance_reversal(db,cmd.account_id,cmd.advance_id)
     original=posted_original_move(db,scope.account_id,SOURCE,advance.id)
     if original is None or original.ledger_id!=scope.gl_ledger_id or original.date_l1!=_day(advance.advance_date_l1):
         _deny("垫付原业务缺少真实有效同日凭证，不能关闭明细")
     lines=db.query(AccountMoveLine,LedgerAccount).join(LedgerAccount,
         LedgerAccount.id==AccountMoveLine.ledger_account_id).filter(AccountMoveLine.move_id==original.id,
         LedgerAccount.ledger_id==scope.gl_ledger_id,LedgerAccount.code==OTHER_PAYABLES).all()
-    credit=sum((line.credit_l2-line.debit_l2 for line,_ in lines),Decimal("0"))
+    credit=sum((signed_by_side(line.debit_l2, line.credit_l2, "credit_net") for line,_ in lines),Decimal("0"))
     if credit!=advance.amount:_deny("垫付原业务金额与实际2241凭证不一致")
     source=_target(db,scope.account_id,advance.settled_entity_type,advance.settled_entity_id) if advance.settled_entity_id is not None else None
     related=frozenset({RowRef(source.__tablename__,source.id)}) if source is not None else frozenset()
@@ -45,7 +47,7 @@ def _resolve(cmd,db,scope):
             expected_attrs=(("is_reversed",True),),min_count=1,max_count=1),
         WritePermit("reverse_advance_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,
             relation_slots=("advance",),expected_attrs=(("entity_type",SOURCE),("operation","reverse")),min_count=1,max_count=1)]
-    permits.extend(_bank_journal_permits(db,scope,original.date_l1,original=original,source_type=SOURCE,source_slot="advance"))
+    permits.extend(journal_layout_permits(db,scope,original.date_l1,original=original,source_type=SOURCE,source_slot="advance"))
     permits.extend(reversal_settlement_permits(db,scope,original))
     if source is not None and source.__tablename__ in ("expenses","purchase_orders"):
         ref=RowRef(source.__tablename__,source.id)
@@ -64,7 +66,7 @@ def _result(cmd,db,result,scope):
     row=db.query(models.PersonalAdvance).filter_by(account_id=scope.account_id,id=cmd.advance_id,is_reversed=True).first()
     identity=result["changes"]["reversal_voucher_id"]
     move=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,id=identity,source_type=SOURCE,source_id=cmd.advance_id,
-        is_reversal=True,state="posted").first()
+        is_reversal=True,state=AccountMoveState.POSTED).first()
     return (ResultProof("advance",RowRef(TABLE,cmd.advance_id),scope,row is not None,result["entity_id"]==cmd.advance_id),
             ResultProof("voucher",RowRef("account_moves",identity),scope,move is not None))
 
@@ -73,7 +75,7 @@ def _observe(db,records,scope):
     own={TABLE,"expenses","purchase_orders","audit_logs","account_partial_reconciles"}
     common=tuple(r for r in records if r.get("table") not in own and not (
         r.get("table")=="account_move_lines" and r.get("operation")=="update"))
-    writes,failures=observe_bank_posting(db,common,scope,source_models={SOURCE:(models.PersonalAdvance,TABLE)},
+    writes,failures=observe_journal_posting(db,common,scope,source_models={SOURCE:(models.PersonalAdvance,TABLE)},
         audit_targets={SOURCE:TABLE},partner_models={"supplier":(models.Supplier,"suppliers"),
             "expense":(models.Expense,"expenses"),"fixed_asset":(models.FixedAsset,"fixed_assets")})
     writes,failures=list(writes),list(failures)

@@ -12,10 +12,12 @@ from sqlalchemy.orm import Session
 
 import models
 from enums import FlowCategory
+from errors import BusinessError, ErrorCode
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FINANCIAL_EXPENSES, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
 from lineage import reads
 from operation_result import EntityType
 from reports.cash_flow_lines import CF_CLASSIFIABLE_CODES, CF_LINE_MAP  # noqa: F401 再导出
+from services.bank_source import read_active_bank_classifications
 
 # 分类器的合法返回值：可分类项目码（计算行不在其中）。
 CF_CODES = CF_CLASSIFIABLE_CODES
@@ -200,20 +202,23 @@ def _confirmed_code_from_accounts(snapshot, source_type: str, source_id: int,
 
 
 @reads(models.CashFlowTransaction.cash_flow_item_code_l2)
-def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
-    """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
-    claimed = active_claim_code(snapshot.session, tx.id)
-    if claimed:
-        return claimed
+def classify_confirmed_cash_flow(snapshot, tx: models.CashFlowTransaction) -> str | None:
+    """现金流水只认自己的显式码或已入账对方科目；银行认领与现金无关。"""
+    if not isinstance(tx, models.CashFlowTransaction) or tx.account_id != snapshot.account_id:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                            data={"details": "现金流分类来源类型或账套与账簿快照不一致"})
     if tx.cash_flow_item_code_l2:
         return tx.cash_flow_item_code_l2
     return _confirmed_code_from_accounts(snapshot, EntityType.CASH_FLOW.value, tx.id, tx.type)
 
 
 @reads(models.BankTransaction.cash_flow_item_code_l2)
-def classify_confirmed_bank_transaction(snapshot, tx) -> str | None:
-    """银行流水优先用显式来源，其次用已入账凭证对方科目；不按摘要猜测。"""
-    claimed = active_claim_code(snapshot.session, tx.id)
+def classify_confirmed_bank_transaction(snapshot, tx: models.BankTransaction) -> str | None:
+    """银行流水优先用同账有效认领，其次用显式来源、已入账凭证；不猜摘要。"""
+    if not isinstance(tx, models.BankTransaction) or tx.account_id != snapshot.account_id:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                            data={"details": "银行流分类来源类型或账套与账簿快照不一致"})
+    claimed = active_claim_code(snapshot.session, snapshot.account_id, tx.id)
     if claimed:
         return claimed
     if tx.cash_flow_item_code_l2:
@@ -225,7 +230,7 @@ def classify_confirmed_bank_transaction(snapshot, tx) -> str | None:
         snapshot, EntityType.BANK_ENTRY.value, tx.id, tx.transaction_type)
 
 
-def active_claim_code(db: Session, bank_transaction_id: int) -> str | None:
+def active_claim_code(db: Session, account_id: int, bank_transaction_id: int) -> str | None:
     """这笔流水当前有效的人工认领项目码；没有认领返回 None。
 
     认领存在独立表 `bank_transaction_classifications`：流水表是账务事实真相源，
@@ -233,8 +238,5 @@ def active_claim_code(db: Session, bank_transaction_id: int) -> str | None:
     留下审计轨迹（依据、认领人、时间）。认领优先级最高——它是用户明确的判断，
     高于任何系统按单据或科目推导出的结果。
     """
-    claim = db.query(models.BankTransactionClassification).filter(
-        models.BankTransactionClassification.bank_transaction_id == bank_transaction_id,
-        models.BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
-    ).first()
-    return claim.cash_flow_item_code_l1 if claim else None
+    claims = read_active_bank_classifications(db, account_id, [bank_transaction_id])
+    return claims[0].cash_flow_item_code_l1 if claims else None

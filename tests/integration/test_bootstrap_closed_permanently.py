@@ -1,13 +1,4 @@
-"""初始化入口的关闭判据：有管理员即永久关闭（#403）
-
-两条要求：
-1. 页面不给退路——首启界面只有「初始化系统」一条路，没有「已经初始化过？直接登录」这类
-   把人引回登录框的链接；
-2. 检测到已有管理员就不再允许初始化——register / auto-login 两个建号入口共用
-   `_admin_exists` 判据，永久拒绝，不因账号停用、忘记密码或数据异常重新开放。
-
-判据只看管理员：普通成员账号不构成「已初始化」，但只要有一个管理员，建号通道即关闭。
-"""
+"""首启仅允许完全空工作区；已有账套或用户不得被匿名注册认领。"""
 import pytest
 
 import models
@@ -17,7 +8,7 @@ from errors import ErrorCode
 
 @pytest.fixture(autouse=True)
 def fresh_tables():
-    """每个用例从干净库开始：本模块要精确控制「有没有管理员」。"""
+    """每个用例从干净库开始：本模块要精确控制「工作区是否为空」。"""
     yield
 
 
@@ -37,7 +28,7 @@ def _add_user(db, username: str, role: str, *, is_active: bool = True) -> models
     return user
 
 
-def test_无管理员时可以初始化(client):
+def test_空工作区可以初始化(client, empty_workspace):
     status = client.get("/api/auth/bootstrap-status").json()
     assert status["can_bootstrap"] is True
 
@@ -51,13 +42,13 @@ def test_存在管理员后初始化入口关闭(client, db):
     assert status["has_active_admin"] is True
 
 
-def test_只有普通成员不算已初始化(client, db):
-    """成员账号不构成「已初始化」：空库上先来一个成员，仍应允许建首个管理员。"""
+def test_只有普通成员也关闭匿名初始化(client, db):
+    """已有成员不是空工作区，匿名入口不能重新创建管理员。"""
     _add_user(db, "member", UserRole.USER)
     db.commit()
 
     status = client.get("/api/auth/bootstrap-status").json()
-    assert status["can_bootstrap"] is True
+    assert status["can_bootstrap"] is False
 
 
 def test_管理员停用后仍然关闭初始化(client, db):
@@ -95,12 +86,7 @@ def test_有管理员时auto_login也被拒(client, db, monkeypatch):
     assert resp.json()["error"]["code"] == ErrorCode.AUTH_REGISTRATION_CLOSED
 
 
-def test_只有成员时auto_login仍可建首个管理员(client, db, monkeypatch):
-    """区分「按管理员判」与「按用户总数判」的关键用例。
-
-    库里只有普通成员、没有管理员时，按管理员判应当放行（这才是空库语义）；
-    按用户总数判会误拦。两个判据在这个场景下结论不同，本用例才真正钉住口径。
-    """
+def test_只有成员时auto_login拒绝匿名建管理员(client, db, monkeypatch):
     _add_user(db, "member", UserRole.USER)
     db.commit()
     monkeypatch.setenv("AUTO_LOGIN_PASSWORD", "some-password")
@@ -108,14 +94,12 @@ def test_只有成员时auto_login仍可建首个管理员(client, db, monkeypat
     resp = client.post("/api/auth/auto-login", json={
         "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
     })
-    assert resp.status_code == 200, (
-        "只有成员不算已初始化，auto-login 应能建首个管理员；"
-        f"实得 {resp.status_code} {resp.text[:200]}")
-    assert resp.json()["role"] == UserRole.ADMIN
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == ErrorCode.AUTH_REGISTRATION_CLOSED
+    assert db.query(models.User).count() == 1
 
 
-def test_只有成员时register仍可建首个管理员(client, db):
-    """同上口径在 register 入口的对照用例。"""
+def test_只有成员时register拒绝匿名建管理员(client, db):
     _add_user(db, "member", UserRole.USER)
     db.commit()
 
@@ -123,9 +107,71 @@ def test_只有成员时register仍可建首个管理员(client, db):
         "username": "boss", "password": "Passw0rd123",
         "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
     })
-    assert resp.status_code == 200, (
-        f"只有成员不算已初始化，实得 {resp.status_code} {resp.text[:200]}")
-    assert resp.json()["role"] == UserRole.ADMIN
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == ErrorCode.AUTH_REGISTRATION_CLOSED
+    assert db.query(models.User).count() == 1
+
+
+@pytest.mark.parametrize("route", ["register", "auto-login"])
+def test_已有账套无管理员不得被匿名认领(client, db, monkeypatch, route):
+    # 集成夹具已建立真实账套和总账，模拟缺少管理员的历史工作区。
+    from models_finance import Ledger
+    account_ids = tuple(row[0] for row in db.query(models.Account.id).order_by(models.Account.id))
+    ledger_ids = tuple(row[0] for row in db.query(Ledger.id).order_by(Ledger.id))
+    assert account_ids and ledger_ids
+    assert db.query(models.User).count() == 0
+    assert client.get("/api/auth/bootstrap-status").json()["can_bootstrap"] is False
+    monkeypatch.setenv("AUTO_LOGIN_PASSWORD", "some-password")
+    body = {"taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"}
+    if route == "register":
+        body.update(username="intruder", password="Passw0rd123")
+    resp = client.post(f"/api/auth/{route}", json=body)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == ErrorCode.AUTH_REGISTRATION_CLOSED
+    db.expire_all()
+    assert db.query(models.User).count() == 0
+    assert tuple(row[0] for row in db.query(models.Account.id).order_by(models.Account.id)) == account_ids
+    assert tuple(row[0] for row in db.query(Ledger.id).order_by(Ledger.id)) == ledger_ids
+
+
+@pytest.mark.parametrize("route", ["register", "auto-login"])
+def test_空工作区两个入口都创建完整首账(client, db, monkeypatch, empty_workspace, route):
+    from account_codes import CHART_OF_ACCOUNTS
+    from models_finance import Ledger, LedgerAccount
+    from models import UserAccount
+
+    monkeypatch.setenv("AUTO_LOGIN_PASSWORD", "Passw0rd123")
+    body = {"taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"}
+    if route == "register":
+        body.update(username="first-admin", password="Passw0rd123")
+    response = client.post(f"/api/auth/{route}", json=body)
+    assert response.status_code == 200, response.text
+    account_id = response.json()["account_id"]
+    db.expire_all()
+    account = db.get(models.Account, account_id)
+    ledger = db.query(Ledger).filter_by(account_uid=account.ledger_uid).one()
+    assert db.query(LedgerAccount).filter_by(ledger_id=ledger.id).count() == len(CHART_OF_ACCOUNTS)
+    assert db.query(UserAccount).filter_by(account_id=account.id).count() == 1
+    assert client.get("/api/auth/bootstrap-status").json()["can_bootstrap"] is False
+
+
+def test_孤立总账不能由首启自动认领(client, db, empty_workspace):
+    from models_finance import Ledger
+    # 旧库未核实的总账允许空归属；带虚假UID的新写入会被数据库触发器拒绝。
+    db.add(Ledger(code="orphan", name="历史孤立总账", type="company",
+                  account_uid=None, taxpayer_type_l3="small_scale"))
+    db.commit()
+    assert client.get("/api/auth/bootstrap-status").json()["can_bootstrap"] is False
+    response = client.post("/api/auth/register", json={
+        "username": "intruder", "password": "Passw0rd123",
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+    })
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == ErrorCode.AUTH_REGISTRATION_CLOSED
+    db.expire_all()
+    assert db.query(models.Account).count() == 0
+    assert db.query(models.User).count() == 0
+    assert db.query(Ledger).count() == 1
 
 
 def test_has_users端点已下线(client):

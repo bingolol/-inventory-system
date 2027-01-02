@@ -1,4 +1,5 @@
 """Canonical source facts for bank opening allocations; no posting/calculated balance shortcut."""
+from enums import AccountMoveState
 from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
 from dataclasses import dataclass
@@ -185,14 +186,14 @@ def validate_binding_source(db, account_id, opening_id):
                             data={"period": opening.date_l1.strftime("%Y-%m"), "action": "绑定期初银行分配"})
     originals = db.query(AccountMove).filter_by(
         ledger_id=ledger.id, source_type=EntityType.OPENING_BALANCE.value, source_id=opening.id,
-        is_reversal=False, state="posted",
+        is_reversal=False, state=AccountMoveState.POSTED,
     ).all()
     if len(originals) != 1 or originals[0].date_l1 != opening.date_l1:
         raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                             data={"field": "opening_move", "field_label": "唯一有效原期初凭证"})
     original = originals[0]
     if db.query(AccountMove.id).filter_by(
-        ledger_id=ledger.id, reversed_entry_id=original.id, is_reversal=True, state="posted",
+        ledger_id=ledger.id, reversed_entry_id=original.id, is_reversal=True, state=AccountMoveState.POSTED,
     ).first():
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "原期初凭证已冲红，不能继续绑定"})
@@ -216,6 +217,13 @@ def validate_binding_source(db, account_id, opening_id):
     if has_bank_tx or has_rec or has_other_bank_move:
         raise BusinessError(code=ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED,
                             data={"details": "期初之后已有银行业务或调节历史，不能自动回填分户；请核对并正式更正"})
+    from services.bank_book_balance import read_bank_book_balances_for_opening_binding
+
+    balances = read_bank_book_balances_for_opening_binding(db, account_id, opening.id)
+    if balances["status"] != "known" or any(amount != 0 for amount in balances["bank_balances"].values()):
+        raise BusinessError(code=ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED,
+                            data={"details": "原期初之外的真实银行账载余额非零或归属未核实，不能绑定",
+                                  "reason_code": balances.get("reason_code") or "opening_other_bank_balance_nonzero"})
     return opening
 
 
@@ -229,3 +237,16 @@ def require_zero_unallocated_banks(bank_rows):
 def validate_binding(db, account_id, opening_id, bank_items):
     opening = validate_binding_source(db, account_id, opening_id)
     return opening, resolve_bank_items(db, account_id, opening.bank_balance_l1, bank_items)
+
+
+def preview_opening_bank_binding(db, account_id, opening_id, bank_items):
+    """MCP只读预演与正式绑定共用原单、原凭证、影响日期、实际余额核验。"""
+    replay = binding_replay(db, account_id, opening_id, bank_items)
+    if replay is not None:
+        return replay
+    opening, plan = validate_binding(db, account_id, opening_id, bank_items)
+    return {
+        "opening_id": opening.id, "bank_items": [
+            {"bank_account_id": f.bank_account_id, "amount": str(f.amount)} for f in plan
+        ], "bank_allocation_status": "pending", "idempotent_replay": False,
+    }

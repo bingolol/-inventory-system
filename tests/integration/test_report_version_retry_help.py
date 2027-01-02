@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from helpers import get_account_id, make_headers
 from mcp_server.tools import TOOL_TEMPLATES
-from tests.integration.test_report_first_open_blank import _session, facts
+from tests.integration.test_report_first_open_blank import _select_book, _session, facts
 
 
 def test_report_snapshot_retry_must_use_readback_not_another_save(client, db, tmp_path):
@@ -16,6 +16,7 @@ def test_report_snapshot_retry_must_use_readback_not_another_save(client, db, tm
     })
     assert created.status_code == 200, created.text
     aid = created.json()["id"]
+    uid = created.json()["ledger_uid"]
     hdr = make_headers(account_id=aid)
     fiscal = ("submission_status", "income_tax_submission_status", "payment_status")
     period = dict(report_type="monthly", date="2026-09-30")
@@ -32,9 +33,7 @@ def test_report_snapshot_retry_must_use_readback_not_another_save(client, db, tm
     async def bind(call):
         ctx = await call("get_connection_context")
         assert ctx["current_account"] is None
-        bound = await call("set_current_account", account_id=aid,
-                           instance_id=ctx["identity"]["instance_id"])
-        assert bound["current_account"]["id"] == aid
+        await _select_book(call, ctx, aid, uid)
 
     async def recent(call):
         fill = await call("get_report_fill_list", anchor_key=anchor)

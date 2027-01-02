@@ -13,6 +13,7 @@ from commands.account_authority_commands import GrantAccountMember, RevokeAccoun
 from database import get_db
 from ledger_authority import require_account_admin
 from schemas.user import AddAccountMemberRequest, AccountMemberItem
+from schemas.action_receipts import AccountMemberRevocationOut
 from services import account_members as service
 from services.auth_audit import client_meta
 
@@ -36,7 +37,7 @@ def grant_account_member(account_id: int, body: AddAccountMemberRequest,
                                        source_ip=ip, user_agent=agent), db)
 
 
-@router.delete("/api/accounts/{account_id}/members/{user_id}")
+@router.delete("/api/accounts/{account_id}/members/{user_id}", response_model=AccountMemberRevocationOut)
 def revoke_account_member(account_id: int, user_id: int, request: Request,
                           db: Session = Depends(get_db), operator: str = Depends(get_operator)):
     ip, agent = client_meta(request)

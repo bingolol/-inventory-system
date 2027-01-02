@@ -14,6 +14,7 @@ import models
 from helpers import get_account_id
 from mcp_server import server, tools
 from models_finance import AccountMove
+from tests.integration.test_cash_entry_parity import authenticated_cash_mcp  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -21,12 +22,21 @@ def _clean_db(fresh_tables):
     yield
 
 
-def _bind_account():
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({
-        "account_id": get_account_id(),
-        "instance_id": identity["instance_id"],
+@pytest.fixture
+def mcp_host(authenticated_cash_mcp):
+    """Use a genuine isolated host login, with no inherited selected book."""
+    assert tools.get_connection_context({})["current_account"] is None
+
+
+def _bind_account(account_id=None):
+    target = get_account_id() if account_id is None else account_id
+    ctx = tools.get_connection_context({})
+    book = next(row for row in ctx["accounts"] if row["id"] == target)
+    result = tools.set_current_account({
+        "account_id": target, "ledger_uid": book["ledger_uid"],
+        "instance_id": ctx["identity"]["instance_id"],
     })
+    assert result["ok"] and result["current_account"]["ledger_uid"] == book["ledger_uid"]
 
 
 def _receipt(db, amount=Decimal("100.00"), description="测试收款"):
@@ -58,7 +68,7 @@ def _payment(db, amount=Decimal("80.00"), description="测试付款"):
     return row
 
 
-def test_reverse_receipt_dry_run_reads_amount_and_open_state(client, db):
+def test_reverse_receipt_dry_run_reads_amount_and_open_state(client, db, mcp_host):
     receipt = _receipt(db)
     db.commit()
     _bind_account()
@@ -72,7 +82,7 @@ def test_reverse_receipt_dry_run_reads_amount_and_open_state(client, db):
     assert result["warnings"] == []
 
 
-def test_reverse_receipt_dry_run_detects_mirror_row(client, db):
+def test_reverse_receipt_dry_run_detects_mirror_row(client, db, mcp_host):
     receipt = _receipt(db)
     _receipt(db, amount=Decimal("-100.00"), description=f"冲销收款 #{receipt.id}")
     db.commit()
@@ -84,7 +94,7 @@ def test_reverse_receipt_dry_run_detects_mirror_row(client, db):
     assert any("已红冲过" in w for w in result["warnings"])
 
 
-def test_reverse_payment_dry_run_reads_amount_and_open_state(client, db):
+def test_reverse_payment_dry_run_reads_amount_and_open_state(client, db, mcp_host):
     payment = _payment(db)
     db.commit()
     _bind_account()
@@ -96,7 +106,7 @@ def test_reverse_payment_dry_run_reads_amount_and_open_state(client, db):
     assert result["original"]["is_reversed"] is False
 
 
-def test_reverse_payment_dry_run_detects_mirror_row(client, db):
+def test_reverse_payment_dry_run_detects_mirror_row(client, db, mcp_host):
     payment = _payment(db)
     _payment(db, amount=Decimal("-80.00"), description=f"冲销付款 #{payment.id}")
     db.commit()
@@ -108,7 +118,7 @@ def test_reverse_payment_dry_run_detects_mirror_row(client, db):
     assert any("已红冲过" in w for w in result["warnings"])
 
 
-def test_reverse_receipt_refuses_double_reversal(client, db):
+def test_reverse_receipt_refuses_double_reversal(client, db, mcp_host):
     receipt = _receipt(db)
     _receipt(db, amount=Decimal("-100.00"), description=f"冲销收款 #{receipt.id}")
     db.commit()
@@ -137,7 +147,7 @@ def _no_receipt_reversal(*_args, **_kwargs):
     ids=["real_refund_date_preview", "actual_refund_date_preview", "real_refund_date_execute",
          "real_refund_amount_preview", "actual_refund_amount_execute"],
 )
-def test_reverse_receipt_rejects_explicit_refund_fact(client, db, monkeypatch, refund_field, value, dry_run):
+def test_reverse_receipt_rejects_explicit_refund_fact(client, db, monkeypatch, refund_field, value, dry_run, mcp_host):
     monkeypatch.setitem(tools.TOOL_HANDLERS, "reverse_receipt", _no_receipt_reversal)
     receipt = _receipt(db)
     db.commit()
@@ -190,7 +200,7 @@ def test_reverse_receipt_direct_prepare_still_refuses_actual_refund(monkeypatch)
     assert "不要去掉退款日期或金额重试" in caught.value.ai_instruction
 
 
-def test_reverse_receipt_preserves_general_amount_and_reason_legacy_preview(client, db):
+def test_reverse_receipt_preserves_general_amount_and_reason_legacy_preview(client, db, mcp_host):
     receipt = _receipt(db)
     db.commit()
     _bind_account()
@@ -220,14 +230,18 @@ def _invoice(db):
 
 
 @pytest.mark.parametrize("kind", ["invoice", "receipt", "payment", "expense"])
-def test_reversal_cannot_read_another_account(client, db, kind):
+def test_reversal_cannot_read_another_account(client, db, kind, mcp_host):
     from errors import BusinessError, ErrorCode
 
     _bind_account()
-    other = models.Account(name="另一账本", type="company", code="other-reversal",
-                           taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3="city")
-    db.add(other)
-    db.commit()
+    db.rollback()
+    created = client.post("/api/accounts", json={
+        "name": "另一账本", "type": "company", "code": "other-reversal",
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+    })
+    assert created.status_code == 200, created.text
+    other_id = created.json()["id"]
+    assert other_id != get_account_id()
     if kind == "expense":
         row_id = tools.create_expense({
             "category": "办公用品", "functional_category": "管理费用",
@@ -238,11 +252,24 @@ def test_reversal_cannot_read_another_account(client, db, kind):
         db.commit()
     arguments = {f"{kind}_id": row_id, "dry_run": True}
     if kind == "invoice":
-        arguments["red_invoice_id"] = 101
+        # 合成历史独立原票，没有原业务凭证；配套一张实际同账、同原票、等额红票供只读预检。
+        blue = db.get(models.Invoice, row_id)
+        red = models.Invoice(
+            account_id=blue.account_id, invoice_no="MIX-RED-1", direction=blue.direction,
+            invoice_type=blue.invoice_type, tax_rate_l1=blue.tax_rate_l1,
+            amount_without_tax_l1=-blue.amount_without_tax_l1,
+            tax_amount_l1=-blue.tax_amount_l1, amount_with_tax_l1=-blue.amount_with_tax_l1,
+            counterparty_name=blue.counterparty_name, issue_date_l1=blue.issue_date_l1,
+            certification_status_l3="n_a", is_red_invoice=True,
+            related_original_invoice_id=blue.id, change_type_l1="correction",
+            review_status_l1="confirmed", review_reason_l1="合成历史原件确认",
+        )
+        db.add(red)
+        db.commit()
+        arguments.update(red_invoice_id=red.id, reason="合成原票更正")
     reverse = tools.TOOL_HANDLERS[f"reverse_{kind}"]
     assert reverse(arguments)["original"]["id"] == row_id
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": other.id, "instance_id": identity["instance_id"]})
+    _bind_account(other_id)
     try:
         with pytest.raises(BusinessError) as err:
             reverse(arguments)
@@ -251,7 +278,7 @@ def test_reversal_cannot_read_another_account(client, db, kind):
         _bind_account()
 
 
-def test_mixed_invoice_has_no_single_rate(client, db):
+def test_mixed_invoice_has_no_single_rate(client, db, mcp_host):
     _bind_account()
     _invoice(db)
     db.commit()
@@ -261,7 +288,7 @@ def test_mixed_invoice_has_no_single_rate(client, db):
 @pytest.mark.parametrize("kind,create,label", [
     ("receipt", _receipt, "冲销收款"), ("payment", _payment, "冲销付款"),
 ])
-def test_recent_history_marks_reversed_and_never_retargets_older_row(client, db, kind, create, label):
+def test_recent_history_marks_reversed_and_never_retargets_older_row(client, db, kind, create, label, mcp_host):
     from errors import BusinessError, ErrorCode
 
     _bind_account()
@@ -276,7 +303,7 @@ def test_recent_history_marks_reversed_and_never_retargets_older_row(client, db,
     assert err.value.code == ErrorCode.UNDO_NOT_AVAILABLE
 
 
-def test_invoice_codes_never_resolve_to_arbitrary_first_row(client, db):
+def test_invoice_codes_never_resolve_to_arbitrary_first_row(client, db, mcp_host):
     from errors import BusinessError, ErrorCode
 
     _bind_account()

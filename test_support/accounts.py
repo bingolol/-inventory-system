@@ -7,47 +7,56 @@
 放在 test_support 包而不是 conftest：`from conftest import ...` 在多层测试同进程
 合跑时会解析到别的层的 conftest（同名模块先入 sys.modules 者胜），拿到错误实现。
 """
-from datetime import date, datetime
-
 import database
 from models import Account, TaxpayerTypeHistory
-from models_finance import Ledger
-from crud.base import create_account
+from models_finance import LedgerAccount
+from enums import TaxpayerType
 
 
 def ensure_account_identity() -> None:
     """确保当前库里有账本且带已确认的身份基线（幂等）。调用方须在夹具体内执行。"""
+    from commands.account_commands import bootstrap_first_account
+    from errors import BusinessError, ErrorCode
+    from finance_integration import CHART_OF_ACCOUNTS, get_existing_ledger
+    from services.taxpayer_history import INITIAL_IDENTITY_BASELINE_DATE, resolve_identity_record
+    from workspace import get_test_run_id
+
+    if not get_test_run_id():
+        raise RuntimeError("账本夹具只允许在独占合成工作区执行")
     db = database.SessionLocal()
     try:
         account = db.query(Account).first()
-        if not account:
-            create_account(db, name="测试账本", code="test", type="company",
-                           initial_effective_date=date(2025, 12, 1),
-                           urban_tax_rate_tier="city")
-            account = db.query(Account).first()
-        # 账套基线带空账本：报表族读侧缺口检查（#284）按「账套存在但无 ledger」
-        # 显式报 409，而看板等 HTTP 消费者读 BS 的契约是 200 键齐全——无 ledger
-        # 与空 ledger 在 BS 响应形状上一致（全 0 键齐），写链发现 ledger 已存在
-        # 会按科目表自动补齐 LedgerAccount，业务用例不受影响。
-        if db.query(Ledger).filter(Ledger.code == account.code).first() is None:
-            db.add(Ledger(code=account.code, name=account.name,
-                          type=account.type or "company",
-                          taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale"))
-            db.flush()
-        baseline = db.query(TaxpayerTypeHistory).filter(
-            TaxpayerTypeHistory.account_id == account.id,
-            TaxpayerTypeHistory.effective_date <= date(2025, 12, 1),
-            TaxpayerTypeHistory.confirmation_status == "confirmed",
-        ).first()
-        if not baseline:
-            db.add(TaxpayerTypeHistory(
-                account_id=account.id, taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale",
-                effective_period="2025-12", effective_date=date(2025, 12, 1),
-                basis="测试基线", confirmation_status="confirmed",
-                confirmed_at=datetime(2026, 1, 1),
-            is_initial=False,
-            ))
-        db.commit()
+        if account is None:
+            # 只有真正空的合成库走正式首启：同时建立已确认身份、
+            # 永久 UID 绑定总账及标准零余额科目，不再按显示 code 造假总账。
+            bootstrap_first_account(db, TaxpayerType.SMALL_SCALE, "city")
+            db.commit()
+        else:
+            # 已存在账本不是首启。仅验证真实归属和完整科目，不给历史库
+            # 补绑 UID、重建科目或补一份猜测身份历史。
+            ledger = get_existing_ledger(db, account.id)
+            if ledger is None:
+                raise BusinessError(code=ErrorCode.LEDGER_NOT_INITIALIZED)
+            actual_codes = {row.code for row in db.query(LedgerAccount.code).filter_by(ledger_id=ledger.id)}
+            if not {code for code, _, _ in CHART_OF_ACCOUNTS} <= actual_codes:
+                raise BusinessError(code=ErrorCode.LEDGER_NOT_INITIALIZED)
+            # 仍保证原夹具承诺的早期身份窗口，但必须由实际有效身份记录证明。
+            resolve_identity_record(db, account, INITIAL_IDENTITY_BASELINE_DATE)
+            initial = db.query(TaxpayerTypeHistory).filter_by(
+                account_id=account.id, is_initial=True, superseded_by_id=None,
+            ).all()
+            if (len(initial) != 1 or initial[0].effective_date is None
+                    or initial[0].effective_date > INITIAL_IDENTITY_BASELINE_DATE):
+                raise BusinessError(code=ErrorCode.TAXPAYER_HISTORY_INCOMPLETE, data={
+                    "account_id": account.id,
+                    "period": INITIAL_IDENTITY_BASELINE_DATE.strftime("%Y-%m"),
+                })
+            resolved = resolve_identity_record(db, account, initial[0].effective_date)
+            if resolved["record_id"] != initial[0].id:
+                raise BusinessError(code=ErrorCode.TAXPAYER_HISTORY_INCOMPLETE, data={
+                    "account_id": account.id,
+                    "period": INITIAL_IDENTITY_BASELINE_DATE.strftime("%Y-%m"),
+                })
     finally:
         db.close()
 

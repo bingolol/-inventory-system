@@ -8,9 +8,10 @@ from enums import InvoiceDirection
 
 import models
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE
-from finance_integration import get_existing_ledger_id
+from services.general_ledger_identity import get_existing_ledger_id
 from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount
 from operation_result import EntityType
+from services.red_invoice import posted_order_allowances
 
 
 def has_order_settlement(db, account_id: int, order, *, purchase: bool,
@@ -82,6 +83,11 @@ def linked_unpaid_return_amounts(db, account_id: int, order, *, purchase: bool,
             docs = docs.filter(doc.return_date_l1 < datetime.combine(through + timedelta(days=1), time.min))
         for ret_id, when in docs.all():
             dates.setdefault((return_kind, ret_id), set()).add(when.date())
+    for source in posted_order_allowances(db, account_id, order, purchase=purchase, as_of=through):
+        key = (EntityType.INVOICE.value, source.invoice_id)
+        if source.amount is None or key in dates:
+            return None
+        dates[key] = {source.booked_date}
     if not dates:
         return []
     ids = set(dates)

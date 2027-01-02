@@ -1,13 +1,17 @@
 <template>
   <div>
     <StatCards :items="[
-      { label: '总垫付', value: formatMoney(totals.total_amount), color: 'primary' },
-      { label: '已偿还', value: formatMoney(totals.paid_amount), color: 'success' },
-      { label: '台账未还余额', value: formatMoney(totals.remaining_amount), color: 'danger', subtitle: '只按各垫付单已还金额算' },
-      { label: '待分配偿还款', value: formatMoney(totals.pending_repayment_amount), color: 'warning', subtitle: '钱已付、尚未指定冲哪张单' },
-      { label: '扣除待分配后未还', value: formatMoney(totals.remaining_after_pending), color: 'danger', subtitle: '台账未还 − 待分配偿还款' }
+      { label: '总垫付', value: moneyText(totals?.total_amount, totalsLoading), color: 'primary' },
+      { label: '已偿还', value: moneyText(totals?.paid_amount, totalsLoading), color: 'success' },
+      { label: '台账未还余额', value: moneyText(totals?.remaining_amount, totalsLoading), color: 'danger', subtitle: '只按各垫付单已还金额算' },
+      { label: '待分配偿还款', value: moneyText(totals?.pending_repayment_amount, totalsLoading), color: 'warning', subtitle: '钱已付、尚未指定冲哪张单' },
+      { label: '扣除待分配后未还', value: moneyText(totals?.remaining_after_pending, totalsLoading), color: 'danger', subtitle: '台账未还 − 待分配偿还款' }
     ]" />
 
+    <ReadFeedback v-if="totalsResource.status.value === RESOURCE_ERROR" :status="totalsResource.status.value"
+                  error-text="垫付汇总读取失败，余额待核" empty-text="" @retry="loadList" />
+    <ReadFeedback v-if="unallocatedResource.status.value !== RESOURCE_SUCCESS" :status="unallocatedResource.status.value"
+                  error-text="待分配偿还读取失败，不能认定没有待分配" empty-text="" @retry="loadList" />
     <el-card v-if="unallocated.length" shadow="never" style="margin-bottom:16px;">
       <template #header>
         <PageHeader title="待分配偿还">
@@ -20,19 +24,23 @@
         <el-table-column label="偿还日期" min-width="110">
           <template #default="{ row }">{{ formatDate(row.repayment_date) }}</template>
         </el-table-column>
-        <el-table-column label="金额" min-width="120" align="right">
+        <el-table-column label="原偿还金额" min-width="120" align="right">
           <template #default="{ row }"><span class="money" style="color:var(--warning);">{{ formatMoney(row.amount) }}</span></template>
         </el-table-column>
         <el-table-column label="关联银行流水" min-width="130">
           <template #default="{ row }">#{{ row.bank_transaction_id }}</template>
         </el-table-column>
         <el-table-column prop="description" label="说明" min-width="200">
-          <template #default="{ row }">{{ row.description || '-' }}</template>
+          <template #default="{ row }">
+            {{ row.description || '-' }}
+            <div v-for="warning in row.warnings" :key="warning" class="recipient-warning"
+                 data-testid="repayment-recipient-warning">{{ warning }}</div>
+          </template>
         </el-table-column>
         <el-table-column label="操作" width="100" align="center">
           <template #default="{ row }">
             <ActionColumn :actions="[
-              { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红此待分配偿还凭证？银行流水原样保留，不会新建支出。' }
+              { key: 'reverse', label: '冲红', type: 'danger', disabled: unallocatedBusy, confirm: '确定整笔冲红此偿还凭证？已分配明细一并回滚，银行流水原样保留，不会新建支出。' }
             ]" @click="(key) => { if (key === 'reverse') handleReverseUnallocated(row) }" />
           </template>
         </el-table-column>
@@ -192,7 +200,11 @@
           <template #default="{ row }">{{ row.bank_account_id ? '银行' : '现金' }}</template>
         </el-table-column>
         <el-table-column prop="description" label="说明" min-width="160">
-          <template #default="{ row }">{{ row.description || '-' }}</template>
+          <template #default="{ row }">
+            {{ row.description || '-' }}
+            <div v-for="warning in row.warnings" :key="warning" class="recipient-warning"
+                 data-testid="repayment-recipient-warning">{{ warning }}</div>
+          </template>
         </el-table-column>
         <el-table-column label="操作" width="80" align="center">
           <template #default="{ row }">
@@ -218,19 +230,62 @@ import ActionColumn from '../components/ActionColumn.vue'
 import FilterBar from '../components/FilterBar.vue'
 import advancesApi from '../api/personalAdvances'
 import { formatMoney, formatDate } from '../utils/format'
+import { moneyText } from '../utils/metricText'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodeList, decodePage, RESOURCE_LOADING, RESOURCE_SUCCESS } from '../composables/readResource'
+import { decodeList, decodeNumbers, decodePage, decodeFields, DecodeError, RESOURCE_ERROR, RESOURCE_LOADING, RESOURCE_SUCCESS } from '../composables/readResource'
+import { createLedgerScope } from '../utils/ledgerScope'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 
 const accountStore = useAccountStore()
-const totals = ref({ total_amount: 0, paid_amount: 0, remaining_amount: 0, pending_repayment_amount: 0, remaining_after_pending: 0 })
-const unallocated = ref([])
-const unallocatedLoading = ref(false)
+const advanceAuthority = createLedgerScope()
+const unallocatedBusy = ref(false)
+const totalsKeys = ['total_amount', 'paid_amount', 'remaining_amount',
+  'pending_repayment_amount', 'remaining_after_pending']
+const validMoney = value => ['number','string'].includes(typeof value) &&
+  String(value).trim() !== '' && Number.isFinite(Number(value))
+const positiveId = value => Number.isSafeInteger(value) && value > 0
+const totalsResource = httpReadResource({
+  request: async scope => await advancesApi.getPersonalAdvanceTotals(scope),
+  decode: raw => {
+    const facts = decodeNumbers(raw, totalsKeys, { label: '垫付汇总' })
+    if(!totalsKeys.every(key => validMoney(raw[key]) && Number.isFinite(facts[key]))) {
+      throw new DecodeError('垫付汇总金额不完整')
+    }
+    return facts
+  },
+  label: '垫付汇总',
+})
+const unallocatedResource = httpReadResource({
+  request: async scope => await advancesApi.getUnallocatedRepayments(scope),
+  decode: raw => {
+    const rows = decodeList(raw, { label: '待分配偿还' })
+    for(const row of rows){
+      decodeFields(row, {id:'number',account_id:'number',bank_account_id:'number',bank_transaction_id:'number',
+        repayment_date:'string',description:'string',warnings:'array',is_reversed:'boolean',
+        allocation_status:'string'}, {label:'待分配偿还原件'})
+      if(!positiveId(row.id)||String(row.account_id)!==String(accountStore.currentAccountId)||
+          row.advance_id!==null||row.is_reversed||row.allocation_status!=='pending'||
+          !positiveId(row.bank_account_id)||!positiveId(row.bank_transaction_id)||
+          !validMoney(row.amount)||Number(row.amount)<=0||
+          !/^\d{4}-\d{2}-\d{2}T/.test(row.repayment_date)||!Number.isFinite(Date.parse(row.repayment_date))||
+          !row.warnings.every(warning=>typeof warning==='string')){
+        throw new DecodeError('待分配偿还原件归属、金额、银行流水或状态待核')
+      }
+    }
+    return rows
+  },
+  isEmpty: rows => rows.length === 0,
+  label: '待分配偿还',
+})
+const totals = computed(() => totalsResource.status.value === RESOURCE_SUCCESS ? totalsResource.data.value : null)
+const totalsLoading = computed(() => totalsResource.status.value === RESOURCE_LOADING)
+const unallocated = computed(() => unallocatedResource.status.value === RESOURCE_SUCCESS ? unallocatedResource.data.value : [])
+const unallocatedLoading = computed(() => unallocatedResource.status.value === RESOURCE_LOADING)
 const filterForm = ref({ advancer_name: '', status: '', start_date: '', end_date: '' })
 
 // 垫付列表：读取走取数资源，失败与空严格分开（页面按 status 显示空态）
@@ -356,27 +411,9 @@ const repayments = computed(() => repaymentsResource.status.value === RESOURCE_S
 const repaymentsLoading = computed(() => repaymentsResource.status.value === RESOURCE_LOADING)
 
 const loadList = async () => {
-  await listResource.reload()
-  if (listResource.status.value === 'error') {
-    handleError(listResource.error.value, { defaultMsg: '获取垫付列表失败' })
-    return
-  }
-  await loadTotals()
-  await loadUnallocated()
-}
-
-const loadTotals = async () => {
-  try {
-    totals.value = await advancesApi.getPersonalAdvanceTotals() || { total_amount: 0, paid_amount: 0, remaining_amount: 0, pending_repayment_amount: 0, remaining_after_pending: 0 }
-  } catch (e) { /* 静默 */ }
-}
-
-const loadUnallocated = async () => {
-  unallocatedLoading.value = true
-  try {
-    unallocated.value = await advancesApi.getUnallocatedRepayments() || []
-  } catch (e) { handleError(e, { defaultMsg: '获取待分配偿还失败' }); unallocated.value = [] }
-  finally { unallocatedLoading.value = false }
+  // Independent reads start together in the same actual ledger generation. A
+  // late list request cannot trigger a later read under another account.
+  await Promise.all([listResource.reload(), totalsResource.reload(), unallocatedResource.reload()])
 }
 
 const resetFilter = () => { filterForm.value = { advancer_name: '', status: '', start_date: '', end_date: '' }; loadList() }
@@ -436,11 +473,18 @@ const handleReverseRepayment = async (row) => {
 }
 
 const handleReverseUnallocated = async (row) => {
+  const scope = advanceAuthority.capture()
+  if(!scope.verified||!scope.writable||unallocatedBusy.value||
+      unallocatedResource.status.value!==RESOURCE_SUCCESS||!unallocated.value.includes(row))return
+  unallocatedBusy.value=true
   try {
-    await advancesApi.reverseUnallocatedRepayment(row.id)
+    await advancesApi.reverseUnallocatedRepayment(row.id,scope.api)
+    if(!advanceAuthority.same(scope))return
     ElMessage.success('待分配偿还凭证已冲红，银行流水原样保留')
-    loadList()
-  } catch (e) { handleError(e, { defaultMsg: '冲红失败' }) }
+    await loadList()
+  } catch (e) {
+    if(advanceAuthority.same(scope))handleError(e, { defaultMsg: '冲红失败' })
+  } finally { unallocatedBusy.value=false }
 }
 
 useAccountAwareData(() => {
@@ -456,4 +500,5 @@ useAccountAwareData(() => {
 .info-line { font-size:13px; color:var(--text-regular); margin-bottom:4px; }
 .reversed-tag { color: var(--text-secondary); text-decoration: line-through; }
 .money { font-variant-numeric: tabular-nums; }
+.recipient-warning { color: var(--warning); font-size: 12px; line-height: 1.5; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; }
 </style>

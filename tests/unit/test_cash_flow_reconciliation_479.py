@@ -1,7 +1,7 @@
 """#479 现金流核对：纯函数口径单元测试。"""
 from decimal import Decimal
 
-from services.independent_reconciliation import (
+from services.reconciliation_cash_flow import (
     _diff_breakdown,
     _flow_voucher_expectation,
     _parse_reversal_doc_id,

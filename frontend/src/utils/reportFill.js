@@ -31,8 +31,14 @@ export const CATEGORY_TYPES = {
 }
 export const STATUS_LABELS = { open: '未处理', decided: '已决定', resolved: '已解决', waived: '已豁免' }
 export const STATUS_TYPES = { open: 'danger', decided: 'warning', resolved: 'success', waived: 'info' }
-export const EXPLANATION_STATUS_LABELS = { draft: '草稿', confirmed: '已确认', archived: '已归档' }
-export const EXPLANATION_STATUS_TYPES = { draft: 'warning', confirmed: 'success', archived: 'info' }
+// 状态值及中文名由 /api/enums 提供；这里只负责界面颜色。
+export function explanationStatusType(status) {
+  switch (status) {
+    case 'draft': return 'warning'
+    case 'confirmed': return 'success'
+    default: return 'info'
+  }
+}
 export const SOURCE_LABELS = {
   external_tax_page: '税务网页', internal_check: '内部校验', user_note: '用户备注',
 }
@@ -348,7 +354,12 @@ export function unexplainedBalanceText(trace) {
   const value = trace?.unexplained_balance
   if (value === null || value === undefined) return '待确认（金额未知，不当作 0）'
   if (String(value) === '0' || String(value) === '0.00') {
-    if (trace?.coverage === 'unknown' && !(trace?.components || []).length) {
+    // 后端的 coverage_status/status 表示是否真正取得组成项；数值为零不代表来源已核实。
+    const coverage = trace?.coverage_status
+    const status = trace?.status
+    const complete = (coverage === 'complete' || (coverage === undefined && status === 'complete'))
+      && (status === undefined || status === 'complete')
+    if (!complete || !Array.isArray(trace?.components) || !trace.components.length) {
       return `${value} 元（来源未知，不能视为已解释）`
     }
     return `${value} 元（全部已解释）`
@@ -422,7 +433,7 @@ export function traceRuleIds(trace) {
   const ids = []
   for (const rule of trace?.rules || []) {
     const id = rule?.id
-    if (!id || id === 'RULE-PENDING' || rule.status === 'missing') continue
+    if (!id || id === 'RULE-PENDING' || id === 'RULE-CONFLICT' || ['missing','conflict'].includes(rule.status)) continue
     if (!ids.includes(id)) ids.push(id)
   }
   return ids
@@ -506,7 +517,7 @@ export function collectTraceSourceRefs(trace, limit = 50, enums = null) {
         amount: source.amount ?? null,
         period: source.period ?? null,
         as_of: null,
-        verification: source.verification || 'system_query',
+        verification: source.verification || 'unverified',
         note: briefNote(`${prefix}${source.note || sourceRefLabel(source.source_type, enums)}`),
       })
     }
@@ -550,7 +561,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
   if (!componentLines.length) componentLines.push('- 无逐笔组成项（不能当作 0）')
   const unknownLines = (trace.unknowns || []).map(item =>
     `- ${item.item || item.code}：${item.message}${item.amount ? `（${item.amount} 元）` : ''}`)
-  const pendingRule = (trace.rules || []).find(rule => rule.id === 'RULE-PENDING')
+  const pendingRule = (trace.rules || []).find(rule => rule.id === 'RULE-PENDING' || rule.id === 'RULE-CONFLICT')
   const ruleLine = ruleIds.length ? ruleIds.join('、')
     : `规则待补充：${pendingRule?.gap_reason || '知识库没有该报表行的生效规则'}`
   const sourceSummary = traceSourceSummary(trace, options.enums)

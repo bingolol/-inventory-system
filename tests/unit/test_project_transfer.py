@@ -22,8 +22,8 @@ from commands.base import dispatch
 from commands.project_commands import CreateProjectCostEntry
 from commands.project_transfer_commands import (
     ReverseProjectCostTransfer, TransferProjectCost,
-    get_unclosed_project_entries,
 )
+from services.project_transfer_facts import get_unclosed_project_entries
 from enums import ProjectCostChannel, ProjectCostEntryType, ProjectStatus
 from errors import BusinessError, ErrorCode
 from models import Project, ProjectCostTransfer, ProjectCostTransferItem

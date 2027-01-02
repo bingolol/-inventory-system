@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
+from test_support.period_source import explicit_test_period_id
 
 from models import Account
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
@@ -170,7 +171,7 @@ class TestPaymentDebitNotPosted:
             ("1002", Decimal("0"), Decimal("30.00")),
         ], datetime(2026, 10, 20), source_type="payment")
 
-        result = TaxAccrualEngine(db).execute(1, "2026-11", is_prior_year=False)
+        result = TaxAccrualEngine(db).execute(1, "2026-11", is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, "2026-11"))
 
         assert result["status"] == "ok"
         # 用 Decimal 比较，不用 float 等值：出现分位税额时浮点等值会脆

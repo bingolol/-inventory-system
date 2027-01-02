@@ -1,19 +1,28 @@
 """公共函数：订单号生成、操作日志、库存查询"""
 
 from __future__ import annotations
+from ledger_identity import get_normal_account as get_account  # noqa: F401 - public CRUD entry
 
 from datetime import date
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session
 import models
 from models import Account
+from enums import ACCOUNT_KIND_VALUES
 from errors import BusinessError, ErrorCode
 from lineage import writes
-from services.taxpayer_history import record_initial_history
+from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
 
 
-def log_op(db, account_id, operation, entity_type, entity_id, detail="", operator="user", business_source=None):
+def require_explicit_operator(operator: str) -> None:
+    """写入前必须由调用方提供操作人；身份与账套权限仍由统一授权入口核验。"""
+    if not isinstance(operator, str) or not operator.strip():
+        raise BusinessError(code=ErrorCode.OPERATOR_NOT_IDENTIFIED)
+
+
+def log_op(db, account_id, operation, entity_type, entity_id, detail="", *, operator: str, business_source=None):
     """写入操作日志（只 add+flush，由调用方统一 commit）"""
+    require_explicit_operator(operator)
     log = models.OperationLog(
         account_id=account_id,
         operation=operation,
@@ -60,9 +69,6 @@ def list_accounts(db: Session):
     return db.query(models.Account).filter(normal_ledger_filter()).all()
 
 
-def get_account(db: Session, account_id: int):
-    from ledger_identity import normal_ledger_filter
-    return db.query(models.Account).filter(models.Account.id == account_id, normal_ledger_filter()).first()
 
 
 def update_account(db: Session, account, name: str):
@@ -77,17 +83,26 @@ def update_account(db: Session, account, name: str):
 @writes(Account.urban_tax_rate_tier_l3)
 @writes(Account.employee_count_l3)
 @writes(Account.total_assets_l3)
-def create_account(db: Session, name: str, type: str = "company", code: str = "", taxpayer_type: str = "small_scale",
-                   initial_effective_date: date | None = None, *, urban_tax_rate_tier: str,
+def create_account(db: Session, name: str, type: str, code: str = "", *,
+                   taxpayer_type: str, urban_tax_rate_tier: str,
+                   initial_effective_date: date | None = None,
                    income_tax_method: str | None = None, vat_filing_cycle: str | None = None,
                    employee_count: int | None = None, total_assets=None):
     """创建新账本，自动生成唯一 code，并写入已确认的初始身份记录。
 
+    账套类型、纳税人身份与城建税档次必须由入口明确提供；缺失或未知值不得建账。
     urban_tax_rate_tier 为 L3 政策配置，必须由入口显式给出（city / county / other），
     写入后可在账本设置中修改；本函数不提供默认档次。
     income_tax_method / vat_filing_cycle 是个体工商户的建账配置，其他账本保持 NULL；
     是否必填由建账入口（schema）判定，本函数不代填。
     """
+    if type not in ACCOUNT_KIND_VALUES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"field": "type", "legal_values": list(ACCOUNT_KIND_VALUES),
+                  "details": f"账套类型不合法：{type}"},
+        )
+    validate_initial_tax_fields(taxpayer_type, urban_tax_rate_tier)
     if not code:
         # 自动生成 code：取名字拼音首字母或用递增数字
         import time
@@ -187,7 +202,7 @@ def _require_zero_general_ledger(db, account):
     from account_codes import CHART_OF_ACCOUNTS
     from models_finance import Ledger, LedgerAccount, LedgerAccountBalance
     from sqlalchemy import or_
-    from rules.runtime_checks import ledger_balance_caches_empty
+    from rules.ledger_cache_integrity import ledger_balance_caches_empty
 
     # 旧码只用于通过已存的歧义阻止注销，不作为任何总账归属事实。
     if db.query(Ledger.id).filter(Ledger.account_uid.is_(None), Ledger.code == account.code).first():

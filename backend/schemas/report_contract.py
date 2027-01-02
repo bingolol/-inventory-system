@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from enums import SOURCE_REF_TYPE_PATTERN
+from enums import SOURCE_REF_TYPE_PATTERN, ReportVerification
 from .common import BusinessDate
 
 ReportType = Literal['monthly', 'quarterly', 'annual']
@@ -13,7 +13,8 @@ WarningSource = Literal['external_tax_page', 'internal_check', 'user_note']
 WarningCategory = Literal['pending_confirm', 'must_fix', 'verify', 'explainable']
 WarningDecision = Literal['must_fix', 'verify', 'explainable', 'resolve', 'waive']
 SourceRole = Literal['amount', 'evidence', 'baseline', 'decision', 'rule']
-Verification = Literal['confirmed', 'user_stated', 'system_query', 'unverified']
+Verification = Literal[ReportVerification.CONFIRMED, ReportVerification.USER_STATED,
+                       ReportVerification.SYSTEM_QUERY, ReportVerification.UNVERIFIED]
 
 
 class SourceLinkInput(BaseModel):
@@ -34,7 +35,7 @@ class SourceLinkInput(BaseModel):
     period: str | None = Field(None, description='来源所属期间，如 2026-09 或起止日期。')
     as_of: str | None = Field(None, pattern=r'^\d{4}-\d{2}-\d{2}$',
         description='来源口径截止日 YYYY-MM-DD。')
-    verification: Verification = Field('unverified',
+    verification: Verification = Field(ReportVerification.UNVERIFIED,
         description='核验状态：confirmed=已核对 / user_stated=用户口述 / system_query=系统查询 / unverified=未核实。')
     note: str = Field(default='', max_length=2000, description='来源说明，只写可核对的事实。')
 

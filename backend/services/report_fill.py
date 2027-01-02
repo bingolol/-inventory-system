@@ -91,7 +91,7 @@ def _source_refs(row: dict, column: str) -> tuple[list[dict], list[dict]]:
             ref = SourceRef.from_mapping(entry)
             note = ''
         if ref is None:
-            kind = entry.get('source_type') or 'account_move'
+            kind = entry.get('source_type') or '未识别来源'
             gaps.append(source_gap(f'来源不可回查：{kind} #{entry.get("move_id") or entry.get("source_id") or "无标识"}'))
             continue
         links.append(ref.to_dict(note=note))

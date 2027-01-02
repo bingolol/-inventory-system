@@ -70,7 +70,7 @@ import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 import MonthClosePreview from '../components/MonthClosePreview.vue'
 import {
-  runMonthClose, monthCloseResultMessage, MONTH_CLOSE_CANCELLED,
+  runMonthClose, monthCloseResultMessage, MONTH_CLOSE_CANCELLED,needsProjectCloseConfirmation,
 } from '../utils/monthClose'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
@@ -86,7 +86,7 @@ const openAccountSettings = () => accountStore.requestAccountSettings()
 const period = ref(currentMonth())
 const monthClosing = ref(false)
 const lastResult=ref(null),verifiedPreview=ref(null),forceReason=ref(''),forceUnknown=ref(false)
-const ordinaryAllowed=computed(()=>!monthClosing.value&&authority.capture().writable&&authority.capture().verified&&verifiedPreview.value?.closed_state?.closed===false&&verifiedPreview.value?.can_close===true)
+const ordinaryAllowed=computed(()=>!monthClosing.value&&authority.capture().writable&&authority.capture().verified&&verifiedPreview.value?.closed_state?.closed===false&&(verifiedPreview.value?.can_close===true||needsProjectCloseConfirmation(verifiedPreview.value)))
 const actualMoveId=id=>Number.isInteger(id)&&id>0
 function validatedForce(data){
  const review=data?.force_review
@@ -124,8 +124,8 @@ function syncCards(data) {
   verifiedPreview.value=data
   closedLabel.value = data.closed_state?.label || '未知'
   closedColor.value = data.closed_state?.closed ? undefined : 'warning'
-  canCloseLabel.value = data.can_close ? '可执行' : '存在阻断'
-  canCloseColor.value = data.can_close ? undefined : 'danger'
+  canCloseLabel.value = data.can_close ? '可执行' : needsProjectCloseConfirmation(data)?'待确认项目成本':'存在阻断'
+  canCloseColor.value = data.can_close ? undefined : needsProjectCloseConfirmation(data)?'warning':'danger'
 }
 
 async function handleMonthClose(force=false) {
@@ -160,7 +160,7 @@ async function handleMonthClose(force=false) {
     const notice=monthCloseResultMessage(selectedPeriod,actual||{})
     if(force){
       const after=validatedForce(actual),changed=after?.original_move_ids&&[...review.original_move_ids].sort((a,b)=>a-b).join(',')!==[...after.original_move_ids].sort((a,b)=>a-b).join(',')
-      if(data?.closed_state?.closed===true&&actual?.closed_state?.closed===true&&changed){ElMessage.success('已读回新结转与当前已关期间');forceUnknown.value=false;forceReason.value=''}
+      if(data?.closed_state?.closed===true&&actual?.closed_state?.closed===true&&after?.account_period_id===data.account_period_id&&changed){ElMessage.success('已读回新结转与当前已关期间');forceUnknown.value=false;forceReason.value=''}
       else{forceUnknown.value=true;ElMessage.warning('已关状态本身不足以证明重结成功；请重新核实原结转与当前凭证。')}
     }else if(notice.type==='success')ElMessage.success(notice.text)
     else ElMessage.warning(notice.text)

@@ -154,6 +154,18 @@ def test_map_cites_only_real_tools(tool_names, map_module):
     }
     cited = set(re.findall(r"`([^`\n]+)`", map_module.PROSE))
 
+    # `basis` is not a tool name: it is a mandatory, nonempty real-evidence
+    # input to this specifically named tool. If the runtime contract changes or
+    # the prose loses its association, the reference must fail rather than hide.
+    from mcp_server import tools
+    switch = next(t for t in tools.TOOL_TEMPLATES if t["name"] == "switch_taxpayer_type")
+    schema = switch["inputSchema"]
+    assert "basis" in schema["required"]
+    assert schema["properties"]["basis"]["type"] == "string"
+    assert schema["properties"]["basis"]["minLength"] >= 1
+    assert re.search(r"`switch_taxpayer_type`[^\n]*`basis`", map_module.PROSE)
+    allowed.add("basis")
+
     unknown = sorted(cited - allowed - tool_names)
     assert not unknown, f"地图里点名了不存在的工具或未登记的词：{unknown}"
 

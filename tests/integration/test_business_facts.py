@@ -98,13 +98,69 @@ def test_personal_advance_is_a_specific_todo_and_reimbursement_is_derived(client
     assert '已偿还 113.00' in item['source_detail']
 
 
-def test_usage_status_is_derived_without_manual_record(client):
+def _classified_opening(client, db, product_id, unit_cost):
+    """One actual posted opening unit proves the inventory classification.
+
+    A new product/explicit cost alone is not proof of its inventory account.
+    Keep the subsequent real stocktake in these tests.
+    """
+    from decimal import Decimal
+    from helpers import get_account_id
+    from models import StockMove
+    from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+    from services.general_ledger_identity import get_existing_ledger_id
+
+    amount = Decimal(str(unit_cost))
+    response = client.post('/api/opening-balances', json={
+        "date": "2026-01-01", "cash_balance": "0", "bank_balance": "0",
+        "bank_items": [], "accounts_receivable": "0", "inventory_value": str(amount),
+        "fixed_assets_original": "0", "accumulated_depreciation": "0",
+        "intangible_assets_original": "0", "accumulated_amortization": "0",
+        "accounts_payable": "0", "tax_payable": "0", "long_term_borrowings": "0",
+        "paid_in_capital": str(amount), "retained_earnings": "0", "force": False,
+        "items": [{"product_id": product_id, "quantity": 1, "unit_cost": str(amount)}],
+    }, headers=headers())
+    assert response.status_code == 200, response.text
+    opening_id = response.json()['data']['id']
+    assert response.json()['entity_id'] == opening_id
+    db.rollback()
+    account_id = get_account_id()
+    ledger_id = get_existing_ledger_id(db, account_id)
+    stock = db.query(StockMove).filter_by(account_id=account_id, product_id=product_id,
+                                         source_type='product_opening').one()
+    assert stock.source_id == opening_id and stock.quantity_l1 == 1
+    assert stock.total_cost_l2 == amount
+    voucher = db.query(AccountMove).filter_by(ledger_id=ledger_id, source_type='opening_balance',
+                                               source_id=opening_id, state='posted').one()
+    lines = {account.code: (line.debit_l2, line.credit_l2)
+             for line, account in db.query(AccountMoveLine, LedgerAccount).join(
+                 LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+                 AccountMoveLine.move_id == voucher.id).all()}
+    assert lines == {'1405': (amount, Decimal('0')), '3001': (Decimal('0'), amount)}
+    db.rollback()
+
+
+def test_usage_status_is_derived_without_manual_record(client, db):
     """没有人工记录的商品也要按库存流水显示领用状态，不能只显示已记录项。"""
     product_id, _ = api_create_product(client, headers(), name='虚构无记录材料')
-    adjust = client.put(f'/api/inventory/{product_id}', json={
+    payload = {
         'quantity': 3, 'adjust_date': '2026-09-20', 'reason': '期初盘点',
-        'unit_cost': 10}, headers=headers())
+        'idempotency_key': 'fact-usage-derived-opening', 'unit_cost': 10}
+    journal_before = client.get('/api/finance/journal/moves', headers=headers()).json()
+    rejected = client.put(f'/api/inventory/{product_id}', json=payload, headers=headers())
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()['error']['code'] == 'TRUTH_SOURCE_FIELD_MISSING'
+    assert rejected.json()['error']['data']['field'] == 'inventory_account_code'
+    assert client.get('/api/finance/journal/moves', headers=headers()).json() == journal_before
+    from models import StockMove
+    from helpers import get_account_id
+    db.rollback()
+    assert db.query(StockMove).filter_by(account_id=get_account_id(), product_id=product_id).count() == 0
+    db.rollback()
+    _classified_opening(client, db, product_id, 10)
+    adjust = client.put(f'/api/inventory/{product_id}', json=payload, headers=headers())
     assert adjust.status_code == 200, adjust.text
+    assert adjust.json()['quantity'] == 3
 
     listing = facts(client)
     item = next(row for row in listing['confirmed']
@@ -115,16 +171,19 @@ def test_usage_status_is_derived_without_manual_record(client):
     assert '净数量 3 件' in item['source_detail']
 
 
-def test_usage_status_prefers_stock_flow_and_shows_conflict_without_merging(client):
+def test_usage_status_prefers_stock_flow_and_shows_conflict_without_merging(client, db):
     product_id, _ = api_create_product(client, headers(), name='虚构备用维修材料')
+    _classified_opening(client, db, product_id, 10)
     adjust = client.put(f'/api/inventory/{product_id}', json={
-        'quantity': 2, 'adjust_date': '2026-09-20', 'reason': '期初盘点', 'unit_cost': 10}, headers=headers())
+        'quantity': 2, 'adjust_date': '2026-09-20', 'reason': '期初盘点',
+        'idempotency_key': 'fact-usage-conflict-opening', 'unit_cost': 10}, headers=headers())
     assert adjust.status_code == 200, adjust.text
+    assert adjust.json()['quantity'] == 2
 
     recorded = client.post('/api/business-facts', json={
         'as_of': AS_OF, 'subject_type': 'product', 'subject_id': product_id, 'fact_kind': 'usage',
         'value': '备用', 'source_type': 'user_statement',
-        'source_detail': '用户 2026-10-26 口述：材料仍在公司，留作以后维修'}, headers=headers())
+        'source_detail': '用户 2026-10-26 口述：材料仍在公司，留作以后维修', 'confirmed': True}, headers=headers())
     assert recorded.status_code == 200, recorded.text
     item = recorded.json()['fact']
     assert item['value'] == '备用'
@@ -137,7 +196,7 @@ def test_usage_status_prefers_stock_flow_and_shows_conflict_without_merging(clie
     conflicting = client.post('/api/business-facts', json={
         'as_of': AS_OF, 'subject_type': 'product', 'subject_id': product_id, 'fact_kind': 'usage',
         'value': '已领用', 'source_type': 'screenshot',
-        'source_detail': '虚构截图显示材料已出库'}, headers=headers())
+        'source_detail': '虚构截图显示材料已出库', 'confirmed': True}, headers=headers())
     assert conflicting.status_code == 200, conflicting.text
     conflict = conflicting.json()['fact']
     assert conflict['value'] == '待核对'
@@ -154,7 +213,7 @@ def test_unconfirmed_fact_is_separated_and_source_is_required(client):
     product_id, _ = api_create_product(client, headers(), name='虚构未确认材料')
     missing_source = client.post('/api/business-facts', json={
         'as_of': AS_OF, 'subject_type': 'product', 'subject_id': product_id, 'fact_kind': 'usage',
-        'value': '在库', 'source_type': 'user_statement', 'source_detail': '   '}, headers=headers())
+        'value': '在库', 'source_type': 'user_statement', 'source_detail': '   ', 'confirmed': False}, headers=headers())
     assert missing_source.status_code == 422, missing_source.text
     assert missing_source.json()['error']['code'] == 'FACT_INPUT_INVALID'
 
@@ -168,15 +227,24 @@ def test_unconfirmed_fact_is_separated_and_source_is_required(client):
     assert not any(row['subject_id'] == product_id for row in listing['confirmed'])
 
 
-def test_suspected_test_inventory_todo_defers_without_touching_books(client):
+def test_suspected_test_inventory_todo_defers_without_touching_books(client, db):
     product_id, _ = api_create_product(client, headers(), name='虚构测试库存商品')
+    _classified_opening(client, db, product_id, 1000)
     adjust = client.put(f'/api/inventory/{product_id}', json={
-        'quantity': 1, 'adjust_date': '2026-09-15', 'reason': '调整测试，仅隔离验收', 'unit_cost': 1000},
+        'quantity': 2, 'adjust_date': '2026-09-15', 'reason': '调整测试，仅隔离验收',
+        'idempotency_key': 'fact-inventory-todo-opening', 'unit_cost': 1000},
         headers=headers())
     assert adjust.status_code == 200, adjust.text
+    original = adjust.json()['adjustment_receipt']['original_receipt']
+    assert original['product_id'] == product_id
+    assert original['direction'] == 'gain'
+    from decimal import Decimal
+    assert Decimal(original['delta']) == 1 and Decimal(original['amount']) == 1000
+    assert original['transition_voucher_id'] > 0 and adjust.json()['quantity'] == 2
     task = next(row for row in todos(client)['items'] if row['kind'] == 'suspicious_inventory')
     assert task['source']['amount'] == '1000.00'
     assert task['source']['product_id'] == product_id
+    assert task['source']['business_source']['id'] == original['adjustment_id']
     assert '不自动删除' in task['reason']
 
     before = client.get('/api/finance/journal/moves', headers=headers()).json()

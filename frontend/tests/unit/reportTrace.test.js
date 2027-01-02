@@ -24,6 +24,7 @@ const sampleTrace = {
     }],
   }],
   unexplained_balance: '0.00',
+  coverage_status: 'complete', status: 'complete',
   unknowns: [],
   rules: [
     { id: 'ACC-GL-2241', title: '其他应付款列示', status: 'active', gap_reason: '',
@@ -134,7 +135,23 @@ describe('数字解释与说明草稿工具', () => {
 
   it('未解释余额单列，未知不显示为 0', () => {
     expect(unexplainedBalanceText({ unexplained_balance: null })).toContain('待确认')
-    expect(unexplainedBalanceText({ unexplained_balance: '0.00' })).toContain('全部已解释')
+    expect(unexplainedBalanceText(sampleTrace)).toContain('全部已解释')
+    // 旧字段名、缺覆盖事实、空组成项、部分覆盖或矛盾的两个状态，均不等于已解释。
+    for (const trace of [
+      { unexplained_balance: '0.00' },
+      { ...sampleTrace, coverage: 'complete', coverage_status: undefined, status: undefined },
+      { ...sampleTrace, coverage_status: 'unknown', status: 'unknown', components: [] },
+      { ...sampleTrace, coverage_status: undefined, status: 'unknown' },
+      { ...sampleTrace, coverage_status: 'complete', status: 'unknown' },
+      { ...sampleTrace, coverage_status: 'unknown', status: 'complete' },
+      { ...sampleTrace, coverage_status: 'partial', status: 'partial' },
+      { ...sampleTrace, components: [] },
+    ]) {
+      expect(unexplainedBalanceText(trace)).toContain('来源未知，不能视为已解释')
+      expect(unexplainedBalanceText(trace)).not.toContain('全部已解释')
+    }
+    expect(unexplainedBalanceText({ ...sampleTrace, coverage_status: undefined })).toContain('全部已解释')
+    expect(unexplainedBalanceText({ ...sampleTrace, status: undefined })).toContain('全部已解释')
     expect(unexplainedBalanceText({ unexplained_balance: '12.34' }))
       .toContain('单列，不并入组成项合计')
   })
@@ -226,6 +243,8 @@ describe('数字解释与说明草稿工具', () => {
     expect(payload.rule_ids).toEqual([])
     expect(payload.body_plain).toContain('规则待补充：该行规则待补充')
     expect(payload.body_plain).toContain('无逐笔组成项（不能当作 0）')
+    expect(payload.body_plain).toContain('来源未知，不能视为已解释')
+    expect(payload.body_markdown).not.toContain('全部已解释')
     expect(payload.version_id).toBeUndefined()
   })
 })

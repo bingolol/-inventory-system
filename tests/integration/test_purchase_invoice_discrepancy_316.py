@@ -14,6 +14,7 @@ confirmed_business['partner_id'] 两条解析的并集——自动生单在 conf
 用例统一用税额 0 的普通发票：不含税=含税，入库成本无价税分离歧义。
 """
 import uuid
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -24,12 +25,10 @@ from errors import BusinessError, ErrorCode
 from factories import api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
 from test_support.auth import TEST_ADMIN_USERNAME
+from test_support.command_session import signed_in
 from models import Inventory, Invoice, OperationLog, PurchaseInvoiceDiscrepancy, PurchaseOrder
 from models_finance import AccountMove
 from models_todos import TodoDecision
-
-AS_OF = '2026-12-31'
-
 
 def _headers():
     return make_headers(operator="user", account_id=get_account_id())
@@ -90,8 +89,9 @@ def _post_invoice_link_existing(client, *, counterparty_name, product_id, unit_p
     return client.post("/api/invoices/quick", json=payload, headers=_headers())
 
 
-def _todos(client):
-    resp = client.get("/api/business-todos", params={"as_of": AS_OF}, headers=_headers())
+def _todos(client, as_of=None):
+    day = as_of or date.today().isoformat()
+    resp = client.get("/api/business-todos", params={"as_of": day}, headers=_headers())
     assert resp.status_code == 200, resp.text
     return resp.json()["items"]
 
@@ -274,10 +274,11 @@ class TestResolveViaTodoDecision:
         db.expire_all()
         row = _discrepancy_rows(db)[0]
         task_key = f"invoice_discrepancy:{row.id}"
-        task = next(t for t in _todos(client) if t["key"] == task_key)
+        as_of = row.created_at.date().isoformat()
+        task = next(t for t in _todos(client, as_of) if t["key"] == task_key)
 
         saved = client.post("/api/business-todos/decision", json={
-            "key": task_key, "as_of": AS_OF,
+            "key": task_key, "as_of": as_of,
             "expected_fingerprint": task["fingerprint"],
             "expected_revision": task["decision_revision"],
             "action": "resolve_invoice_discrepancy",
@@ -285,7 +286,7 @@ class TestResolveViaTodoDecision:
         }, headers=_headers())
         assert saved.status_code == 200, saved.text
         assert not any(t["key"] == task_key for t in saved.json()["items"])
-        assert not any(t["key"] == task_key for t in _todos(client)), "标记已处理后待办不再出现"
+        assert not any(t["key"] == task_key for t in _todos(client, as_of)), "标记已处理后待办不再出现"
 
         db.expire_all()
         resolved = db.query(PurchaseInvoiceDiscrepancy).filter(
@@ -326,7 +327,7 @@ class TestGuardConfirmedBusinessPartner:
         db.expire_all()
 
         cmd = CreateInvoice(
-            account_id=get_account_id(), operator="user",
+            account_id=get_account_id(), operator=TEST_ADMIN_USERNAME,
             invoice_no=f"INV-CB-{uuid.uuid4().hex[:8]}",
             direction="in", invoice_type="ordinary",
             tax_rate="0.00", amount_without_tax="1000.00",
@@ -342,7 +343,7 @@ class TestGuardConfirmedBusinessPartner:
                                 "tax_amount": "0.00", "input_tax_deducted": False},
             certification_status="n_a",
         )
-        with pytest.raises(BusinessError) as excinfo:
+        with signed_in(db, get_account_id()), pytest.raises(BusinessError) as excinfo:
             dispatch(cmd, db)
         assert excinfo.value.code == ErrorCode.PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH
         assert str(order_id) in excinfo.value.data["matched_order_ids"]

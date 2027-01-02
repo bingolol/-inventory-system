@@ -2,13 +2,23 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from pydantic import AliasPath, BaseModel, Field, computed_field, field_serializer
 
 from enums import INVOICE_DIRECTION_PATTERN, INVOICE_TYPE_PATTERN, ORDER_ACTION_PATTERN
 from .common import BusinessDate
 from .invoice import InvoiceItemCreate
+
+def clean_intake_text(value: Any) -> Optional[str]:
+    """空字符串视为未填写；保留文本内部空白和大小写。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        return value or None
+    return str(value)
+
 
 # 正式入账前必须齐备的票面字段（与任务03方案一致）
 REQUIRED_POSTING_FIELDS = ("invoice_no",

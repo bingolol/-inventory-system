@@ -142,12 +142,13 @@ class AuthGuardMiddleware:
 
         WritePermissionMiddleware 在 AuthGuard 内层且只给写方法开权限，
         GET 被拒时 SecureSession.before_flush 会抛 SECURITY_VIOLATION，
-        所以这里必须用 _bypass_write_guard() 包住提交。
+        此处仅授权本次实际连接写入认证拒绝审计表，不打开业务写权限。
         """
         event_type = _DENIAL_EVENTS.get(code)
         if event_type is None:
             return
-        from middleware.confirm_middleware import _bypass_write_guard
+
+        from sqlalchemy import MetaData
 
         headers = Headers(scope=scope)
         account_id = headers.get("x-account-id")
@@ -160,8 +161,9 @@ class AuthGuardMiddleware:
             ensure_ascii=False)
         db = database.SessionLocal()
         try:
-            with _bypass_write_guard():
-                db.add(models.AuthAuditLog(
+            with database.control_table_write(db.connection(), "auth_audit_logs"):
+                audit_table = models.AuthAuditLog.__table__.to_metadata(MetaData(), schema="main")
+                db.execute(audit_table.insert().values(
                     event_type=event_type, success=False,
                     account_id=int(account_id) if account_id and account_id.isdigit() else None,
                     source_ip=source_ip, user_agent=user_agent, detail=detail))

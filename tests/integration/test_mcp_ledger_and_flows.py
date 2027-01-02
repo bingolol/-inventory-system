@@ -214,6 +214,65 @@ class Test期初余额:
         assert Decimal(str(row.bank_balance_l1)) == Decimal("10000.00")
         assert Decimal(str(row.paid_in_capital_l1)) == Decimal("10000.00")
 
+    def test_opening_correction_mcp_actual_preview_matches_http_and_stale_rejects(self, client, fresh_tables, db, monkeypatch):
+        from tests.integration.test_ledger_identity import _mcp_auth, _physical_snapshot, _sdk
+
+        context = _mcp_auth(db, monkeypatch)
+        own, = [row for row in context["accounts"] if row["id"] == get_account_id()]
+        denied, selected = _sdk("set_current_account", {
+            "account_id": own["id"], "instance_id": context["identity"]["instance_id"],
+            "ledger_uid": own["ledger_uid"],
+        })
+        assert not denied and selected["current_account"]["ledger_uid"] == own["ledger_uid"], selected
+
+        def call(args):
+            denied, result = _sdk("create_opening_balance", args)
+            assert not denied and result["ok"] is True, result
+            return result
+
+        first = call({**OPENING_FIELDS, "bank_balance": "10000", "paid_in_capital": "10000"})
+        old_id = first["result"]["id"]
+        h = make_headers(account_id=get_account_id())
+        target = {**OPENING_FIELDS, "bank_balance": "15000", "paid_in_capital": "15000", "force": True}
+        stale = {**OPENING_FIELDS, "bank_balance": "20000", "paid_in_capital": "20000", "force": True}
+        def snap():
+            db.rollback()
+            return _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
+        before = snap()
+        actual = call({**target, "dry_run": True})
+        delayed = call({**stale, "dry_run": True})
+        http = client.post("/api/opening-balances/preview",
+                           headers=h, json={k: v for k, v in target.items() if k != "force"})
+        assert http.status_code == 200, http.text
+        assert actual["preview_scope"] == delayed["preview_scope"] == "opening_correction"
+        proof = actual["preview"]["review"]
+        stale_proof = delayed["preview"]["review"]
+        assert proof == http.json()["review"]
+        assert proof["expected_current_ids"] == stale_proof["expected_current_ids"] == [old_id]
+        assert actual["preview"]["can_apply"] is delayed["preview"]["can_apply"] is True
+        assert snap() == before
+
+        def confirm(payload, review):
+            return {**payload, "expected_current_ids": review["expected_current_ids"],
+                    "expected_preview_fingerprint": review["expected_preview_fingerprint"]}
+        created = call(confirm(target, proof))
+        assert created["ok"] is True, created
+        assert created["existing_fact_readback"] is False
+        new_id = created["result"]["id"]
+        assert new_id != old_id
+        after = snap()
+        repeated = call(confirm(target, proof))
+        assert repeated["result"]["id"] == new_id
+        assert repeated["existing_fact_readback"] is True and "未重复登记" in repeated["message"]
+        assert snap() == after
+        for payload in (stale, confirm(stale, stale_proof)):
+            denied, refused = _sdk("create_opening_balance", payload)
+            assert denied and refused["error"]["code"] == ErrorCode.OPENING_BALANCE_PREVIEW_STALE.value, refused
+            assert snap() == after
+        active = client.get("/api/opening-balances", headers=h).json()
+        assert [row["id"] for row in active] == [new_id]
+        assert Decimal(str(active[0]["bank_balance"])) == Decimal("15000")
+
     def test_不平衡的期初明确拒绝(self, mcp):
         """资产 ≠ 负债 + 权益时拒绝，不静默落一条不平的期初。"""
         tools, _ = mcp

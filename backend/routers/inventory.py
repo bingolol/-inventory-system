@@ -6,6 +6,8 @@ from database import get_db
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from schemas import PaginatedResponse
+from schemas.inventory_adjustment import InventoryAdjustmentReadOut
+from schemas.action_receipts import InventoryApprovalOut, InventoryReversalOut
 import schemas, crud
 from commands import dispatch, AdjustInventory, ApproveInventoryAdjustment
 from errors import BusinessError, ErrorCode
@@ -131,7 +133,7 @@ def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id:
     )
 
 
-@router.post("/{product_id}/approve")
+@router.post("/{product_id}/approve", response_model=InventoryApprovalOut)
 def approve_inventory_adjustment(product_id: int, data: schemas.InventoryApprove,
                                  account_id: int = Depends(get_account_id),
                                  operator: str = Depends(get_operator),
@@ -148,7 +150,7 @@ def approve_inventory_adjustment(product_id: int, data: schemas.InventoryApprove
     ), db)
 
 
-@router.get("/{product_id}/adjustments/{adj_id}")
+@router.get("/{product_id}/adjustments/{adj_id}", response_model=InventoryAdjustmentReadOut)
 def get_inventory_adjustment(product_id:int,adj_id:int,account_id:int=Depends(get_account_id),db:Session=Depends(get_db)):
     from services.finance_reads import existing_ledger_id
     from services.inventory_adjustment_source import read_by_reference,invalid
@@ -166,7 +168,7 @@ def get_inventory_adjustment_by_key(product_id:int,idempotency_key:str,account_i
     return read_by_reference(db,account_id,ledger,product_id,idempotency_key=idempotency_key)
 
 
-@router.post("/{product_id}/adjustments/{adj_id}/reverse")
+@router.post("/{product_id}/adjustments/{adj_id}/reverse", response_model=InventoryReversalOut)
 def reverse_inventory_adjustment(product_id:int,adj_id:int,data:schemas.order.InventoryReverse,
     account_id:int=Depends(get_account_id),operator:str=Depends(get_operator),db:Session=Depends(get_db)):
     from commands.product_commands import ReverseInventoryAdjustment

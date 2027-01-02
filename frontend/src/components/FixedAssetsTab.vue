@@ -344,7 +344,12 @@ async function showDispose(row){
     const raw=await bankAccountsApi.getBankAccounts(scope.binding)
     if(!sameDispose(scope))return
     const page=decodePage(raw,{label:'处置到账银行'})
-    if(page.items.length!==page.total)throw new Error('银行账户列表未完整核实')
+    if(!Number.isInteger(page.total)||page.items.length!==page.total||
+      new Set(page.items.map(bank=>bank?.id)).size!==page.items.length||
+      !page.items.every(bank=>bank&&Number.isInteger(bank.id)&&bank.id>0&&
+        Number.isInteger(bank.account_id)&&String(bank.account_id)===String(scope.binding._boundAccountId)&&
+        typeof bank.bank_name==='string'&&bank.bank_name.trim()&&
+        typeof bank.account_number==='string'&&bank.account_number.trim()))throw new Error('银行账户列表未完整核实')
     disposeBanks.value=page.items;disposeBanksVerified.value=true
   }catch{/* 正价因缺少真实银行停在待核，零价报废不依赖银行 */}
   finally{if(sameDispose(scope))disposeBanksLoading.value=false}
@@ -358,7 +363,11 @@ async function readPages(scope,read){
     const actual=decodePage(await read({page,page_size:1000}),{label:'处置原单读回'})
     if(!sameDispose(scope)||!Number.isInteger(actual.total)||actual.total<0||(total!==null&&total!==actual.total))throw new Error('读回过程发生变化')
     total=actual.total
-    for(const row of actual.items){if(!row.id||seen.has(row.id))throw new Error('列表来源不稳定');seen.add(row.id);rows.push(row)}
+    for(const row of actual.items){
+      if(!row||!Number.isInteger(row.id)||row.id<=0||seen.has(row.id)||
+        !Number.isInteger(row.account_id)||String(row.account_id)!==String(scope.binding._boundAccountId))throw new Error('列表来源不稳定')
+      seen.add(row.id);rows.push(row)
+    }
     if(rows.length===total)return rows
     if(!actual.items.length||rows.length>total)break
   }
@@ -374,7 +383,7 @@ async function confirmDispose(){
     if(!sameDispose(scope))return
     disposeDialogVisible.value=false
     const assets=await readPages(scope,params=>fixedAssetsApi.getFixedAssets({...params,status:'报废'},scope.binding))
-    const asset=assets.find(row=>row.id===id&&String(row.account_id)===String(scope.binding._boundAccountId))
+    const asset=assets.find(row=>row.id===id&&row.status==='报废')
     let valid=Boolean(asset)&&receipt?.asset_id===id&&Number.isInteger(receipt?.voucher_id)&&receipt.voucher_id>0
       &&(amount===0?receipt.bank_transaction_id===null:Number.isInteger(receipt.bank_transaction_id)&&receipt.bank_transaction_id>0)
     // The product receipt supplies the exact original voucher and bank row. No old
@@ -383,15 +392,21 @@ async function confirmDispose(){
       const voucher=await financeApi.getJournalMove(receipt.voucher_id,scope.binding)
       if(!sameDispose(scope))return
       valid=voucher?.id===receipt.voucher_id&&voucher.source_model==='fixed_asset_disposal'&&voucher.source_id===id
-        &&voucher.state==='posted'&&voucher.is_reversal!==true&&String(voucher.date).slice(0,10)===form.disposal_date
+        &&voucher.state==='posted'&&voucher.is_reversal===false&&typeof voucher.date==='string'&&voucher.date.slice(0,10)===form.disposal_date
     }
     if(amount>0){
       const rows=await readPages(scope,params=>bankTransactionsApi.getBankTransactions(form.bank_account_id,params,scope.binding))
       const matches=rows.filter(row=>String(row.account_id)===String(scope.binding._boundAccountId)&&row.related_entity_type==='fixed_asset_disposal'
         &&row.related_entity_id===id&&row.bank_account_id===form.bank_account_id&&row.transaction_type==='inflow'
         &&row.is_reversed===false)
-      valid=valid&&matches.length===1&&matches[0].id===receipt.bank_transaction_id&&matches[0].source_authority?.voucher_id===receipt.voucher_id&&Math.round(Number(matches[0].amount)*100)===Math.round(amount*100)
-        &&String(matches[0].transaction_date).slice(0,10)===form.disposal_date
+      const match=matches[0],authority=match?.source_authority,refs=authority?.source_refs
+      const actualAmount=match?.amount
+      valid=valid&&matches.length===1&&match.id===receipt.bank_transaction_id&&authority?.status==='linked_document'
+        &&authority.voucher_id===receipt.voucher_id&&Array.isArray(refs)&&refs.length===1
+        &&refs[0]?.entity_type==='fixed_asset_disposal'&&refs[0]?.entity_id===id
+        &&(typeof actualAmount==='number'||(typeof actualAmount==='string'&&actualAmount.trim()!==''))
+        &&Math.round(Number(actualAmount)*100)===Math.round(amount*100)
+        &&typeof match.transaction_date==='string'&&match.transaction_date.slice(0,10)===form.disposal_date
     }
     if(!sameDispose(scope))return
     await loadData()

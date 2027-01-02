@@ -1,10 +1,7 @@
 """#487 跨月退款取消：任一实际写入月份已月结即整单拒绝。
 
-复验报告规格轴 1：
-- 取消命令只声明订单原日期，期间锁只核对订单月份；refund 口径逐笔冲销采用原收付款日期，
-  收付款所在月份已月结时仍会改写已结月份；
-- 口径：执行前核对全部实际写入月份（订单原月 + 每笔将被冲销收付款的原日期所在月），
-  任一已月结就整单拒绝，拒绝后库存、资金、凭证、期间均不变。
+取消和红票不得推断已经发生资金退款。独立冲销须核对真实收付款原日期；
+任何实际写入月份已月结均须拒绝，库存、资金、凭证、期间均不变。
 """
 import uuid
 from decimal import Decimal
@@ -108,8 +105,11 @@ class TestCrossMonthRefundCancelRejected:
     def test_销售_两月均月结_只重开6月_网页改状态与专用入口均拒绝(self, client, db):
         sale_id, receipt_id = _seed_sale_with_july_receipt(client)
         _close(client, "2026-06")
-        _close(client, "2026-07")
+        # Legitimate setup: reopen the latest closed month before closing July.
+        # The refund guard must still cover July even though June is open.
         _reopen(client, "2026-06")
+        _close(client, "2026-07")
+        assert _preview(client, "2026-06")["closed"] is False
         assert _preview(client, "2026-07")["closed"] is True
         before = _snapshot(db)
 
@@ -136,8 +136,12 @@ class TestCrossMonthRefundCancelRejected:
     def test_采购_两月均月结_只重开6月_网页改状态与专用入口均拒绝(self, client, db):
         purchase_id, payment_id = _seed_purchase_with_july_payment(client)
         _close(client, "2026-06")
-        _close(client, "2026-07")
+        # Legitimate setup: reopen the latest closed month before closing July.
+        # The refund guard must still cover July even though June is open.
         _reopen(client, "2026-06")
+        _close(client, "2026-07")
+        assert _preview(client, "2026-06")["closed"] is False
+        assert _preview(client, "2026-07")["closed"] is True
         before = _snapshot(db)
 
         put = client.put(f"/api/purchases/{purchase_id}", headers=H,
@@ -271,7 +275,7 @@ class TestOpenMonthRefundCancelStillWorks:
 class TestRedInvoiceCascadeCrossMonth:
     """同类排查：红票整单级联逐笔冲红收款同样按原收款日期写入，不得改写已月结的收款月份。"""
 
-    def test_红票级联冲红收款不改写已结的收款月份(self, client, db):
+    def test_红票不推断退款且独立冲收款不改写已结月份(self, client, db):
         product_id, _ = api_create_product(client, H, track_inventory=False)
         customer_id, _ = api_create_customer(client, H)
         name = client.get(f"/api/customers/{customer_id}", headers=H).json()["name"]
@@ -326,9 +330,21 @@ class TestRedInvoiceCascadeCrossMonth:
         assert db.get(models.Invoice, red_id).review_status_l1 == "confirmed"
         before = _snapshot(db)
 
+        # A later no-line red invoice cannot authorize a whole-order mirror
+        # or an inferred cash refund. Reject it without touching the receipt.
         resp = client.post(f"/api/invoices/{invoice.id}/reverse",
                            json={"red_invoice_id": red_id, "reason": "开票错误"}, headers=H)
-        assert resp.status_code == 409, resp.text
-        assert _error(resp)["code"] == "PERIOD_CLOSED"
+        assert resp.status_code == 422, resp.text
+        assert _error(resp)["code"] == "VALIDATION_ERROR"
+        assert "缺少原发票行" in _error(resp)["data"]["details"]
+        db.expire_all()
+        assert _snapshot(db) == before
+
+        # The separate actual receipt reversal must enforce its original
+        # closed month rather than silently changing the closed cash record.
+        receipt_id = field(receipt.json(), "entity_id")
+        reverse = client.post(f"/api/receipts/{receipt_id}/reverse", headers=H)
+        assert reverse.status_code == 409, reverse.text
+        assert _error(reverse)["code"] == "PERIOD_CLOSED"
         db.expire_all()
         assert _snapshot(db) == before

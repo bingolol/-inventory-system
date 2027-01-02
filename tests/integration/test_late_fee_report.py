@@ -1,10 +1,12 @@
 """税收滞纳金报表明细：个人垫付入口、第 24/29 行与下钻来源。"""
 from datetime import date
 from decimal import Decimal
+from collections import Counter
 
 import models
 from helpers import get_account_id, make_headers
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from tests.integration.test_bank_source_convergence import _snap
 
 HEADERS = make_headers(operator="user", account_id=get_account_id())
 
@@ -89,13 +91,47 @@ def test_personal_advance_late_fee_feeds_line_29_and_trace(client):
     assert trace24["components"]
 
 
-def test_reversed_late_fee_keeps_zero_but_traceable(client):
+def test_reversed_late_fee_keeps_zero_but_traceable(client, db):
     created = _create_advance(client, advance_date="2026-09-10")
     assert created.status_code == 200, created.text
     advance_id = created.json()["data"]["id"]
+    advance = db.get(models.PersonalAdvance, advance_id)
+    original = db.query(AccountMove).filter_by(
+        source_type="personal_advance", source_id=advance_id, state="posted", is_reversal=False,
+    ).one()
+    original_id, ledger_id = original.id, original.ledger_id
+    original_date = date(2026, 9, 10)
+    assert advance.advance_date_l1.date() == original.date_l1 == original_date
+    assert advance.settled_entity_id is None and not advance.is_reversed
+    original_lines = Counter((line.ledger_account_id, line.debit_l2, line.credit_l2)
+                             for line in original.line_ids)
+    assert original_lines
+    bank_count = db.query(models.BankTransaction).count()
     reversed_response = client.post(f"/api/personal-advances/{advance_id}/reverse",
                                     headers=HEADERS)
     assert reversed_response.status_code == 200, reversed_response.text
+    result = reversed_response.json()
+    assert result["success"] and result["data"]["is_reversed"]
+    assert result["entity_id"] == advance_id
+    db.expire_all()
+    reloaded = db.get(models.PersonalAdvance, advance_id)
+    reversal = db.query(AccountMove).filter_by(
+        ledger_id=ledger_id, source_type="personal_advance", source_id=advance_id,
+        state="posted", is_reversal=True,
+    ).one()
+    assert reloaded.is_reversed and reloaded.reversed_at is not None and reloaded.amount_l1 == Decimal("3.98")
+    assert db.get(AccountMove, original_id).state == "posted"
+    assert reversal.id == result["changes"]["reversal_voucher_id"]
+    assert reversal.reversed_entry_id == original_id and reversal.date_l1 == original_date
+    assert Counter((line.ledger_account_id, line.debit_l2, line.credit_l2) for line in reversal.line_ids) == Counter({
+        (account, credit, debit): count for (account, debit, credit), count in original_lines.items()
+    })
+    assert db.query(models.BankTransaction).count() == bank_count
+    before_repeat = _snap(db)
+    repeat = client.post(f"/api/personal-advances/{advance_id}/reverse", headers=HEADERS)
+    assert repeat.status_code == 422, repeat.text
+    assert repeat.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert _snap(db) == before_repeat
 
     report = _report(client)
     row24 = _row(report, "income_statement", 24)

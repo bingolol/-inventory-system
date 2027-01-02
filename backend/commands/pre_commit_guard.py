@@ -3,6 +3,9 @@
 分层：uow 在底层不能依赖 services/rules/crud；这里由命令层组合各下层能力，
 导入本模块即完成注册（commands/base.py 导入，dispatch 与 API 进程均生效）。
 """
+from typing import Optional
+from sqlalchemy.orm import Session
+from services.pre_commit_checks import TOUCHED_KEY
 from crud.base import log_op
 import uow
 from commands.pre_commit_snapshot import read_affected_l4_snapshot
@@ -46,3 +49,20 @@ def _record_rejection(db, error) -> None:
 
 
 uow.register_commit_guard(_guard, _record_rejection)
+
+
+def run_pre_commit_checks(db: Session, snapshot: Optional[dict] = None) -> Optional[dict]:
+    """读取受影响范围并交给规则入口；无写入对象则跳过。
+
+    正常提交路径由命令层接线（commands/pre_commit_guard.py）读取 L4 快照后调用；
+    直接调用时缺快照会由规则入口报违规（不静默放行）。
+    """
+
+    touched = db.info.get(TOUCHED_KEY)
+    if not touched:
+        return None
+    affected = build_affected(db, touched)
+    if not has_affected_objects(affected):
+        return None
+    enforce_pre_commit(db, affected, snapshot=snapshot)
+    return affected

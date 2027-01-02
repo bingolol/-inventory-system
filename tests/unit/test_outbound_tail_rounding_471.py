@@ -144,7 +144,7 @@ def test_actual_movement_amount_cannot_be_replaced_by_inconsistent_cache_average
 def test_fractional_outbound_never_truncates_physical_integer_quantity(db):
     product = _seed(db, 2, Decimal("10.005000"), Decimal("20.01"))
     with pytest.raises(BusinessError) as exc:
-        InventoryEngine(db).prepare_outbound_cost(1, product, Decimal("0.5"))
+        InventoryEngine(db).prepare_outbound_cost(1, product, Decimal("0.5"), move_date=datetime(2026, 6, 20))
     assert exc.value.code == ErrorCode.INVENTORY_COST_BASIS_INVALID
     assert db.query(StockMove).count() == 1
     assert db.query(Inventory).one().quantity_l4 == 2

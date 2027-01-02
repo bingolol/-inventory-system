@@ -5,7 +5,7 @@ import pytest
 
 import models
 from helpers import get_entity_id, uniq
-from tests.integration.test_cash_entry_parity import HEADERS
+from tests.integration.test_cash_entry_parity import HEADERS, authenticated_cash_mcp  # noqa: F401
 from tests.integration.test_mcp_ai_payment_funding import _invoke, _snapshot, scenario  # noqa: F401
 
 _LEGACY_UNIX_SECONDS = int(datetime(2026, 9, 10, 12, tzinfo=timezone.utc).timestamp())

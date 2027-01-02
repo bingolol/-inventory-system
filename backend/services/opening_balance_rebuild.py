@@ -17,8 +17,9 @@ from sqlalchemy import func, or_
 
 import models
 from account_codes import BANK_DEPOSITS, INVENTORY_GOODS
-from crud.finance.opening_balances import OPENING_CREDITS, OPENING_DEBITS
-from enums import SOURCE_REF_TYPE_LABELS
+from crud.base import require_explicit_operator
+from domain.opening_entries import OPENING_CREDITS, OPENING_DEBITS, OPENING_FIELDS
+from enums import AccountMoveState, SOURCE_REF_TYPE_LABELS
 from errors import BusinessError, ErrorCode
 from models import OpeningBalance, StockMove
 from models_finance import AccountMove, AccountMoveLine, AccountPeriod, LedgerAccount
@@ -75,10 +76,6 @@ def affected_periods(old_openings: list[OpeningBalance], new_date: date) -> list
     return [month.strftime("%Y-%m") for month in _month_starts(start, end)]
 
 
-_OPENING_AMOUNT_FIELDS = tuple(
-    field for _code, field in (*OPENING_DEBITS, *OPENING_CREDITS))
-
-
 def _money_text(value) -> Optional[str]:
     if value is None:
         return None
@@ -92,11 +89,11 @@ def _qty_text(value) -> Optional[str]:
 
 
 def _values_from_cmd(cmd) -> dict:
-    return {field: getattr(cmd, field) for field in _OPENING_AMOUNT_FIELDS}
+    return {field: getattr(cmd, field) for field in OPENING_FIELDS}
 
 
 def _values_from_opening(opening: OpeningBalance) -> dict:
-    return {field: getattr(opening, f"{field}_l1") for field in _OPENING_AMOUNT_FIELDS}
+    return {field: getattr(opening, f"{field}_l1") for field in OPENING_FIELDS}
 
 
 def _totals_from_values(values: dict) -> dict:
@@ -173,7 +170,7 @@ def list_active_opening_balances(db, account_id: int) -> list[OpeningBalance]:
 
 def _closed_period_labels(db, account_id: int, start_date: date,
                           end_hint: Optional[date] = None) -> list[str]:
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     from services.accounting_periods import is_period_closed
 
     ledger_id = get_existing_ledger_id(db, account_id)
@@ -199,7 +196,7 @@ def _closed_period_labels(db, account_id: int, start_date: date,
 def analyze_opening_impact(db, account_id: int, openings: list[OpeningBalance],
                            new_date: Optional[date] = None) -> Optional[dict]:
     """旧期初是否已影响后续业务；有影响则返回影响范围，没有返回 None。"""
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
 
     if not openings:
         return None
@@ -323,7 +320,7 @@ def _describe_line_diff(expected: dict, actual: dict) -> str:
 
 def verify_opening_ledger(db, account_id: int, opening: OpeningBalance) -> list[dict]:
     """核对单条未冲红期初的总账凭证：恰好一张正向凭证、未冲红、日期与分录一致。"""
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
 
     mismatches = []
     ledger_id = get_existing_ledger_id(db, account_id)
@@ -564,7 +561,7 @@ def collect_rebuild_state(db, account_id: int, active_openings: list[OpeningBala
     bank_accounts 与 pre_bank_balances 由出口层（命令/路由，L4 读取声明所在处）传入，
     服务层不直接读 BankAccount.balance_l4。
     """
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
 
     mismatches = verify_openings_before_rebuild(db, account_id, active_openings)
     old_bank_sum = sum(
@@ -616,7 +613,7 @@ def collect_rebuild_state(db, account_id: int, active_openings: list[OpeningBala
 
 def ledger_net_for_code(db, account_id: int, code: str) -> Decimal:
     """账套某科目全部已过账分录的净额（借 - 贷）。"""
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
 
     ledger_id = get_existing_ledger_id(db, account_id)
     if ledger_id is None:
@@ -638,7 +635,7 @@ def ledger_net_for_code(db, account_id: int, code: str) -> Decimal:
 
 def stock_aggregates(db, account_id: int) -> dict[int, tuple[Decimal, Decimal]]:
     """按商品聚合全部库存流水（数量、金额），取唯一 L2 聚合入口。"""
-    from reports.inventory import stock_components
+    from domain.stock_valuation import stock_components
 
     moves = db.query(StockMove).filter(
         StockMove.account_id == account_id,
@@ -648,9 +645,10 @@ def stock_aggregates(db, account_id: int) -> dict[int, tuple[Decimal, Decimal]]:
 
 
 def reverse_opening_stock_moves(db, account_id: int, opening: OpeningBalance,
-                                operator: str = "user") -> int:
+                                operator: str) -> int:
     """冲红旧期初的逐商品库存流水，返回冲红的流水条数。"""
     from engine_inventory import InventoryEngine
+    require_explicit_operator(operator)
 
     moves = db.query(StockMove).filter(
         StockMove.account_id == account_id,
@@ -691,7 +689,7 @@ def verify_rebuild_result(db, account_id: int, old_openings: list[OpeningBalance
                           old_bank_sum: Decimal, new_bank: Decimal,
                           old_inventory_sum: Decimal, new_inventory: Decimal) -> list[dict]:
     """重建后复核：旧期初凭证/库存已冲红、新期初凭证/库存成对、总账与逐商品库存对得上。"""
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     from rules.runtime_checks import enforce_rules
 
     mismatches = []
@@ -924,7 +922,7 @@ def _opening_source_net_until(db, ledger_id: int, code: str, month_end: date) ->
 def verify_affected_months(db, account_id: int, old_openings: list[OpeningBalance],
                            new_opening: OpeningBalance) -> list[dict]:
     """更正后逐月复核：旧期初与原冲红凭证相互抵消，新期初从生效月起只计一次。"""
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
 
     ledger_id = get_existing_ledger_id(db, account_id)
     if ledger_id is None:
@@ -952,13 +950,86 @@ def verify_affected_months(db, account_id: int, old_openings: list[OpeningBalanc
     return mismatches
 
 
+def opening_correction_review(db, account_id, cmd, openings, item_plan, bank_plan):
+    """Bind the exact writable target to the verified same-ledger old source facts.
+
+    Called after existing full original-source validation by both read preview
+    and command, never as an independent posting rule or a cached authority.
+    """
+    import json
+    from domain.idempotency_keys import fingerprint
+    from services.general_ledger_identity import get_existing_ledger_id
+    from services.opening_bank_allocations import read_allocations
+
+    account = db.query(models.Account).filter_by(id=account_id).one_or_none()
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if not account or not account.ledger_uid or ledger_id is None or not openings:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                            data={"details": "期初更正缺少已核的账套、总账或活动原件"})
+
+    def number(value):
+        if value is None:
+            return None
+        decimal = to_decimal(value)
+        return format(decimal.normalize() if decimal else Decimal(0), "f")
+
+    sources = []
+    for opening in openings:
+        vouchers = db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.source_type == EntityType.OPENING_BALANCE.value,
+            AccountMove.source_id == opening.id,
+            AccountMove.state == AccountMoveState.POSTED,
+            AccountMove.is_reversal.is_(False),
+        ).all()
+        if opening.account_id != account_id or opening.is_reversed or len(vouchers) != 1:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                                data={"details": "期初更正原件与实际已过账凭证不一致"})
+        voucher = vouchers[0]
+        lines = db.query(AccountMoveLine).filter_by(move_id=voucher.id).order_by(AccountMoveLine.id).all()
+        stock = db.query(StockMove).filter_by(
+            account_id=account_id, source_type=EntityType.PRODUCT_OPENING.value,
+            source_id=opening.id,
+        ).order_by(StockMove.id).all()
+        sources.append({
+            "id": opening.id,
+            "date": opening.date_l1.isoformat(),
+            "values": {name: number(getattr(opening, name + "_l1")) for name in OPENING_FIELDS},
+            "bank_status": opening.bank_allocation_status,
+            "bank_items": [(row.id, row.bank_account_id, number(row.amount_l1))
+                           for row in read_allocations(db, opening)],
+            "voucher": (voucher.id, voucher.date_l1.isoformat(),
+                        [(line.id, line.ledger_account_id, number(line.debit_l2), number(line.credit_l2))
+                         for line in lines]),
+            "stock": [(row.id, row.product_id,
+                       row.move_date_l1.isoformat() if row.move_date_l1 is not None else None,
+                       number(row.quantity_l1), number(row.unit_cost_l2), number(row.total_cost_l2))
+                      for row in stock],
+        })
+    identity = (account_id, account.ledger_uid, account.lifecycle_revision, ledger_id)
+    target = {
+        "date": cmd.date,
+        "values": {name: number(getattr(cmd, name)) for name in OPENING_FIELDS},
+        "items": sorted((pid, qty, number(cost)) for pid, qty, cost in item_plan),
+        "bank_items": sorted((fact.bank_account_id, number(fact.amount)) for fact in bank_plan),
+    }
+    facts = {"identity": identity, "sources": sources, "target": target}
+    canonical = json.dumps(facts, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return {
+        "account_id": account_id,
+        "ledger_uid": account.ledger_uid,
+        "expected_current_ids": [opening.id for opening in openings],
+        "expected_preview_fingerprint": fingerprint("opening-preview", [canonical]),
+    }
+
+
 def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
                                pre_bank_balances: dict[int, Decimal]) -> dict:
     """期初更正前后影响预览（只读）：不落库、不写日志，判断与正式提交共用同一入口。
 
     bank_accounts 与 pre_bank_balances 由路由（L4 读取声明所在处）传入。
     """
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     from services.accounting_periods import is_period_closed, period_label
     from services.opening_balance_lock import posted_business_move_count
 
@@ -977,7 +1048,7 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
     new_bank = _q2(cmd.bank_balance)
     new_inventory = _q2(cmd.inventory_value)
 
-    if all(_q2(values[field]) == Decimal("0") for field in _OPENING_AMOUNT_FIELDS):
+    if all(_q2(values[field]) == Decimal("0") for field in OPENING_FIELDS):
         blocked_reasons.append({
             "kind": "validation",
             "code": ErrorCode.OPENING_BALANCE_REQUEST_INVALID.value,
@@ -1091,7 +1162,7 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
             })
         old_stock_qty, old_stock_value = _old_opening_stock_totals(
             db, account_id, active_openings)
-        before_values = {field: Decimal("0") for field in _OPENING_AMOUNT_FIELDS}
+        before_values = {field: Decimal("0") for field in OPENING_FIELDS}
         before_totals = {
             "total_assets": Decimal("0"),
             "total_liabilities": Decimal("0"),
@@ -1099,7 +1170,7 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
         }
         for opening in active_openings:
             opening_values = _values_from_opening(opening)
-            for field in _OPENING_AMOUNT_FIELDS:
+            for field in OPENING_FIELDS:
                 before_values[field] += to_decimal(opening_values[field])
             opening_totals = _totals_from_values(opening_values)
             for key in before_totals:
@@ -1198,6 +1269,8 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
         "total_liabilities": _money_text(totals["total_liabilities"]),
         "total_equity": _money_text(totals["total_equity"]),
         "existing_openings": existing_openings,
+        "review": opening_correction_review(db, account_id, cmd, active_openings, item_plan, new_bank_plan)
+        if can_apply and active_openings else None,
         "before": before,
         "after": after,
         "changes": changes,

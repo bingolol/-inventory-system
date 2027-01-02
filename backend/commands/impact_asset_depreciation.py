@@ -1,8 +1,9 @@
 """Dated fixed-asset depreciation fact and exact per-asset child orchestration."""
 from decimal import Decimal
 
+from enums import AccountMoveState
 import models
-from commands.impact_bank import _bank_journal_permits, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -23,12 +24,12 @@ def _original_voucher(db, scope, dep, day, engine_type=FixedAssetEngine):
     from commands.impact_runtime import verify_gl_ownership
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
     rows = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id, source_type=engine_type.depreciation_source_model,
-        source_id=dep.id, is_reversal=False, state="posted").all()
+        source_id=dep.id, is_reversal=False, state=AccountMoveState.POSTED).all()
     if len(rows) != 1 or rows[0].date_l1 != day:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
                             data={"details": "原折旧记录缺少唯一同账套同期间凭证，不得显示重复成功"})
     if db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id, reversed_entry_id=rows[0].id,
-                                         is_reversal=True, state="posted").first() is not None:
+                                         is_reversal=True, state=AccountMoveState.POSTED).first() is not None:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
                             data={"details": "原折旧已存在冲红历史，现有折旧事实状态不足以自动重放"})
     return rows[0]
@@ -45,7 +46,7 @@ def _resolve(cmd,db,scope,engine_type=FixedAssetEngine):
         parent=db.info.get(IMPACT_FRAME_KEY)
         if parent is None or type(parent.cmd).__name__!='MonthEndClose' or parent.plan.scope!=scope or parent.cmd.period!=cmd.period or cmd.asset_id not in parent.cmd._month_asset_targets[1]:
             raise invalid('无形资产摊销只能由正式同账同属期的月结实际资产子命令执行')
-    from commands.fixed_asset_commands import _validate_depreciation_period
+    from services.fixed_asset_facts import _validate_depreciation_period
     _validate_depreciation_period(cmd.period)
     day = period_end_date(cmd.period)
     eng = engine_type(db, scope.account_id)
@@ -80,7 +81,7 @@ def _resolve(cmd,db,scope,engine_type=FixedAssetEngine):
             relation_slots=(EntityType.DEPRECIATION.value,), expected_attrs=(("entity_type", EntityType.DEPRECIATION.value),
             ("operation", "create")), min_count=1, max_count=1),
     ]
-    permits.extend(_bank_journal_permits(db, scope, day, financial_type=EntityType.DEPRECIATION,
+    permits.extend(journal_layout_permits(db, scope, day, financial_type=EntityType.DEPRECIATION,
         source_type=SOURCE, source_slot="depreciation",
         source_payload=eng.depreciation_source(asset, cmd.period, amount)))
     return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, frozenset({day}), tuple(permits), slots,
@@ -115,7 +116,7 @@ def _observe(db,records,scope,engine_type=FixedAssetEngine):
     SOURCE=engine_type.depreciation_source_model
     accumulated=engine_type.accumulated_attr
     common = tuple(r for r in records if r.get("table") not in (ASSET, DEP, "audit_logs"))
-    writes, violations = observe_bank_posting(db, common, scope,
+    writes, violations = observe_journal_posting(db, common, scope,
         source_models={SOURCE:(engine_type.depreciation_model,DEP)},
         audit_targets={EntityType.DEPRECIATION.value:DEP})
     writes, violations = list(writes), list(violations)
@@ -171,7 +172,7 @@ INTANGIBLE_AMORTIZATION_IMPACT=ImpactDecl(
 
 
 def batch_targets(db, account_id, period):
-    from commands.fixed_asset_commands import _validate_depreciation_period
+    from services.fixed_asset_facts import _validate_depreciation_period
     _validate_depreciation_period(period)
     eng = FixedAssetEngine(db, account_id)
     return [entry["asset_id"] for entry in eng.preview_batch_depreciate(period)

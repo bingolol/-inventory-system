@@ -45,9 +45,9 @@ UPDATE account_moves SET state='posted' WHERE id=100;
 """
 
 # 申报快照旧口径 100，属期内销项发票票面税额 120 → plan 判 diff（proposed=120）。
+# 旧申报/发票是合成历史记录；账套由正式首启分配身份、编号和总账，
+# 不通过裸INSERT造账套或猜测总账归属。回填只校验原申报及票面来源。
 SEED_VAT = """
-INSERT INTO accounts (id, name, type, code, taxpayer_type_l3, urban_tax_rate_tier_l3)
-  VALUES (1, '测试账套', 'company', 'test-282', 'small_scale', 'city');
 INSERT INTO vat_declarations (id, account_id, period, taxpayer_type, output_tax_l1,
   period_start, period_end, verification_status)
   VALUES (1, 1, '2026-01', 'small_scale', 100.00, '2026-01-01', '2026-01-31', 'pending');
@@ -76,13 +76,32 @@ def ws_env(tmp_path):
     return root, env
 
 
-def _bootstrap(root: Path, env: dict, seed_sql: str) -> None:
-    """独立子进程里 init_db 建全表 + 裸 SQL 播种（ORM 写被守卫拦，夹具走 SQL）。"""
+def _bootstrap(root: Path, env: dict, seed_sql: str, *, bootstrap_company: bool = False) -> None:
+    """隔离库正式首启（如需账套），再播种旧版需迁移的实际历史字段。"""
+    account_setup = (
+        "from main import app\n"
+        "from test_support.http_client import IsolatedTestClient\n"
+        "with IsolatedTestClient(app, token_provider=False, headers={'X-Operator': 'user'}) as client:\n"
+        "    before = client.get('/api/auth/bootstrap-status')\n"
+        "    assert before.status_code == 200 and before.json()['can_bootstrap'], before.text\n"
+        "    created = client.post('/api/auth/register', json={'username': 'migration-admin', "
+        "'password': 'migration-admin-pass-1', 'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'})\n"
+        "    assert created.status_code == 200, created.text\n"
+        "    assert created.json()['account_id'] == 1 and created.json()['role'] == 'admin'\n"
+        "    assert created.json()['access_token']\n"
+        "with sqlite3.connect(database.DB_PATH) as check:\n"
+        "    assert check.execute('SELECT COUNT(*) FROM vat_declarations').fetchone() == (0,)\n"
+        "    assert check.execute('SELECT COUNT(*) FROM invoices').fetchone() == (0,)\n"
+        "    assert check.execute('SELECT COUNT(*) FROM account_moves').fetchone() == (0,)\n"
+        if bootstrap_company else ""
+    )
     script = (
         "import sys, sqlite3\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
         f"sys.path.insert(0, {str(BACKEND)!r})\n"
         "import database\n"
         "database.init_db()\n"
+        f"{account_setup}"
         "con = sqlite3.connect(database.DB_PATH)\n"
         f"con.executescript({seed_sql!r})\n"
         "con.commit()\n"
@@ -178,12 +197,19 @@ class Test迁移脚本逐行确认关口:
         assert body["audit"]["balance"] == "300.00", body
 
 
+def _physical_history(root: Path) -> tuple[str, ...]:
+    """比较全部SQLite表数据和schema，不仅仅比较VAT金额。"""
+    with _db(root) as con:
+        return tuple(con.iterdump())
+
+
 class Test回填脚本逐行确认关口:
-    """backfill_vat_output_tax.py：--confirm-row 逐行确认（P1 关口的行为级钉死）。"""
+    """旧命令保留逐行核对，但不能绕不可变申报版本。"""
 
     def test_不带确认直接apply被拒写(self, ws_env):
         root, env = ws_env
-        _bootstrap(root, env, SEED_VAT)
+        _bootstrap(root, env, SEED_VAT, bootstrap_company=True)
+        before = _physical_history(root)
         result = _run(env, SCRIPT_VAT, "--apply")
         assert result.returncode == 2, result.stdout + result.stderr
         body = _json_tail(result.stderr)
@@ -196,40 +222,62 @@ class Test回填脚本逐行确认关口:
         assert str(value) == "100", value  # 金额列没被改
         assert semantics is None, semantics
         assert not list(root.glob("inventory.db.bak.*")), "拒写时不得产生备份文件"
+        assert _physical_history(root) == before
 
     def test_确认的id不在计划内仍被拒(self, ws_env):
         root, env = ws_env
-        _bootstrap(root, env, SEED_VAT)
+        _bootstrap(root, env, SEED_VAT, bootstrap_company=True)
+        before = _physical_history(root)
         result = _run(env, SCRIPT_VAT, "--apply", "--confirm-row", "999")
         assert result.returncode == 2, result.stdout + result.stderr
         body = _json_tail(result.stderr)
         assert body["unconfirmed_ids"] == [1], body
         with _db(root) as con:
-            value = con.execute(
-                "SELECT output_tax_l1 FROM vat_declarations WHERE id=1").fetchone()[0]
-        assert str(value) == "100", value
-
-    def test_全确认才写入(self, ws_env):
-        root, env = ws_env
-        _bootstrap(root, env, SEED_VAT)
-        result = _run(env, SCRIPT_VAT, "--apply", "--confirm-row", "1")
-        assert result.returncode == 0, result.stdout + result.stderr
-        body = json.loads(result.stdout)
-        assert body["result"]["changed"] == 1, body
-        assert body["backup"], body
-        with _db(root) as con:
             value, semantics = con.execute(
-                "SELECT output_tax_l1, output_tax_semantics FROM vat_declarations "
-                "WHERE id=1").fetchone()
-        assert str(value) == "120", value
-        assert semantics == "invoice_tax_total", semantics
+                "SELECT output_tax_l1, output_tax_semantics FROM vat_declarations WHERE id=1").fetchone()
+        assert str(value) == "100", value
+        assert semantics is None
+        assert not list(root.glob("inventory.db.bak.*")), "错误确认不得产生备份文件"
+        assert _physical_history(root) == before
+
+    def test_全确认仍拒绝改写版本并提示正式更正(self, ws_env):
+        root, env = ws_env
+        _bootstrap(root, env, SEED_VAT, bootstrap_company=True)
+        before = _physical_history(root)
+        # 逐行核对两次也不会产生任何旧行补写、新版本、日志或凭证。
+        for _ in range(2):
+            result = _run(env, SCRIPT_VAT, "--apply", "--confirm-row", "1")
+            assert result.returncode == 2, result.stdout + result.stderr
+            body = json.loads(result.stderr)
+            assert body["write_supported"] is False and body["unconfirmed_ids"] == []
+            assert body["requires_review_ids"] == [1] and body["pending_ids"] == [1]
+            assert body["reason_code"] == "immutable_declaration_requires_formal_revision"
+            assert body["correction_path"] == "/api/tax/declare?force=true"
+            assert "真实申报来源" in body["error"] and "新增版本" in body["error"]
+            assert body["items"][0]["old"] == "100.00" and body["items"][0]["proposed"] == "120.00"
+            assert "backup" not in body and "result" not in body
+            assert _physical_history(root) == before
+        with _db(root) as con:
+            assert con.execute("SELECT output_tax_l1, output_tax_semantics, is_current, supersedes_id "
+                               "FROM vat_declarations WHERE id=1").fetchone() == (100, None, 1, None)
+        assert not list(root.glob("inventory.db.bak.*"))
 
     def test_check模式不需要确认(self, ws_env):
         root, env = ws_env
-        _bootstrap(root, env, SEED_VAT)
+        _bootstrap(root, env, SEED_VAT, bootstrap_company=True)
+        before = _physical_history(root)
         result = _run(env, SCRIPT_VAT)
         assert result.returncode == 0, result.stdout + result.stderr
         body = json.loads(result.stdout)
         assert body["mode"] == "check", body
+        assert body["write_supported"] is False
+        assert body["items"][0]["version_state"] == "current"
+        assert body["items"][0]["comparison_basis"] == "current_invoice_rows_in_original_period"
         assert body["summary"].get("diff") == 1, body
         assert body["items"][0]["proposed"] == "120.00", body
+        with _db(root) as con:
+            value, semantics = con.execute(
+                "SELECT output_tax_l1, output_tax_semantics FROM vat_declarations WHERE id=1").fetchone()
+        assert str(value) == "100" and semantics is None
+        assert not list(root.glob("inventory.db.bak.*"))
+        assert _physical_history(root) == before

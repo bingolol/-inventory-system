@@ -54,6 +54,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 from ruff_gate import in_ruff_scope, run_ruff
+from business_dependency_guard import check_backend_dependency_cycles, check_business_dependency_cycles
 
 HOOK_MARKER = "# inventory-system pre-commit check"
 MAX_SECRET_SCAN_BYTES = 1_000_000
@@ -69,6 +70,7 @@ _TRUTH_SOURCE_SCOPES = (
 # （import 图由被改模块决定，任何 backend 源码变化都可能新增/消除违规边）。
 _IMPORT_LINTER_CONFIG = ROOT / ".importlinter"
 _IMPORT_LINTER_BASELINE = ROOT / ".importlinter_baseline.txt"
+_SERVICE_LINTER_CONFIG = ROOT / ".importlinter-services"
 _IMPORT_LINTER_SCOPES = (
     "backend/",
     ".importlinter",
@@ -382,19 +384,17 @@ def check_layer_registration() -> tuple[bool, str]:
     return True, f"backend/ 顶层成员已全部登记（{len(members)} 个层成员名）"
 
 
-def _run_lint_imports() -> subprocess.CompletedProcess:
+def _run_lint_imports(config=None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    existing = env.get("PYTHONPATH")
-    parts = [str(ROOT), str(BACKEND)]
-    if existing:
-        parts.append(existing)
-    env["PYTHONPATH"] = os.pathsep.join(parts)
+    # services 等为 namespace 包。继承另一份检出的 PYTHONPATH 会混入同名模块，
+    # 甚至让被测工作树的违规导入被另一份源码遮住。只扫描本工作树。
+    env["PYTHONPATH"] = os.pathsep.join((str(ROOT), str(BACKEND)))
     # import-linter 读配置与源码用子进程的默认编码（Windows 上是 ANSI 代码页 cp936/cp1252），
     # 而 .importlinter 与 backend 源码一律 UTF-8 含中文；不强制 UTF-8 模式会在读配置时
     # UnicodeDecodeError 崩溃，判据拿不到结果。仓库文件编码是唯一事实，与本机 locale 无关。
     env["PYTHONUTF8"] = "1"
     return subprocess.run(
-        ["lint-imports", "--config", str(_IMPORT_LINTER_CONFIG)],
+        ["lint-imports", "--config", str(config or _IMPORT_LINTER_CONFIG)],
         cwd=str(ROOT), capture_output=True, env=env,
     )
 
@@ -468,6 +468,39 @@ def _parse_baseline() -> tuple[dict[tuple[str, str], dict], list[str]]:
     return entries, bad
 
 
+def check_backend_business_boundaries(paths: list[str]) -> tuple[bool, str]:
+    if not any(path.startswith(("backend/", "scripts/business_dependency_guard.py",
+                                "scripts/pre_commit_check.py")) for path in paths):
+        return True, "本次未改动后端业务边界"
+    return check_backend_dependency_cycles(BACKEND)
+
+
+def check_command_business_boundaries(paths: list[str]) -> tuple[bool, str]:
+    """业务命令与效果声明不能相互调用；共同事实应下沉服务层。"""
+    if not any(path.startswith(("backend/commands/", "scripts/business_dependency_guard.py",
+                                "scripts/pre_commit_check.py")) for path in paths):
+        return True, "本次未改动命令边界"
+    return check_business_dependency_cycles(BACKEND / "commands")
+
+
+def check_service_boundaries(paths: list[str]) -> tuple[bool, str]:
+    """服务包独立扫描，禁止反向入口依赖和服务循环；不沿用旧分层豁免。"""
+    if not any(path.startswith(_IMPORT_LINTER_SCOPES) for path in paths):
+        return True, "本次未改动服务边界相关文件"
+    if not _SERVICE_LINTER_CONFIG.exists():
+        if (BACKEND / "services").exists() or _IMPORT_LINTER_CONFIG.exists():
+            return False, "服务边界配置 .importlinter-services 缺失"
+        return True, "合成仓库无服务边界配置"
+    try:
+        result = _run_lint_imports(_SERVICE_LINTER_CONFIG)
+    except OSError as error:
+        return False, f"无法启动服务边界检查：{error}"
+    output = _text(result.stdout) + _text(result.stderr)
+    if result.returncode:
+        return False, "服务边界检查失败：\n" + "\n".join(output.splitlines()[-35:])
+    return True, "服务依赖方向及无环检查通过"
+
+
 def check_import_linter(paths: list[str]) -> tuple[bool, str]:
     """分层方向判据（import-linter 双契约）+ 基线棘轮。
 
@@ -503,6 +536,8 @@ def check_import_linter(paths: list[str]) -> tuple[bool, str]:
     baseline, bad_lines = _parse_baseline()
     details: list[str] = []
     ok = registration_ok and not bad_lines
+    if not registration_ok:
+        details.append(registration_detail)
 
     if bad_lines:
         details.extend(f"[基线格式] {line}" for line in bad_lines)
@@ -543,7 +578,7 @@ def check_import_linter(paths: list[str]) -> tuple[bool, str]:
     if details:
         return ok, "\n".join(details)
     kept = len(violations)
-    return True, (
+    return registration_ok, (
         f"分层方向判据通过（lint-imports 全量：{kept} 条违规全部在基线内；登记判据："
         f"{registration_detail}）"
     )
@@ -661,6 +696,24 @@ def run_checks(staged: bool) -> int:
 
     ok, detail = check_import_linter(paths)
     print(f"\n[分层方向判据] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
+    ok, detail = check_backend_business_boundaries(paths)
+    print(f"\n[后端分层无环] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
+    ok, detail = check_command_business_boundaries(paths)
+    print(f"\n[命令业务边界] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
+    ok, detail = check_service_boundaries(paths)
+    print(f"\n[服务业务边界] {'通过' if ok else '失败'}")
     if detail:
         print(detail)
     failures += 0 if ok else 1

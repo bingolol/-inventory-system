@@ -7,11 +7,13 @@ from xlutils.copy import copy
 from helpers import make_headers
 from tests.helpers import headers
 from tests.fixtures.report_xls_template import build_template
+from tests.fixtures.report_export_preconditions import save_prior_year_for_export
 
 
 
 
 def test_selected_template_preview_and_export_preserve_columns_negative_amounts_and_styles(client):
+    save_prior_year_for_export(client, headers())
     expense = client.post('/api/expenses', json={
         "functional_category": '管理费用','category': '房租', 'amount': '123.45',
         'expense_date': '2026-07-01', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
@@ -89,6 +91,7 @@ def test_annual_columns_use_current_and_prior_year_values(client):
             "functional_category": '管理费用','category': '房租', 'amount': amount,
             'expense_date': day, 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
         assert expense.status_code == 200, expense.text
+    save_prior_year_for_export(client, headers())
     template = build_template(annual=True)
     form = {'report_type': 'annual', 'date': '2026-12-31'}
     preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form, files={'template': ('年报.xls', template)}, headers=headers())
@@ -129,6 +132,7 @@ def test_report_template_or_period_change_requires_new_preview(client, changed):
 def test_not_applicable_rows_export_blank_while_zero_rows_are_written(client):
     """正对照（#248 D1）：同一张模板、同一份导出里，「这个事实是零」照写 0.00，
     「没有这个事实」（1411 未建账）必须留空——写 0 与留空在导出产物里可区分。"""
+    save_prior_year_for_export(client, headers())
     bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行',
         'account_number': 'NA-EXPORT'}, headers=headers())
     assert bank.status_code == 200, bank.text
@@ -188,6 +192,7 @@ def test_template_preview_uses_same_calendar_validation_as_report_and_assistant(
 def test_official_monthly_template_metadata_aliases_are_recognized(client):
     """官方月季报模板用“所属期起/止”短标签，须与全称同样被识别并完成导出回读"""
     from pathlib import Path
+    save_prior_year_for_export(client, headers())
     template_path = Path(__file__).resolve().parents[2] / 'docs' / '财务报表报送与信息采集（小企业会计准则）月季报.xls'
     template = template_path.read_bytes()
     form = {'report_type': 'monthly', 'date': '2026-10-31'}

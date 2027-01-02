@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import ReportExplanationPanel from '../../src/components/ReportExplanationPanel.vue'
+
+vi.mock('../../src/api/common', () => ({ default: {
+  getEnums: vi.fn().mockResolvedValue({
+    values: { report_explanation_status: ['draft', 'confirmed', 'archived'] },
+    labels: { report_explanation_status: { draft: '草稿', confirmed: '已确认', archived: '已归档' } },
+  }),
+} }))
 
 vi.mock('../../src/api/reportFill', () => ({
   archiveReportExplanation: vi.fn(),
@@ -32,7 +40,7 @@ describe('说明草稿页', () => {
   it('显示来自数字下钻的 target-only 草稿、定位和可确认操作', async () => {
     const wrapper = mount(ReportExplanationPanel, {
       props: { explanations: [targetOnlyDraft, incomeDraft], warnings: [] },
-      global: { plugins: [ElementPlus] },
+      global: { plugins: [ElementPlus, createPinia()] },
     })
     await flushPromises()
     expect(wrapper.text()).toContain('说明草稿')
@@ -51,7 +59,7 @@ describe('说明草稿页', () => {
   it('没有草稿时提示可从警告工作台或数字下钻生成', () => {
     const wrapper = mount(ReportExplanationPanel, {
       props: { explanations: [], warnings: [] },
-      global: { plugins: [ElementPlus] },
+      global: { plugins: [ElementPlus, createPinia()] },
     })
     expect(wrapper.text()).toContain('可在警告工作台或数字下钻中生成')
     wrapper.unmount()

@@ -11,6 +11,7 @@ from rules.runtime_checks import (
     check_pre_commit,
     validate_rules_runtime,
 )
+from commands.pre_commit_guard import run_pre_commit_checks
 from services.pre_commit_checks import (
     TOUCHED_KEY,
     TRACKED_TABLES,
@@ -22,7 +23,6 @@ from services.pre_commit_checks import (
     has_affected_objects,
     note_flush,
     reset_touched,
-    run_pre_commit_checks,
 )
 
 

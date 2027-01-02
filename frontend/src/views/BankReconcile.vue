@@ -68,7 +68,7 @@
           <td>#{{ stmt.id }}</td><td>{{ stmt.period_start }} 至 {{ stmt.period_end }}</td>
           <td>{{ amountText(stmt.opening_balance) }} / {{ amountText(stmt.closing_balance) }}</td>
           <td>{{ stmt.basis_source_detail || '未登记原依据' }}</td>
-          <td>{{ stmt.basis_confirmed ? '已人工核对' : '未核对' }}；{{ statementEligible(stmt.id) ? '可供选择' : reasonLabel(candidate(stmt.id)?.reason_code) }}</td>
+          <td>{{ stmt.basis_confirmed === true ? '已人工核对' : stmt.basis_confirmed === false ? '未核对' : '未登记确认状态' }}；{{ statementEligible(stmt.id) ? '可供选择' : reasonLabel(candidate(stmt.id)?.reason_code) }}</td>
         </tr>
       </table>
     </div>
@@ -259,8 +259,18 @@ const reconciliationResource = httpReadResource({
     if (raw.bank_account_id !== bank) throw new DecodeError('后端返回的银行账户不等于当前选择')
     // 只查服务端返回的编号，拒绝来源串户。原件资格不能用前端金额或日期推断。
     const statements = await Promise.all(raw.statement_ids.map(id => bankReconcileApi.getBankStatement(id, current.api)))
-    if (statements.some((stmt, i) => stmt.id !== raw.statement_ids[i] || stmt.bank_account_id !== bank)) {
-      throw new DecodeError('返回的对账原件编号或归属不符')
+    // Dates and balances must be actual fields. Null is the explicit historical
+    // absence of a bank observation, not zero. Eligibility remains backend-owned.
+    const isoDay=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&
+      Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value
+    const amount=value=>value===null||(typeof value==='number'&&Number.isFinite(value))
+    if (statements.some((stmt, i) => !stmt||!Number.isInteger(stmt.id)||stmt.id<=0||
+        stmt.id !== raw.statement_ids[i] || stmt.bank_account_id !== bank||
+        !isoDay(stmt.period_start)||!isoDay(stmt.period_end)||
+        !amount(stmt.opening_balance)||!amount(stmt.closing_balance)||
+        !(stmt.basis_source_detail===null||typeof stmt.basis_source_detail==='string')||
+        !(stmt.basis_confirmed===null||typeof stmt.basis_confirmed==='boolean'))) {
+      throw new DecodeError('返回的对账原件归属或原始依据不完整')
     }
     return {key,raw,statements}
   },
@@ -321,7 +331,14 @@ async function refreshBankAccounts() {
   const key = ledgerKey()
   await bankResource.reload()
   if (ledgerKey() !== key || bankResource.status.value !== 'success') return
-  if (!selectedBank.value) selectedBankId.value = bankAccounts.value.length === 1 ? bankAccounts.value[0].id : null
+  if (!selectedBank.value) {
+    const requested = queryId('bank_account_id')
+    // A todo target must be an actual account in this ledger. Never substitute
+    // a different bank if the requested account is no longer available.
+    selectedBankId.value = hasQuery('bank_account_id')
+      ? (requested !== null && bankAccounts.value.some(row => row.id === requested) ? requested : null)
+      : (bankAccounts.value.length === 1 ? bankAccounts.value[0].id : null)
+  }
 }
 
 const stmtForm = ref({
@@ -344,9 +361,14 @@ const statusColor = computed(() => {
   return 'primary'
 })
 
+function hasQuery(key) {
+  return Object.prototype.hasOwnProperty.call(route.query, key)
+}
 function queryId(key) {
-  const id = Number(route.query[key])
-  return Number.isInteger(id) && id > 0 ? id : null
+  const raw = route.query[key]
+  if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw)) return null
+  const id = Number(raw)
+  return Number.isSafeInteger(id) ? id : null
 }
 
 // 待核对的原始流水 #id：本页没有流水明细列表，只给出「属于哪期对账单」的提示；
@@ -393,7 +415,13 @@ async function loadReconciliation() {
   if (!selectedStatementId.value && authorityReady.value && rawFact.value.legacy_pending !== true) {
     const saved = rawFact.value.statement_id
     const eligible = rawFact.value.eligible_statement_ids.filter(statementEligible)
-    const selected = saved && statementEligible(saved) ? saved : eligible.length === 1 ? eligible[0] : null
+    const requested = queryId('statement_id')
+    const requestedBank = queryId('bank_account_id')
+    // A requested original is usable only after the actual bank/window
+    // response proves it eligible; an invalid target must not select another.
+    const selected = hasQuery('statement_id') && requestedBank === selectedBankId.value
+      ? (requested !== null && statementEligible(requested) ? requested : null)
+      : saved && statementEligible(saved) ? saved : eligible.length === 1 ? eligible[0] : null
     if (selected) {
       selectedStatementId.value = selected
       return false // 新键的 watch 会独立读回，不使未选旧请求授权本次写
@@ -553,6 +581,13 @@ watch(ledgerKey, () => {
   entryBinding=null
   refreshBankAccounts()
 }, {immediate:true})
+watch([() => route.query.bank_account_id, () => route.query.statement_id], () => {
+  const requested = queryId('bank_account_id')
+  if (!hasQuery('bank_account_id') || bankResource.status.value !== 'success') return
+  selectedBankId.value = requested !== null && bankAccounts.value.some(row => row.id === requested) ? requested : null
+  selectedStatementId.value = null
+  if (selectedBank.value) loadReconciliation()
+})
 watch([selectedBankId, period], () => {
   reconciliationResource.invalidate()
   selectedStatementId.value=null

@@ -1,41 +1,51 @@
 """采购全流程事务测试 — 覆盖命令层的所有场景（API 层权威测试见 integration/test_purchases_router.py）"""
 import pytest
-from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 
 from commands.base import dispatch
 from commands.orders import (
-    CreateOrder, CancelOrder, DeleteOrder,
+    CreateInvoice, CancelOrder, DeleteOrder,
     UpdateOrderItems, UpdateOrderFields,
 )
 from errors import BusinessError
-from models import PurchaseOrder, StockMove
+from models import PurchaseOrder, StockMove, Supplier
 from tests.factories import make_product, make_supplier
 
 
 def make_purchase_order(db, items, supplier_id=None, operator="user"):
-    """fixture 建单：与发票驱动路径同参（auto_generated_from），订单层校验照常生效。
-
-    生产上订单只能由发票（CreateInvoice auto_create）创建，直接 CreateOrder 会被
-    架构门禁拦截；本助手只用于给命令层测试提供既存订单，不绕过任何业务校验。
-    """
-    return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator=operator,
-        items=items, supplier_id=supplier_id,
-        business_date=datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-    deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
+    """通过真实发票及自动采购父子契约创建测试订单。"""
+    if supplier_id is None:
+        supplier_id = make_supplier(db, 1).id
+    supplier = db.get(Supplier, supplier_id)
+    assert supplier is not None
+    lines = [{"product_id": item["product_id"], "quantity": item["quantity_l1"],
+              "unit_price": str(item["unit_price_l1"]), "tax_rate": str(item["tax_rate_l1"])}
+             for item in items]
+    amount = sum((Decimal(str(row["unit_price"])) * row["quantity"] for row in lines), Decimal("0"))
+    tax = sum((Decimal(str(row["unit_price"])) * row["quantity"] * Decimal(str(row["tax_rate"]))
+               for row in lines), Decimal("0")).quantize(Decimal("0.01"))
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator=operator, invoice_no=f"INV-PUR-{uuid4().hex}",
+        direction="in", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal(str(lines[0]["tax_rate"])) if lines else Decimal("0"),
+        amount_without_tax=amount, tax_amount=tax, amount_with_tax=amount + tax,
+        counterparty_name=supplier.name, seller_name=supplier.name, buyer_name="合成测试企业",
+        partner_id=supplier_id, issue_date="2026-06-18", business_date="2026-06-18",
+        items=lines, purchase_order_action="auto_create", payment_method="company", purpose="resale",
+    ), db)
+    return db.query(PurchaseOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id).one()
 
 
 class Test创建采购单:
     """创建采购单 — 成功路径与错误路径"""
 
     def test_empty_items(self, db):
-        with pytest.raises(BusinessError, match="ORDER_EMPTY_ITEMS|采购单"):
+        with pytest.raises(BusinessError, match="商品|明细|订单"):
             make_purchase_order(db, [])
 
     def test_duplicate_products(self, db):
@@ -55,7 +65,7 @@ class Test创建采购单:
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 5, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
-        assert order.total_price_l1 == Decimal("50.00")
+        assert order.total_price_l1 == Decimal("56.50")  # 含 6.50 元票面税额
         assert order.status == "completed"
         moves = db.query(StockMove).filter(StockMove.source_id == order.id).all()
         assert len(moves) > 0
@@ -120,18 +130,21 @@ class Test删除采购单:
 class Test更新采购单:
     """更新采购单 — 商品变更与字段变更"""
 
-    def test_update_duplicate_products(self, db):
+    def test_posted_order_rejects_duplicate_item_update(self, db):
         p = make_product(db, 1, track_inventory=False)
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
         dupe_items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13},
                       {"product_id": p.id, "quantity_l1": 2, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
-        with pytest.raises(BusinessError, match="ORDER_DUPLICATE_PRODUCT|重复"):
+        with pytest.raises(BusinessError) as exc:
             dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="user", order_id=order.id, items=dupe_items), db)
+        assert exc.value.code == "ORDER_NOT_EDITABLE"
+        db.expire_all()
+        assert len(order.items) == 1 and order.items[0].quantity_l1 == 1
 
     def test_update_to_empty_voids_order(self, db):
-        """items=[] 语义是整单作废：单据保留、状态 cancelled，不硬删除"""
+        """清空明细走正式取消，原单保留，不硬删除。"""
         p = make_product(db, 1, track_inventory=False)
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]

@@ -1,6 +1,6 @@
 """冲销逻辑测试 — 取消/删除订单时反转收款/付款/银行流水
 
-测试 commands/reversal_ops.py 的冲销函数：
+测试 orders/_cash_cancel 的批量编排及 reversal_ops 的单笔执行：
 - reverse_receipts: 冲销收款记录 + 银行流水 + 余额
 - reverse_payments: 冲销付款记录 + 银行流水 + 余额
 """
@@ -14,7 +14,8 @@ from test_support.command_session import signed_in
 from account_codes import ACCOUNTS_PAYABLE
 from finance_integration import post_journal
 from models_finance import AccountMove
-from commands.reversal_ops import reverse_receipts, reverse_payments, reverse_single_receipt
+from commands.orders._cash_cancel import reverse_receipts, reverse_payments
+from commands.reversal_ops import reverse_single_receipt
 
 
 db = command_fixtures.command_session
@@ -228,3 +229,40 @@ class TestReversePayments:
             reverse_payments(db, 1, 200, operator="测试")
         purchase = db.get(models.PurchaseOrder, 200)
         assert purchase.payment_status == "unpaid"
+
+
+def _cash_reversal_snapshot(db, model, order_model):
+    """Read actual original and mirror rows; equal totals alone cannot prove idempotence."""
+    from copy import deepcopy
+    from models_finance import AccountMoveLine
+
+    return {
+        table.__tablename__: tuple(
+            deepcopy(tuple(getattr(row, col.key) for col in table.__table__.columns))
+            for row in db.query(table).order_by(*table.__table__.primary_key.columns).all()
+        )
+        for table in (model, order_model, models.BankAccount, models.BankTransaction,
+                      AccountMove, AccountMoveLine, models.OperationLog)
+    }
+
+
+def test_order_batch_receipt_reversal_repeat_preserves_original_and_mirror(db, seed_sale_with_receipt):
+    with signed_in(db, 1):
+        reverse_receipts(db, 1, 100, operator="测试")
+        before = _cash_reversal_snapshot(db, models.Receipt, models.SaleOrder)
+        assert db.query(AccountMove).filter_by(
+            reversed_entry_id=seed_sale_with_receipt["move_id"], state="posted").count() == 1
+        assert db.get(models.BankAccount, 1).balance_l4 == Decimal("0")
+        reverse_receipts(db, 1, 100, operator="测试")
+        assert _cash_reversal_snapshot(db, models.Receipt, models.SaleOrder) == before
+
+
+def test_order_batch_payment_reversal_repeat_preserves_original_and_mirror(db, seed_purchase_with_payment):
+    with signed_in(db, 1):
+        reverse_payments(db, 1, 200, operator="测试")
+        before = _cash_reversal_snapshot(db, models.Payment, models.PurchaseOrder)
+        assert db.query(AccountMove).filter_by(
+            reversed_entry_id=seed_purchase_with_payment["move_id"], state="posted").count() == 1
+        assert db.get(models.BankAccount, 1).balance_l4 == Decimal("5650")
+        reverse_payments(db, 1, 200, operator="测试")
+        assert _cash_reversal_snapshot(db, models.Payment, models.PurchaseOrder) == before

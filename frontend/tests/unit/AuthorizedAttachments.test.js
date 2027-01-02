@@ -26,11 +26,14 @@ beforeEach(()=>{
   revoke=vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{})
 })
 afterEach(()=>{w?.unmount();w=null;created.mockRestore();revoke.mockRestore()})
-async function setup(){
+async function setup(draft=false){
   const pinia=createPinia();setActivePinia(pinia)
   const store=useAccountStore();store.instanceId='synthetic-loopback';store.setAccounts(accounts);store.setCurrentAccount('1')
   const auth=useAuthStore();auth.username='synthetic-operator';auth.sessionRevision=4;auth.accessToken='fixture-only';auth.expiresAt=Date.now()+3600000
-  w=mount(ImageUpload,{props:{businessType:'expense',recordId:16,active:true},global:{plugins:[pinia,ElementPlus]}})
+  w=mount(draft?DraftAttachmentPicker:ImageUpload,{
+    props:draft?{businessType:'expense',active:true}:{businessType:'expense',recordId:16,active:true},
+    global:{plugins:[pinia,ElementPlus]}
+  })
   await flushPromises()
   return {store,auth,scope:useAttachmentScope()}
 }
@@ -46,6 +49,45 @@ it('真实活动ID通过授权Blob预览，生命周期/账套变更销毁URL且
   expect(revoke).toHaveBeenCalledWith('blob:synthetic-authorized')
   expect(uploadApi.listImages).toHaveBeenCalledTimes(1)
   expect(w.text()).toContain('会话已变化')
+})
+it.each([
+  ['描述为PNG却返回JPEG',()=>({data:new Blob(['synthetic'],{type:'image/jpeg'})})],
+  ['活跃HTML内容',()=>({data:new Blob(['<html>synthetic</html>'],{type:'text/html'})})],
+  ['空PNG',()=>({data:new Blob([],{type:'image/png'})})],
+  ['非Blob的JSON',()=>({data:{message:'not the authorized original'}})],
+])('已关联图片的真实组件拒绝%s；合法响应重读才预览',async(_name,makeBad)=>{
+  const item=image()
+  uploadApi.listImages.mockResolvedValue({items:[item],legacy_pending:false})
+  uploadApi.fetchImage.mockResolvedValueOnce(makeBad())
+  await setup()
+  expect(uploadApi.fetchImage).toHaveBeenCalledWith(item.id,expect.objectContaining({_boundLedgerUid:'a'.repeat(32)}))
+  expect(created).not.toHaveBeenCalled()
+  expect(w.text()).toContain('关联或原件读取失败')
+  await w.vm.$.setupState.reload();await flushPromises()
+  expect(created).toHaveBeenCalledTimes(1)
+  expect(created.mock.calls[0][0]).toBeInstanceOf(Blob)
+  expect(created.mock.calls[0][0].type).toBe('image/png')
+})
+it.each([
+  ['描述为PNG却返回JPEG',()=>({data:new Blob(['synthetic'],{type:'image/jpeg'})})],
+  ['活跃HTML内容',()=>({data:new Blob(['<html>synthetic</html>'],{type:'text/html'})})],
+  ['空PNG',()=>({data:new Blob([],{type:'image/png'})})],
+  ['非Blob的JSON',()=>({data:{message:'not a private original'}})],
+])('选中私人草稿后真实组件拒绝%s，不创建预览URL',async(_name,makeBad)=>{
+  const item=image('private-draft')
+  uploadApi.listImages.mockResolvedValue({items:[item],legacy_pending:false})
+  uploadApi.fetchImage.mockResolvedValueOnce(makeBad())
+  const {store}=await setup(true)
+  expect(uploadApi.fetchImage).not.toHaveBeenCalled()
+  await w.vm.$.setupState.choose(item.id);await flushPromises()
+  expect(uploadApi.fetchImage).toHaveBeenCalledWith(item.id,expect.objectContaining({_boundLedgerUid:'a'.repeat(32)}))
+  expect(created).not.toHaveBeenCalled()
+  expect(w.text()).toContain('原件读取失败')
+  await w.vm.$.setupState.choose(item.id);await flushPromises()
+  expect(created).toHaveBeenCalledTimes(1)
+  store.setCurrentAccount('2');await flushPromises()
+  expect(revoke).toHaveBeenCalledWith('blob:synthetic-authorized')
+  expect(uploadApi.fetchImage).toHaveBeenCalledTimes(2)
 })
 it('旧公共路径或外部URL冒充活动关联时拒绝，不发送原件GET',async()=>{
   uploadApi.listImages.mockResolvedValue({items:[{...image(),image_url:'https://untrusted.invalid/image'}],legacy_pending:false})
@@ -137,4 +179,23 @@ it('私人草稿列表多份不默认猜第一张，明确选择或新暂存都�
   expect(uploadApi.uploadImage.mock.calls[0].slice(1,3)).toEqual(['sale',0])
   expect(w.emitted('update:modelValue').at(-1)[0]).toMatchObject({id:third.id,businessType:'sale'})
   expect(uploadApi.bindImage).not.toHaveBeenCalled()
+})
+
+
+it.each([
+ ['bind-id',{...image('other-id')},{items:[image('private-1')],legacy_pending:false}],
+ ['bind-url',{...image('private-1'),image_url:'/uploads/wrong.png'},{items:[image('private-1')],legacy_pending:false}],
+ ['bind-mime',{...image('private-1'),mime_type:'text/html'},{items:[image('private-1')],legacy_pending:false}],
+ ['bind-filename',{...image('private-1'),filename:undefined},{items:[image('private-1')],legacy_pending:false}],
+ ['list-root',image('private-1'),{data:[image('private-1')],legacy_pending:false}],
+ ['list-id',image('private-1'),{items:[image('other-id')],legacy_pending:false}],
+])('真实绑定回执/原单读取缺确切字段 %s：不能冒称已绑定',async(_label,bindReceipt,readReceipt)=>{
+ const {scope}=await setup()
+ const current=scope.capture(),draft={id:'private-1',scopeKey:current.key,businessType:'expense'}
+ uploadApi.bindImage.mockResolvedValueOnce(bindReceipt)
+ uploadApi.listImages.mockResolvedValueOnce(readReceipt)
+ expect(await bindDraftAfterSave(draft,'expense',77,scope,current)).toBe(false)
+ expect(uploadApi.bindImage).toHaveBeenCalledTimes(1)
+ expect(uploadApi.bindImage.mock.calls[0].slice(0,2)).toEqual(['private-1',{business_type:'expense',record_id:77}])
+ expect(uploadApi.listImages.mock.calls.at(-1).slice(0,2)).toEqual(['expense',77])
 })

@@ -10,11 +10,12 @@
 - 门卫顺序：重放早于闸门与校验，校验早于业务写入，审计在业务之后、
   commit 之前，审计抛错整体回滚。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 import pytest
 from test_support import command_session as command_fixtures
+from test_support.command_impact import READ_ONLY_PROBE_IMPACT
 
 import models
 from commands.base import (
@@ -28,6 +29,10 @@ from commands.contract import (
 from commands.contract_baseline import (
     AUDIT_IN_HANDLER, LEGACY_COMMANDS, VALIDATION_IN_HANDLER,
 )
+from commands.impact_contract import (
+    ImpactDecl, ImpactKind, ImpactPlan, Operation, ResultProof, RowRef, WritePermit, WriteRole,
+)
+from commands.impact_master_data import _observe as observe_master_data
 from errors import BusinessError, ErrorCode
 
 
@@ -123,11 +128,91 @@ def _empty_audit(cmd, db, result):
     return ()
 
 
+def test_missing_impact_is_rejected_before_registration():
+    @dataclass
+    class _MissingImpact(Command):
+        business_date_field = NO_BUSINESS_DATE
+        contract = CommandContract(
+            validation=(ValidationCheck("shape", _noop),), audit=_empty_audit,
+        )
+
+    class _Handler(CommandHandler):
+        def handle(self, cmd, db):
+            raise AssertionError("missing impact handler must never execute")
+
+    try:
+        with pytest.raises(RuntimeError, match="ImpactDecl"):
+            register(_MissingImpact)(_Handler)
+        assert _MissingImpact not in get_registered_commands()
+    finally:
+        _registry.pop(_MissingImpact, None)
+
+
+def test_registered_command_impact_is_rechecked_before_dispatch(db, monkeypatch):
+    events = []
+
+    @dataclass
+    class _LateMissingImpact(Command):
+        business_date_field = NO_BUSINESS_DATE
+        contract = CommandContract(
+            validation=(ValidationCheck("shape", _noop),), audit=_empty_audit,
+            impact=READ_ONLY_PROBE_IMPACT,
+        )
+
+    class _Handler(CommandHandler):
+        def handle(self, cmd, db):
+            events.append("handler")
+            return db.get(models.Account, cmd.account_id).id
+
+    register(_LateMissingImpact)(_Handler)
+    try:
+        cmd = _LateMissingImpact(account_id=1, operator="user")
+        assert dispatch(cmd, db) == 1
+        assert events == ["handler"]
+        monkeypatch.setattr(_LateMissingImpact, "contract",
+                            replace(_LateMissingImpact.contract, impact=None))
+        with pytest.raises(RuntimeError, match="ImpactDecl"):
+            dispatch(cmd, db)
+        assert events == ["handler"]
+    finally:
+        _registry.pop(_LateMissingImpact, None)
+
+
+def test_explicit_read_only_impact_rejects_actual_write(db):
+    @dataclass
+    class _ReadOnlyProbe(Command):
+        business_date_field = NO_BUSINESS_DATE
+        contract = CommandContract(
+            validation=(ValidationCheck("shape", _noop),), audit=_empty_audit,
+            impact=READ_ONLY_PROBE_IMPACT,
+        )
+
+    class _Handler(CommandHandler):
+        def handle(self, cmd, db):
+            db.add(models.Supplier(account_id=cmd.account_id, name="只读探针不应落库"))
+            db.flush()
+            return True
+
+    before = db.query(models.Supplier).count()
+    register(_ReadOnlyProbe)(_Handler)
+    try:
+        with pytest.raises(BusinessError) as caught:
+            dispatch(_ReadOnlyProbe(account_id=1, operator="user"), db)
+        assert caught.value.code is ErrorCode.RULE_VIOLATION
+        assert any(row["rule_id"] == "UNDECLARED_OR_AMBIGUOUS_EFFECT"
+                   for row in caught.value.data["violations"])
+        db.expire_all()
+        assert db.query(models.Supplier).count() == before
+    finally:
+        _registry.pop(_ReadOnlyProbe, None)
+
+
 def test_declared_key_without_replay_hook_fails():
     @dataclass
     class _KeyNoHook(Command):
         business_date_field = NO_BUSINESS_DATE
         contract = CommandContract(
+            impact=READ_ONLY_PROBE_IMPACT,
             validation=(ValidationCheck("shape", _noop),),
             idempotency=IdempotencyDecl(key="account_id", source="测试用"),
             audit=_empty_audit,
@@ -146,6 +231,7 @@ def test_replay_hook_without_declared_key_fails():
     class _HookNoKey(Command):
         business_date_field = NO_BUSINESS_DATE
         contract = CommandContract(
+            impact=READ_ONLY_PROBE_IMPACT,
             validation=(ValidationCheck("shape", _noop),),
             audit=_empty_audit,
         )
@@ -166,6 +252,7 @@ def test_key_path_must_name_a_real_command_field():
     class _BadKeyPath(Command):
         business_date_field = NO_BUSINESS_DATE
         contract = CommandContract(
+            impact=READ_ONLY_PROBE_IMPACT,
             validation=(ValidationCheck("shape", _noop),),
             idempotency=IdempotencyDecl(key="no_such_field.key", source="测试用"),
             audit=_empty_audit,
@@ -187,6 +274,7 @@ def test_validation_waiver_only_for_registered_migration_commands():
     class _NewWithWaiver(Command):
         business_date_field = NO_BUSINESS_DATE
         contract = CommandContract(
+            impact=READ_ONLY_PROBE_IMPACT,
             validation_waiver="新命令想靠写理由跳过有序校验声明",
             audit_waiver="同上",
         )
@@ -204,6 +292,7 @@ def test_audit_waiver_only_for_registered_migration_commands():
     class _NewWithAuditWaiver(Command):
         business_date_field = NO_BUSINESS_DATE
         contract = CommandContract(
+            impact=READ_ONLY_PROBE_IMPACT,
             validation=(ValidationCheck("shape", _noop),),
             audit_waiver="新命令想靠写理由跳过审计声明",
         )
@@ -242,15 +331,14 @@ def test_migrated_commands_never_fall_back_to_baseline():
 
 
 def test_every_registered_command_declares_or_is_baselined():
-    """注册表里每个命令要么有声明单，要么在 legacy 基线——不存在第三态。"""
+    """历史未声明台账保持为零；当前每一个注册命令都有实际影响声明。"""
     names = _registry_names()
-    undeclared = sorted(
-        name for name in names
-        if name not in LEGACY_COMMANDS
-        and declared_contract(next(cls for cls in get_registered_commands()
-                                   if cls.__name__ == name)) is None
-    )
-    assert not undeclared, f"既没声明契约也不在基线: {undeclared}"
+    assert not LEGACY_COMMANDS, "缺契约历史台账不得恢复为运行豁免"
+    registered = get_registered_commands()
+    undeclared = sorted(cls.__name__ for cls in registered
+                        if declared_contract(cls) is None
+                        or not isinstance(declared_contract(cls).impact, ImpactDecl))
+    assert names and not undeclared, f"缺契约或实际影响声明: {undeclared}"
 
 
 def test_waiver_lists_only_name_declared_commands():
@@ -287,6 +375,36 @@ class _OrderLog:
         self.events.append(name)
 
 
+def _probe_supplier(cmd, db):
+    return db.query(models.Supplier).filter_by(
+        account_id=cmd.account_id, name=f"合同顺序合成供应商 {cmd.payload}").one()
+
+
+def _probe_write_plan(cmd, db, scope):
+    return ImpactPlan(
+        type(cmd).__name__, scope, ImpactKind.MASTER_DATA, frozenset(),
+        (
+            WritePermit("probe_supplier", "suppliers", Operation.INSERT, WriteRole.MASTER,
+                        result_slot="supplier", min_count=1, max_count=1),
+            WritePermit("probe_audit", "operation_logs", Operation.INSERT, WriteRole.AUDIT,
+                        relation_slots=("supplier",),
+                        expected_attrs=(("entity_type", "supplier"), ("operation", "create")),
+                        min_count=1, max_count=1),
+        ),
+        frozenset({"supplier"}),
+        no_financial_effect_reason="仅建隔离测试供应商并记录该真实主数据的审计，不触及账务",
+    )
+
+
+def _probe_write_result(cmd, db, result, scope):
+    supplier = _probe_supplier(cmd, db)
+    return (ResultProof("supplier", RowRef("suppliers", supplier.id), scope, True,
+                        verified=result == 4242 and supplier.account_id == scope.account_id),)
+
+
+PROBE_WRITE_IMPACT = ImpactDecl(_probe_write_plan, _probe_write_result, observe_master_data)
+
+
 def _probe_command(order_log, *, replayed=False, audit_raises=False,
                    validation_raises=False):
     def _first(cmd, db):
@@ -303,8 +421,8 @@ def _probe_command(order_log, *, replayed=False, audit_raises=False,
         if audit_raises:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": "探针：审计写入失败"})
-        return (AuditRecord(operation="create", entity_type="probe",
-                            entity_id=result, detail="探针审计"),)
+        return (AuditRecord(operation="create", entity_type="supplier",
+                            entity_id=_probe_supplier(cmd, db).id, detail="探针审计"),)
 
     @dataclass
     class _Probe(Command):
@@ -312,6 +430,7 @@ def _probe_command(order_log, *, replayed=False, audit_raises=False,
         business_date: object = None
         payload: str = ""
         contract = CommandContract(
+            impact=READ_ONLY_PROBE_IMPACT if replayed else PROBE_WRITE_IMPACT,
             validation=(
                 ValidationCheck("first_step", _first),
                 ValidationCheck("second_step", _second),
@@ -327,6 +446,9 @@ def _probe_command(order_log, *, replayed=False, audit_raises=False,
     class _Handler(CommandHandler):
         def handle(self, cmd, db):
             order_log.mark("handle")
+            db.add(models.Supplier(account_id=cmd.account_id,
+                                   name=f"合同顺序合成供应商 {cmd.payload}"))
+            db.flush()
             return 4242
 
     return _Probe, _Handler
@@ -349,6 +471,11 @@ def test_guard_order_is_replay_gate_validation_handle_audit(db):
         _registry.pop(probe_cls, None)
 
     assert result == 4242
+    supplier = db.query(models.Supplier).filter_by(
+        account_id=1, name="合同顺序合成供应商 P1").one()
+    assert db.query(models.OperationLog).filter_by(
+        account_id=1, entity_type="supplier", entity_id=supplier.id,
+        operation="create", detail="探针审计").count() == 1
     assert order_log.events == [
         "replay", "validation:first_step", "validation:second_step",
         "handle", "audit",
@@ -387,6 +514,7 @@ def test_audit_failure_rolls_back_business_write(db):
     order_log = _OrderLog()
     probe_cls = _with_probe(order_log, audit_raises=True)
     logs_before = db.query(models.OperationLog).count()
+    suppliers_before = db.query(models.Supplier).count()
     try:
         with pytest.raises(BusinessError):
             dispatch(probe_cls(account_id=1, operator="user",
@@ -397,6 +525,9 @@ def test_audit_failure_rolls_back_business_write(db):
     assert order_log.events[-2:] == ["handle", "audit"], order_log.events
     db.expire_all()
     assert db.query(models.OperationLog).count() == logs_before
+    assert db.query(models.Supplier).count() == suppliers_before
+    assert db.query(models.Supplier).filter_by(
+        account_id=1, name="合同顺序合成供应商 P4").count() == 0
 
 
 def test_write_audit_rejects_missing_operator(db):

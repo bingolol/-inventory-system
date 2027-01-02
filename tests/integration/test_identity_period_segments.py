@@ -7,6 +7,7 @@
 期望：小规模段按季度到切换日（4/1–6/16）、一般段按 6/17–6/30 分别计税后相加。
 """
 from datetime import date, datetime
+from test_support.period_source import explicit_test_period_id
 from decimal import Decimal
 
 import uuid
@@ -132,7 +133,7 @@ class TestJuneAccrualSplitsIdentitySegments:
     def test_june_close_does_not_validate_general_6pct_as_small_scale(self, db):
         _switch_quarter_data(db)
 
-        result = TaxAccrualEngine(db).execute(1, "2026-06")
+        result = TaxAccrualEngine(db).execute(1, "2026-06", account_period_id=explicit_test_period_id(db, 1, "2026-06"))
 
         assert result["status"] == "ok"
         # 小规模段（4/1–6/16）：1000×1% = 10；一般段（6/17–6/30）：180−60 = 120
@@ -144,8 +145,8 @@ class TestJuneAccrualIsIdempotent:
     def test_rerun_does_not_duplicate_vat_transfer(self, db):
         _switch_quarter_data(db)
 
-        TaxAccrualEngine(db).execute(1, "2026-06")
-        TaxAccrualEngine(db).execute(1, "2026-06")
+        TaxAccrualEngine(db).execute(1, "2026-06", account_period_id=explicit_test_period_id(db, 1, "2026-06"))
+        TaxAccrualEngine(db).execute(1, "2026-06", account_period_id=explicit_test_period_id(db, 1, "2026-06"))
 
         moves = db.query(AccountMove).filter(
             AccountMove.source_type == "vat_transfer_out",
@@ -160,7 +161,7 @@ class TestMayAccrualIgnoresJuneInvoices:
     def test_may_close_ignores_june_invoices(self, db):
         _switch_quarter_data(db)
 
-        result = TaxAccrualEngine(db).execute(1, "2026-05")
+        result = TaxAccrualEngine(db).execute(1, "2026-05", account_period_id=explicit_test_period_id(db, 1, "2026-05"))
 
         assert result["status"] == "ok"
         assert result["curr_vat"] == 0.0
@@ -207,10 +208,49 @@ class TestAccountingGuideIdentitySegments:
 
         guide = client.get("/api/accounting-guide", params={
             "year": today.year, "quarter": quarter}, headers=account_headers)
-        # 新账套尚未初始化总账：向导与所得税报表都显式要求先建账，不返回全 0（AP-7.3）。
-        assert guide.status_code == 409, guide.text
-        assert guide.json()["error"]["code"] == "LEDGER_NOT_INITIALIZED"
+        # 当前正式建账必须同时初始化实际永久总账。真空账的已知零值不是历史缺源。
+        from finance_integration import CHART_OF_ACCOUNTS
+        from models_finance import Ledger, LedgerAccountBalance
+        from tests.integration.test_ledger_identity import _physical_snapshot
+
+        account = db.get(models.Account, account_id)
+        ledger = db.query(Ledger).filter_by(account_uid=account.ledger_uid).one()
+        assert account.gl_ownership_verified and created.json()["ledger_uid"] == account.ledger_uid
+        accounts = db.query(LedgerAccount).filter_by(ledger_id=ledger.id).all()
+        assert {row.code for row in accounts} == {row[0] for row in CHART_OF_ACCOUNTS}
+        balances = db.query(LedgerAccountBalance).filter(
+            LedgerAccountBalance.ledger_account_id.in_([row.id for row in accounts])).all()
+        assert len(balances) == len(accounts)
+        assert all(row.balance_l4 == row.debit_total_l4 == row.credit_total_l4 == 0 for row in balances)
+        assert db.query(AccountMove).filter_by(ledger_id=ledger.id).count() == 0
+        assert guide.status_code == 200, guide.text
+        module = guide.json()["module_3_income_tax"]
+        assert module["revenue"] == module["taxable_income"] == module["tax_payable"] == 0
+        assert module["small_micro_unconfirmed"] is True and _d(module["tax_rate"]) == Decimal("0.25")
         income = client.get("/api/income-tax-report", params={
             "year": today.year, "quarter": quarter}, headers=account_headers)
-        assert income.status_code == 409, income.text
-        assert income.json()["error"]["code"] == "LEDGER_NOT_INITIALIZED"
+        assert income.status_code == 200, income.text
+        report = income.json()
+        assert report["account_id"] == account_id
+        assert _d(report["total_revenue_l1"]) == _d(report["taxable_income"]) == _d(report["tax_amount"]) == 0
+        assert report["small_micro_unconfirmed"] is True and _d(report["tax_rate"]) == Decimal("0.25")
+
+        # 原缺总账负控：只在独立历史副本模拟从未初始化该账的总账/科目/余额。
+        # 不删除实际建账的永久身份或更改任何正常源数据。
+        db.rollback()
+        source = db.get_bind()
+        source_snapshot = _physical_snapshot(source)
+        db.load_history(*[(row, None) for row in balances], *[(row, None) for row in accounts], (ledger, None))
+        assert db.query(Ledger).filter_by(account_uid=account.ledger_uid).count() == 0
+        assert db.get(models.Account, account_id).gl_ownership_verified
+        discovery = client.get("/api/accounts", headers=account_headers)
+        assert discovery.status_code == 200, discovery.text
+        db.rollback()
+        before = _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
+        for path in ("/api/accounting-guide", "/api/income-tax-report"):
+            missing = client.get(path, params={"year": today.year, "quarter": quarter}, headers=account_headers)
+            assert missing.status_code == 409, missing.text
+            assert missing.json()["error"]["code"] == "LEDGER_NOT_INITIALIZED"
+        db.rollback()
+        assert _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens")) == before
+        assert _physical_snapshot(source) == source_snapshot

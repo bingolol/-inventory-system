@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 import models, schemas
-from ..base import log_op
+from ..base import log_op, require_explicit_operator
 from services.asset_category import ensure_intangible_asset_category_change
 from utils import get_or_404
 from lineage import writes
@@ -14,8 +14,9 @@ from models import IntangibleAsset
 @writes(IntangibleAsset.original_value_l1)
 @writes(IntangibleAsset.start_date_l1)
 @writes(IntangibleAsset.useful_life_l3)
-def create_intangible_asset(db: Session, account_id: int, data: schemas.IntangibleAssetCreate, operator: str = "user"):
+def create_intangible_asset(db: Session, account_id: int, data: schemas.IntangibleAssetCreate, *, operator: str):
     """创建无形资产"""
+    require_explicit_operator(operator)
     asset = models.IntangibleAsset(
         account_id=account_id,
         asset_code=data.asset_code,
@@ -45,7 +46,8 @@ def list_intangible_assets(db: Session, account_id: int, status: str = None):
     return query.order_by(models.IntangibleAsset.created_at.desc()).all()
 
 
-def update_intangible_asset(db: Session, account_id: int, asset_id: int, data: schemas.IntangibleAssetUpdate, operator: str = "user"):
+def update_intangible_asset(db: Session, account_id: int, asset_id: int, data: schemas.IntangibleAssetUpdate, *, operator: str):
+    require_explicit_operator(operator)
     asset = get_intangible_asset(db, account_id, asset_id)
     if not asset:
         return None
@@ -62,7 +64,8 @@ def update_intangible_asset(db: Session, account_id: int, asset_id: int, data: s
     return asset
 
 
-def delete_intangible_asset(db: Session, account_id: int, asset_id: int, operator: str = "user"):
+def delete_intangible_asset(db: Session, account_id: int, asset_id: int, *, operator: str):
+    require_explicit_operator(operator)
     asset = get_intangible_asset(db, account_id, asset_id)
     if not asset:
         return False

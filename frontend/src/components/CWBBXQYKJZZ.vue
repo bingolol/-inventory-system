@@ -51,9 +51,10 @@
     </div>
     <p v-if="data && !data.taxpayer_id" class="cwbb-help">纳税人识别号尚未填写，报送前需补充并核对表头；当前导出不会猜填。</p>
     <div v-if="reconcileSummary" data-testid="reconcile-summary" class="cwbb-precheck cwbb-reconcile" role="status">
-      <strong>对账：</strong>
+      <strong>底层取数对账（不等于模板全行核对）：</strong>
       <span v-for="entry in reconcileSummary" :key="entry.key" class="cwbb-reconcile-item" :class="`cwbb-reconcile-${entry.tone}`">
         {{ entry.label }} {{ entry.text }}
+        <small v-for="reason in entry.reasons" :key="reason">（{{ reason }}）</small>
       </span>
     </div>
     <ReportVersionPanel :report-type="reportType" :date="reportDate || ''" :fingerprint="data?.prepared_fingerprint || ''" />
@@ -156,7 +157,7 @@ import SmallBusinessBalanceSheet from './SmallBusinessBalanceSheet.vue'
 import { buildTraceParams, COLUMN_LABELS } from '../utils/reportFill'
 import { reconcileStatementStatus, reconcileText, reconcileTone } from '../utils/reportStatus'
 import {createLedgerScope} from '../utils/ledgerScope'
-import { today } from '../utils/date'
+import { today, periodRange } from '../utils/date'
 
 const props = defineProps({ date: { type: String, default: () => today() } })
 
@@ -187,17 +188,20 @@ const reportAmount = (value, status) => {
 }
 
 const RECONCILE_STATEMENTS = [
-  ['balance_sheet', '资产负债表'],
-  ['income_statement', '利润表'],
-  ['cash_flow_statement', '现金流量表'],
+  ['balance_sheet', '资产负债表', ['end','start']],
+  ['income_statement', '利润表', ['period','cumulative','prior']],
+  ['cash_flow_statement', '现金流量表', ['period','cumulative','prior']],
 ]
 
 const reconcileSummary = computed(() => {
   const recon = data.value?._reconciliation
-  if (!recon) return null
-  return RECONCILE_STATEMENTS.map(([key, label]) => {
-    const status = reconcileStatementStatus(Object.values(recon[key] || {}))
-    return { key, label, status, text: reconcileText(status), tone: reconcileTone(status) }
+  if (!data.value) return null
+  return RECONCILE_STATEMENTS.map(([key, label, windowNames]) => {
+    // An incomplete receipt can never make every window independently verified.
+    const windows = windowNames.map(name => recon?.[key]?.[name])
+    const status = reconcileStatementStatus(windows)
+    const reasons = [...new Set(windows.map(result => result?.unverified_reason).filter(Boolean))]
+    return { key, label, status, text: reconcileText(status), tone: reconcileTone(status), reasons }
   })
 })
 const traceAnchor = computed(() => data.value
@@ -233,6 +237,21 @@ watch(() => props.date, (v) => { reportDate.value = v })
 watch([reportType, reportDate], () => { loadData() }, { flush: 'sync' })
 onBeforeUnmount(invalidate)
 
+// Every report read must describe the exact authorized account and calendar
+// period requested. Reuse month boundaries; quarter/year bounds merely select
+// the first and last calendar month (the server still computes amounts).
+function assertReportSelection(report,scope,type,date){
+  const [year,month]=date.split('-')
+  const m=Number(month)
+  const first=type==='annual'?1:type==='quarterly'?Math.floor((m-1)/3)*3+1:m
+  const last=type==='annual'?12:type==='quarterly'?first+2:first
+  const start=periodRange(`${year}-${first}`).start,end=periodRange(`${year}-${last}`).end
+  if(report?.account_id!==Number(scope.api._boundAccountId)||report.report_type!==type||
+    report.period_start!==start||report.period_end!==end){
+    throw new Error('报表回读账本或所属期与当前选择不一致，请重新查询')
+  }
+}
+
 const loadData = async () => {
   invalidate()
   const version = requestVersion,scope=authority.capture()
@@ -243,8 +262,11 @@ const loadData = async () => {
   }
   loading.value = true
   try {
-    const result = await financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value, { reconcile: true },scope.api)
-    if (version === requestVersion&&authority.same(scope)) data.value = result
+    const type=reportType.value,date=reportDate.value
+    const result = await financeApi.getCWBBXQYKJZZ(type,date,{reconcile:true},scope.api)
+    if(version!==requestVersion||!authority.same(scope))return
+    assertReportSelection(result,scope,type,date)
+    data.value=result
   } catch (e) {
     if (version !== requestVersion) return
     loadError.value = '报表读取失败，尚未得到可用结果，请检查日期和连接后重新查询。'
@@ -267,8 +289,10 @@ const previewTemplate = async () => {
   if(!scope.verified)return
   previewing.value = true
   try {
-    const result = await exportApi.previewCWBBTemplate(reportType.value, reportDate.value, templateFile.value,scope.api)
-    if (version !== requestVersion||!authority.same(scope)) return
+    const type=reportType.value,date=reportDate.value,file=templateFile.value
+    const result = await exportApi.previewCWBBTemplate(type,date,file,scope.api)
+    if(version!==requestVersion||!authority.same(scope)||file!==templateFile.value)return
+    assertReportSelection(result?.report,scope,type,date)
     templateScope=scope;templatePreview.value = result
     data.value = result.report
   } catch (e) {

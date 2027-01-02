@@ -1,16 +1,40 @@
 """公开接口验证待办随业务变化，测试全局引导先建立隔离工作区。"""
 import uuid
+
+import pytest
 from datetime import date, timedelta
 
 from test_support.ledger_binding import discovered_test_selection
 import pytest
 
-from factories import api_create_product, api_create_supplier, ensure_test_product
+from factories import api_create_product, api_create_supplier
 from helpers import add_order_action, get_account_id
 from tests.helpers import headers
 from tests.integration.test_intake_business import create_intake, complete_purchase
 
 
+
+
+@pytest.fixture
+def authenticated_mcp_tools(client, db, monkeypatch):
+    """Use the same real authenticated host and selected ledger as the HTTP client."""
+    from collections import defaultdict
+    from instance_identity import get_runtime_identity
+    from mcp_server import account_context, tools
+    from routers import auth
+    from test_support.auth import ensure_test_admin, login_test_mcp_host
+
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", "")
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    monkeypatch.setattr(auth, "_login_attempts", defaultdict(list))
+    ensure_test_admin(db, account_id=get_account_id())
+    login_test_mcp_host(client, get_runtime_identity()["instance_id"])
+    identity = tools.get_connection_context({})["identity"]
+    tools.set_current_account(discovered_test_selection(
+        tools, {"account_id": get_account_id(), "instance_id": identity["instance_id"]}))
+    return tools
 
 
 def listing(client, **params):
@@ -140,13 +164,12 @@ def test_deadlines_require_exact_tax_period_and_historical_identity(client):
     assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 422
 
 
-def test_assistant_shares_todos_and_rejects_account_override(client):
+def test_assistant_shares_todos_and_rejects_account_override(client, authenticated_mcp_tools):
     import pytest
     from errors import BusinessError
     from mcp_server import tools
     create_intake(client, '助手待办.pdf')
-    identity = tools.get_connection_context({})['identity']
-    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+    tools = authenticated_mcp_tools
     result = tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24'})
     assert result == listing(client)
     task = result['items'][0]
@@ -173,13 +196,40 @@ def test_assistant_shares_todos_and_rejects_account_override(client):
 def test_export_without_receipt_still_requires_receipt(client):
     from tests.integration.test_report_versions import create_version
     from tests.fixtures.report_xls_template import build_template
+    from tests.fixtures.report_export_preconditions import save_prior_year_for_export
     version = create_version(client)
     path = f"/api/report-versions/{version['id']}/export"
     template = {'template': ('虚构模板.xls', build_template())}
-    preview = client.post(path + '/preview', files=template, headers=headers()).json()
-    result = client.post(path, files=template, data={'expected_fingerprint': preview['fingerprint']}, headers=headers())
-    assert result.status_code == 200, result.text
-    assert any(row['kind'] == 'missing_receipt' for row in listing(client)['items'])
+    # The old unverified opening is a real negative, not a valid export.
+    preview_response = client.post(path + '/preview', files=template, headers=headers())
+    assert preview_response.status_code == 200, preview_response.text
+    preview = preview_response.json()
+    assert preview['version_id'] == version['id'] and preview['ready'] is False
+    assert any(row['check_code'] == 'opening_balance_check' for row in preview['gate']['blockers'])
+    rejected = client.post(path, files=template, data={'expected_fingerprint': preview['fingerprint']}, headers=headers())
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()['error']['code'] == 'REPORT_NOT_READY'
+    detail_path = path.removesuffix('/export')
+    unchanged = client.get(detail_path, headers=headers())
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json()['evidence'] == []
+    # Save the actual same-book prior-year version using the official API.
+    prior = save_prior_year_for_export(client, headers())
+    assert prior['account_id'] == version['account_id']
+    actual_response = client.post(path + '/preview', files=template, headers=headers())
+    assert actual_response.status_code == 200, actual_response.text
+    actual = actual_response.json()
+    assert actual['version_id'] == version['id'] and actual['ready'] is True
+    result = client.post(path, files=template, data={'expected_fingerprint': actual['fingerprint']}, headers=headers())
+    assert result.status_code == 200, result.text[:100]
+    assert result.headers['x-report-version-id'] == str(version['id'])
+    detail = client.get(detail_path, headers=headers())
+    assert detail.status_code == 200, detail.text
+    assert detail.json()['submission_status'] == 'no_evidence'
+    assert any(row['kind'] == 'export_file' for row in detail.json()['evidence'])
+    task = next(row for row in listing(client)['items']
+                if row['key'] == f"report:{version['id']}:receipt:financial_report")
+    assert task['kind'] == 'missing_receipt' and task['source']['state'] == 'no_evidence'
 
 
 def test_defer_survives_fingerprint_drift_and_keeps_history(client):
@@ -259,12 +309,11 @@ def test_confirmed_deadline_goes_stale_when_content_drifts(client):
     assert after['decision_stale'] is True                  # 且必须可见
 
 
-def test_historical_identity_is_resolved_by_period_not_current_type(client):
+def test_historical_identity_is_resolved_by_period_not_current_type(client, authenticated_mcp_tools):
     from mcp_server import tools
     from tests.integration.test_report_versions import create_version
     from tests.integration.test_report_evidence import upload, review_body
-    identity = tools.get_connection_context({})['identity']
-    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+    tools = authenticated_mcp_tools
     assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01', 'basis': '合成主管机关身份通知'})['ok']
     assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01', 'basis': '合成主管机关身份通知'})['ok']
     version = create_version(client)
@@ -296,7 +345,10 @@ def test_unmatched_bank_statement_is_specific_unreconciled_todo(client):
     assert statement.status_code == 200, statement.text
     task = next(row for row in listing(client)['items'] if row['kind'] == 'unreconciled')
     assert task['source']['amount'] == '4.34'
-    assert task['route'] == f"/bank-reconcile?period=2026-09&line={task['source']['line_id']}"
+    assert task['source']['bank_account_id'] == bank.json()['id']
+    assert task['source']['statement_id'] == statement.json()['id']
+    assert task['route'] == (f"/bank-reconcile?period=2026-09&bank_account_id={bank.json()['id']}"
+                             f"&statement_id={statement.json()['id']}&line={task['source']['line_id']}")
 
 
 def test_two_decisions_cannot_silently_overwrite_each_other(client):
@@ -378,17 +430,20 @@ def test_quarter_asset_todo_disappears_when_current_books_match_external(client)
     assert any(row['key'].endswith(':stale') for row in listing(client)['items'])
 
 
-def test_certification_period_is_unknown_until_explicit_evidence_confirmed(client):
+def test_certification_period_is_unknown_until_explicit_evidence_confirmed(client, authenticated_mcp_tools):
     from mcp_server import tools
-    identity = tools.get_connection_context({})['identity']
-    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+    tools = authenticated_mcp_tools
     tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01', 'basis': '合成主管机关身份通知'})
     tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01', 'basis': '合成主管机关身份通知'})
+    product_id, _ = api_create_product(client, headers())
+    supplier_id, _ = api_create_supplier(client, headers(), name='虚构供应商')
     invoice = client.post('/api/invoices', json=add_order_action({
-        "certification_status": 'n_a', "is_red_invoice": False,
+        "certification_status": 'pending', "is_red_invoice": False,
         'invoice_no': 'FICTIONAL-JULY-OCT', 'direction': 'in',
         'invoice_type': 'special', 'counterparty_name': '虚构供应商', 'issue_date': '2026-07-10',
-        'tax_rate': '0.13', 'amount_with_tax': '113', 'amount_without_tax': '100', 'tax_amount': '13'}), headers=headers())
+        'tax_rate': '0.13', 'amount_with_tax': '113', 'amount_without_tax': '100', 'tax_amount': '13',
+        'business_date': '2026-07-10', 'partner_id': supplier_id,
+        'payment_method': 'company', 'purpose': 'resale'}, product_id=product_id), headers=headers())
     assert invoice.status_code == 200, invoice.text
     task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_certification')
     assert task['period_start'] is None
@@ -554,37 +609,25 @@ def test_invoice_discrepancy_todo_routes_to_real_purchase_page(client):
     assert task['route'] == f'/supply-chain?tab=purchases&order={order_id}'
 
 
-def test_suspended_order_todos_route_to_real_pages(client):
-    """挂起销售单/采购单的 route 落到真实页面路径（原 /sales、/purchases 是死链，
-    白名单上线后会把整份待办查询炸成 TODO_QUERY_FAILED）。"""
-    pid = ensure_test_product(get_account_id())
+def test_suspended_order_todos_route_to_real_pages(client, db, fresh_tables):
+    """A future order is suspended, not a posted invoice; its todo must lead to a real page."""
+    from tests.integration.test_no_invoice_persistent_attempts import _setup
     future = (date.today() + timedelta(days=40)).isoformat()
-    sale = client.post('/api/invoices/quick', json={
-        'certification_status': 'n_a', 'is_red_invoice': False,
-        'invoice_no': f'INV-RT-S-{uuid.uuid4().hex[:8]}', 'direction': 'out', 'invoice_type': 'ordinary',
-        'amount_with_tax': '1030.00', 'tax_rate': '0.03', 'tax_amount': '30.00',
-        'counterparty_name': '虚构买方公司', 'seller_name': '本公司', 'buyer_name': '虚构买方公司',
-        'issue_date': future, 'sale_order_action': 'auto_create',
-        "business_date": future,
-        'items': [{'product_id': pid, 'quantity': 10, 'unit_price': '100.00', 'tax_rate': '0.03'}]},
-        headers=headers())
+    _, sale_headers, sale_body = _setup(client, db, "sales")
+    sale = client.post("/api/sales/no-invoice", headers=sale_headers,
+                       json={**sale_body, "business_date": future, "idempotency_key": "future-todo-sale"})
     assert sale.status_code == 200, sale.text
-    sale_order_id = sale.json()['data']['related_order_id']
-    purchase = client.post('/api/invoices/quick', json={
-        'certification_status': 'n_a', 'is_red_invoice': False,
-        'invoice_no': f'INV-RT-P-{uuid.uuid4().hex[:8]}', 'direction': 'in', 'invoice_type': 'ordinary',
-        'amount_with_tax': '226.00', 'tax_rate': '0.13', 'tax_amount': '26.00',
-        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商', 'buyer_name': '本公司',
-        'issue_date': future, 'purchase_order_action': 'auto_create',
-        "business_date": future,
-        "payment_method": "company",
-        'items': [{'product_id': pid, 'quantity': 2, 'unit_price': '100.00', 'tax_rate': '0.13'}]},
-        headers=headers())
+    sale_order_id = sale.json()["entity_id"]
+    _, purchase_headers, purchase_body = _setup(client, db, "purchases")
+    purchase = client.post("/api/purchases/no-invoice", headers=purchase_headers,
+                           json={**purchase_body, "business_date": future, "idempotency_key": "future-todo-purchase"})
     assert purchase.status_code == 200, purchase.text
-    purchase_order_id = purchase.json()['data']['related_order_id']
-    items = listing(client)['items']
-    sale_task = next(row for row in items if row['key'] == f'suspended:sale_order:{sale_order_id}')
-    assert sale_task['route'] == '/sales-customers'
+    purchase_order_id = purchase.json()["entity_id"]
+    items = listing(client)["items"]
+    sale_task = next(row for row in items if row["key"] == f"suspended:sale_order:{sale_order_id}")
+    assert sale_task["route"] == "/sales-customers"
     purchase_task = next(row for row in items
-                         if row['key'] == f'suspended:purchase_order:{purchase_order_id}')
-    assert purchase_task['route'] == f'/supply-chain?tab=purchases&order={purchase_order_id}'
+                         if row["key"] == f"suspended:purchase_order:{purchase_order_id}")
+    assert purchase_task["route"] == f"/supply-chain?tab=purchases&order={purchase_order_id}"
+    assert sale_task["source"]["business_date"] == future and sale_task["source"]["due"] is False
+    assert purchase_task["source"]["business_date"] == future and purchase_task["source"]["due"] is False

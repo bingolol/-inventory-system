@@ -8,6 +8,7 @@ from engine_inventory import InventoryEngine
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal
 from services.return_allocation import allocate_return
+from services.red_invoice import sale_original_cost
 from services.purchase_pool_guard import ensure_purchase_return_line_can_absorb
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
@@ -40,33 +41,12 @@ def _original_every_item(db, invoice, original_item_id):
     return item
 
 
-def _sale_original_cost(db, account_id, order, item):
-    move = db.query(models.StockMove).filter(
-        models.StockMove.account_id == account_id,
-        models.StockMove.source_type == EntityType.SALE_ORDER.value,
-        models.StockMove.source_id == order.id,
-        models.StockMove.product_id == item.product_id,
-        models.StockMove.quantity_l1 < 0,
-    ).order_by(models.StockMove.id).first()
-    if move:
-        return abs(_d(move.total_cost_l2))
-    order_item = next((it for it in order.items if it.product_id == item.product_id), None)
-    if order_item and order_item.unit_cost_l2 is not None:
-        return (abs(_d(order_item.unit_cost_l2)) * abs(_d(order_item.quantity_l1))).quantize(Q2, rounding=ROUND_HALF_UP)
-    raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={"details": f"找不到原销售锁定成本: 商品 {item.product_id}"},
-    )
-
-
 def _cascade_purchase(db, account_id, operator, invoice, red_invoice, order):
-    from services.personal_advance_link import (
-        ensure_purchase_advance_can_reverse,
-        get_linked_purchase_advance,
-    )
-    linked_advance = get_linked_purchase_advance(db, account_id, order.id)
-    if linked_advance and not linked_advance.is_reversed:
-        ensure_purchase_advance_can_reverse(db, account_id, order)
+    from services.personal_advance_link import require_purchase_advance_source
+    linked_advance = require_purchase_advance_source(db, account_id, order)
+    if linked_advance is not None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "按行红票不能关闭整笔原个人垫付；须真实整单原凭证冲回或明确责任更正"})
     from services.purchase_effective_basis import effective_purchase_basis
     effective=effective_purchase_basis(db,account_id,order,as_of=red_invoice.booked_date_l1)
     enable_vat=effective["vat"]
@@ -237,7 +217,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, order):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"销售退货行数量必须大于 0: 商品 {red_item.product_id}"},
             )
-        original_cost = _sale_original_cost(db, account_id, order, order_item)
+        original_cost = sale_original_cost(db, account_id, order, order_item)
         allocation = allocate_return(
             db,
             account_id=account_id,

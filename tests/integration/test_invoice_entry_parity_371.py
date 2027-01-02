@@ -5,7 +5,7 @@
 - `POST /api/invoices/quick`（快捷建票，带明细行，唯一能表达重复商品/重复原票行的入口）；
 - `POST /api/intakes/{id}/business/execute`（收件执行，同样带明细行）。
 
-本票把「命令怎么组装」收进 `services.invoice_entry` 一个接缝，路由不再各自抄一份
+本票把「命令怎么组装」收进 `commands.invoice_entry` 一个接缝，路由不再各自抄一份
 `CreateInvoice(...)`；校验顺序与内容归命令声明单与 `commands/orders/_invoice_lines`
 （唯一实现）。这里钉的是**入口之间不漂**：
 
@@ -196,10 +196,15 @@ class TestRedDuplicateOriginalLineParity:
 class TestOrderingParity:
     def test_invoice_number_duplicate_wins_over_line_rules(self, client, db):
         """同一请求既撞票号又撞重复商品：先报票号重复（409），两个入口同判。"""
+        from factories import api_create_supplier
+
         product_id = _product(client)
         payload = _blue_duplicate_payload(product_id)
+        supplier_id, _ = api_create_supplier(client, _headers(), name=payload["counterparty_name"])
+        payload.update(partner_id=supplier_id, purpose="resale")
         first = client.post("/api/invoices/quick", json=payload, headers=_headers())
         assert first.status_code == 422, first.text  # 行规则先拦，票号还没写入
+        assert first.json()["error"]["code"] == ErrorCode.ORDER_DUPLICATE_PRODUCT.value
 
         # 先建一张合法的同号票，再让同一请求同时违反票号与行规则
         ok_payload = dict(payload, items=payload["items"][:1],
@@ -217,7 +222,7 @@ class TestOrderingParity:
 
 class TestRouterHasNoParallelAssembly:
     def test_routers_never_construct_invoice_commands(self):
-        """路由只做 payload → services.invoice_entry → dispatch，不再平行组装命令。"""
+        """路由只做 payload → commands.invoice_entry → dispatch，不再平行组装命令。"""
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[2]
@@ -228,7 +233,7 @@ class TestRouterHasNoParallelAssembly:
                 offenders.append(path.name)
         assert not offenders, (
             f"路由里仍有平行命令组装: {offenders}；"
-            "请走 services.invoice_entry.build_invoice_command / "
+            "请走 commands.invoice_entry.build_invoice_command / "
             "build_quick_invoice_command")
 
     def test_entry_seam_is_the_only_builder_outside_command_layer(self):
@@ -240,7 +245,7 @@ class TestRouterHasNoParallelAssembly:
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[2]
-        allowed = {"backend/services/invoice_entry.py"}
+        allowed = {"backend/commands/invoice_entry.py"}
         hits = []
         for layer in ("routers", "services"):
             for path in sorted((root / "backend" / layer).rglob("*.py")):
@@ -252,4 +257,4 @@ class TestRouterHasNoParallelAssembly:
                     hits.append(rel)
         assert not hits, (
             f"这些入口层文件在平行组装发票命令: {hits}；"
-            "请走 services.invoice_entry 的两个 builder")
+            "请走 commands.invoice_entry 的两个 builder")

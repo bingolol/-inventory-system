@@ -2,9 +2,11 @@
 from decimal import Decimal
 from datetime import datetime
 
+from enums import AccountMoveState
 import models
+from domain.ledger_sign import signed_by_side
 from account_codes import OTHER_PAYABLES
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, journal_day as _day, observe_journal_posting
 from commands.impact_cash_reverse import reversal_settlement_permits, observe_reversal_settlement
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
@@ -70,13 +72,13 @@ def _origin(cmd, db, scope):
         _deny("该原垫付仍有实际未冲销偿还，不得关闭")
     verify_gl_ownership(db,scope,scope.gl_ledger_id)
     own=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=OWN_SOURCE,
-        source_id=advance.id,is_reversal=False,state="posted").all()
+        source_id=advance.id,is_reversal=False,state=AccountMoveState.POSTED).all()
     if len(own)>1:
         _deny("垫付自有原凭证不唯一")
     if own:
         move=own[0]
         if db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,reversed_entry_id=move.id,
-            is_reversal=True,state="posted").first() is not None:
+            is_reversal=True,state=AccountMoveState.POSTED).first() is not None:
             _deny("垫付状态未关闭但自有凭证已冲红，须先核查")
     else:
         move=None
@@ -97,7 +99,7 @@ def _origin(cmd, db, scope):
         LedgerAccount.id==AccountMoveLine.ledger_account_id).filter(
         AccountMoveLine.move_id==basis.id,LedgerAccount.ledger_id==scope.gl_ledger_id,
         LedgerAccount.code==OTHER_PAYABLES).all()
-    credit=sum((line.credit_l2-line.debit_l2 for line,_ in lines),Decimal("0"))
+    credit=sum((signed_by_side(line.debit_l2, line.credit_l2, "credit_net") for line,_ in lines),Decimal("0"))
     advance_amount=advance.amount_l2 if advance.amount_l2 is not None else advance.amount_l1
     actual_advance_day = _day(advance.advance_date_l1)
     # Existing purchase-link semantics allow a known later actual payment date;
@@ -113,7 +115,7 @@ def _origin(cmd, db, scope):
             _deny("关联垫付关闭日须是父事务实际反向日期且不早于垫付")
         if move is None:
             actual_reversal=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,
-                reversed_entry_id=basis.id,is_reversal=True,state="posted").all()
+                reversed_entry_id=basis.id,is_reversal=True,state=AccountMoveState.POSTED).all()
             if len(actual_reversal)!=1 or actual_reversal[0].date_l1!=effective:
                 _deny("关联垫付关闭日与原业务实际反向凭证不一致")
     return advance,source,move,effective
@@ -132,7 +134,7 @@ def _resolve(cmd,db,scope):
             min_count=1,max_count=1)]
     if move is not None:
         slots.add("voucher")
-        permits.extend(_bank_journal_permits(db,scope,day,original=move,source_type=OWN_SOURCE,source_slot="advance"))
+        permits.extend(journal_layout_permits(db,scope,day,original=move,source_type=OWN_SOURCE,source_slot="advance"))
         permits.extend(reversal_settlement_permits(db,scope,move))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.REVERSAL,frozenset({day}),tuple(permits),
         frozenset(slots),source_refs=frozenset({target}))
@@ -147,7 +149,7 @@ def _read_result(cmd,db,result,scope):
         row is not None and row.is_reversed and result["advance_id"]==row.id)]
     if result["voucher_id"] is not None:
         move=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,id=result["voucher_id"],
-            source_type=OWN_SOURCE,source_id=cmd.advance_id,is_reversal=True,state="posted").first()
+            source_type=OWN_SOURCE,source_id=cmd.advance_id,is_reversal=True,state=AccountMoveState.POSTED).first()
         proofs.append(ResultProof("voucher",RowRef("account_moves",result["voucher_id"]),scope,move is not None))
     return tuple(proofs)
 
@@ -155,7 +157,7 @@ def _read_result(cmd,db,result,scope):
 def _observe(db,records,scope):
     common=tuple(r for r in records if r.get("table") not in (ADVANCE,"account_partial_reconciles")
         and not (r.get("table")=="account_move_lines" and r.get("operation")=="update"))
-    writes,failures=observe_bank_posting(db,common,scope,
+    writes,failures=observe_journal_posting(db,common,scope,
         source_models={OWN_SOURCE:(models.PersonalAdvance,ADVANCE)},audit_targets={OWN_SOURCE:ADVANCE})
     writes,failures=list(writes),list(failures)
     fresh=[r for r in records if r.get("table")=="account_moves" and r.get("operation")=="insert"]

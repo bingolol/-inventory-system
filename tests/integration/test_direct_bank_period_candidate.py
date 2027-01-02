@@ -12,7 +12,9 @@ from factories import api_create_customer, api_create_product, api_create_suppli
 from helpers import get_account_id, make_headers
 import models
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount, SaleReturn
+from mcp_server import account_context
 from mcp_server.server import server
+from test_support.auth import test_auth_headers as authenticated_test_headers
 from tests.integration.test_atomic_no_invoice_receipt import _approve
 
 
@@ -25,13 +27,17 @@ def manual():
         confirmation._auto_confirm.reset(token)
 
 
-def test_september_statement_includes_receipt_against_august_sale(client,db,fresh_tables,manual):
+def test_september_statement_includes_receipt_against_august_sale(client,db,fresh_tables,manual,monkeypatch):
     aid=get_account_id()
     other=aid+97
     ensure_default_account(db,account_id=aid,taxpayer_type="general",identity="confirmed")
     ensure_default_account(db,account_id=other,name="虚构另一账本",code="separate-return-q",taxpayer_type="general",identity="confirmed")
     db.commit()
-    h=make_headers("user",account_id=aid)
+    h={**make_headers("user",account_id=aid), **authenticated_test_headers(account_id=aid,db=db)}
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN",h["Authorization"].removeprefix("Bearer "))
+    monkeypatch.setattr(account_context,"_current_account_id",0)
+    monkeypatch.setattr(account_context,"_current_ledger_uid",None)
+    monkeypatch.setattr(account_context,"_current_lifecycle_revision",None)
     supplier,_=api_create_supplier(client,h,name="虚构退货供应商")
     customer,_=api_create_customer(client,h,name="虚构退货客户")
     pid,_=api_create_product(client,h,name="虚构可售退回库存",track_inventory=True)
@@ -73,8 +79,10 @@ def test_september_statement_includes_receipt_against_august_sale(client,db,fres
                 _approve(client,h,card["confirm_token"])
                 assert state()==before
                 return await call(name,**kw,confirm_token=card["confirm_token"])
-            iid=(await call("get_connection_context"))["identity"]["instance_id"]
-            await call("set_current_account",account_id=aid,instance_id=iid)
+            context=await call("get_connection_context")
+            iid=context["identity"]["instance_id"]
+            uid=next(book["ledger_uid"] for book in context["accounts"] if book["id"]==aid)
+            await call("set_current_account",account_id=aid,instance_id=iid,ledger_uid=uid)
             await call("create_no_invoice_purchase",supplier_id=supplier,business_date="2026-08-26",payment_method="company",
                 payment_status="unpaid",purpose="resale",idempotency_key="qa-return-stock",
                 items=[dict(product_id=pid,quantity=10,unit_price="100")])
@@ -149,7 +157,8 @@ def test_september_statement_includes_receipt_against_august_sale(client,db,fres
             assert state()==after, 'readback and trial balance must not modify bookkeeping'
             # 九月区间含 9/15 收款：期初 113（8 月销售未收）、本期收 40、期末 73。
             # 只报「期初 73、本期 0」是把收款倒算进期初（用今天的结清状态回答上月余额）。
-            assert after_statements=={'september_only':((113,0,40,73),)*2}
+            expected={'september_only':((113,0,40,73),)*2}
+            assert after_statements==expected,(after_statements,expected)
             async def verify(kind,pid,begin,end,want):
                 args=dict(party_type=kind,partner_id=pid,start_date=begin,end_date=end)
                 saved=state()

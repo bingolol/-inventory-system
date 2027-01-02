@@ -1,8 +1,9 @@
 """Actual purchase invoice supplement child: single source, one voucher and original product cost rows."""
+from enums import AccountMoveState
 import models
 from models_finance import AccountMove
 from commands.impact_contract import ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,ObservedWrite,Operation,ResultProof,RowRef,WritePermit,WriteRole
-from commands.impact_bank import _bank_journal_permits,observe_bank_posting,_day
+from commands.impact_journal import journal_layout_permits, observe_journal_posting, journal_day as _day
 from commands.impact_runtime import verify_gl_ownership
 from services.purchase_invoice_supplement import prepare_supplement_adjustment,SOURCE_MODEL
 from operation_result import EntityType
@@ -43,7 +44,7 @@ def supplement_day(cmd,db):
 
 def _plan(cmd,db,scope):
     from ._impact import _settlement_permits
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     from account_codes import ACCOUNTS_PAYABLE
     verify_gl_ownership(db,scope,scope.gl_ledger_id)
     invoice,order,product_amounts,payload,_=_actual(db,scope,cmd)
@@ -62,10 +63,10 @@ def _plan(cmd,db,scope):
             WritePermit(f"supplement_inventory_{pid}","inventory",Operation.UPDATE,WriteRole.DERIVED,
               row_refs=frozenset({RowRef("inventory",inv.id)}),relation_refs=related,
               fields=frozenset({"total_value_l4","average_cost_l4","last_updated"}),min_count=1,max_count=1)))
-    permits.extend(_bank_journal_permits(db,scope,day,financial_type=EntityType.PURCHASE_INVOICE_SUPPLEMENT,
+    permits.extend(journal_layout_permits(db,scope,day,financial_type=EntityType.PURCHASE_INVOICE_SUPPLEMENT,
         source_type=SOURCE_MODEL,source_slot="invoice",source_payload=payload))
     if payload["payable_adjustment"]:
-        ap=JournalEngine(db)._get_leaf_account_id(scope.gl_ledger_id,ACCOUNTS_PAYABLE)
+        ap=JournalLayoutBuilder(db).account_id(scope.gl_ledger_id,ACCOUNTS_PAYABLE)
         permits.extend(_settlement_permits(db,scope,order.supplier_id,False,ap,
             linked_keys={(EntityType.PURCHASE_ORDER.value,order.id)},is_debit=payload["payable_adjustment"]<0))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),tuple(permits),frozenset({EntityType.INVOICE.value,"order","voucher"}),source_refs=refs)
@@ -75,7 +76,7 @@ def _read(cmd,db,result,scope):
     invoice=db.query(models.Invoice).filter_by(account_id=scope.account_id,id=cmd.invoice_id).one_or_none()
     order=db.query(models.PurchaseOrder).filter_by(account_id=scope.account_id,id=invoice.related_order_id).one_or_none() if invoice else None
     if order is None:raise _bad("补票实际原采购关系未核")
-    rows=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=SOURCE_MODEL,source_id=invoice.id,state="posted",
+    rows=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=SOURCE_MODEL,source_id=invoice.id,state=AccountMoveState.POSTED,
                                         is_reversal=False,purchase_order_ref=order.id).all()
     if len(rows)!=1:raise _bad("实际补票凭证未唯一核实")
     return (ResultProof(EntityType.INVOICE.value,RowRef("invoices",invoice.id),scope,True,result["invoice_id"]==invoice.id),
@@ -95,7 +96,7 @@ def _observe(db,records,scope):
     if invoice is None or order is None or move.purchase_order_ref!=order.id:
         return (),(ImpactViolation("WRONG_LEDGER_OR_IDENTITY","account_moves"),)
     day=_day(invoice.issue_date_l1);refs={RowRef("invoices",invoice.id),RowRef("purchase_orders",order.id)}
-    writes,errors=observe_bank_posting(db,journal,scope,source_models={SOURCE_MODEL:(models.Invoice,"invoices")})
+    writes,errors=observe_journal_posting(db,journal,scope,source_models={SOURCE_MODEL:(models.Invoice,"invoices")},audit_targets={})
     writes,errors=list(writes),list(errors)
     observed,failures=_observed_settlement(db,records,scope,move);writes.extend(observed);errors.extend(failures)
     actual_products={i.product_id for i in order.items}

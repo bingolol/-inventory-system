@@ -1,14 +1,16 @@
 """历史订单、收付款原单与实际凭证及核销逐笔一致，等额互换仍阻断月结。"""
 from datetime import date
+import logging
 from decimal import Decimal
 
 import pytest
 
-from factories import api_create_customer, api_create_product, api_create_supplier
+from factories import api_create_bank_account, api_create_customer, api_create_product, api_create_supplier
 from helpers import get_entity_id, make_headers
-from models import Payment, PurchaseOrder, Receipt, SaleOrder
+from models import Account, BankTransaction, Invoice, Payment, PersonalAdvance, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, Ledger, LedgerAccount
 from services.observation_period import CONDITION_OBJECT_MISMATCH, classify_item_condition
+from tests.integration.test_purchase_invoice_linked_advance_result import _physical, _snapshot as _physical_rows
 from test_support.reconciliation_fixtures import _h, _no_invoice_sale, _receipt
 from tests.integration.test_independent_reconciliation_475 import _no_invoice_purchase, _payment
 from tests.integration.test_payment_installments import _seed_bank
@@ -18,6 +20,7 @@ from tests.integration.test_misposting_trace_496 import (
 )
 
 pytestmark = pytest.mark.integration
+logger = logging.getLogger(__name__)
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +142,38 @@ def test_receipt_before_cutoff_and_advance_are_not_misposted(client):
 
 
 def test_invoice_receipt_source_and_order_are_traceable(client, db):
-    order, _, invoice = _july_sale_and_invoice_receipt(client, db)
+    order, customer, invoice = _july_sale_and_invoice_receipt(client, db)
+    # Independently verify the actual invoice, cash and GL source before judging the report.
+    db.expire_all()
+    original = db.get(Invoice, invoice)
+    sale = db.get(SaleOrder, order)
+    assert (original.account_id, original.related_order_type, original.related_order_id) == (
+        sale.account_id, "sale_order", sale.id)
+    assert sale.customer_id == customer and sale.total_price_l1 == Decimal("101.00")
+    receipt = db.query(Receipt).filter_by(account_id=sale.account_id,
+                                          settled_entity_type="invoice", settled_entity_id=invoice).one()
+    assert receipt.amount_l1 == Decimal("1.00")
+    assert (receipt.source_type, receipt.source_id) == ("bank_entry", receipt.bank_transaction_id)
+    flow = db.get(BankTransaction, receipt.bank_transaction_id)
+    assert flow.transaction_type == "inflow"
+    assert (flow.account_id, flow.bank_account_id, flow.source_type, flow.source_id,
+            flow.amount_l1) == (sale.account_id, receipt.bank_account_id, "receipt", receipt.id, Decimal("1.00"))
+    move = db.query(AccountMove).filter_by(source_type="receipt", source_id=receipt.id,
+                                            state="posted", is_reversal=False).one()
+    sale_move = db.query(AccountMove).filter_by(source_type="sale_order", source_id=order,
+                                                 state="posted", is_reversal=False).one()
+    assert move.ledger_id == sale_move.ledger_id
+    assert db.get(Ledger, move.ledger_id).account_uid == db.get(Account, sale.account_id).ledger_uid
+    debit, = [line for line in sale_move.line_ids if line.partner_type == "customer"
+              and line.partner_id == customer and line.debit_l2 == Decimal("101.00")]
+    credit, = [line for line in move.line_ids if line.partner_type == "customer"
+               and line.partner_id == customer and line.credit_l2 == Decimal("1.00")]
+    allocation, = db.query(AccountPartialReconcile).filter_by(
+        ledger_id=move.ledger_id, debit_move_id=debit.id, credit_move_id=credit.id).all()
+    assert allocation.amount_l2 == Decimal("1.00")
+    assert db.get(LedgerAccount, debit.ledger_account_id).code == "1122"
+    assert db.get(LedgerAccount, credit.ledger_account_id).code == "1122"
+    before = _physical_rows(db)
     rows = _targets(client, "2026-07-31")
     assert len(rows) == 1
     assert rows[0]["outcome"] == "matched", rows
@@ -152,6 +186,36 @@ def test_invoice_receipt_source_and_order_are_traceable(client, db):
     assert {("invoice", str(invoice)), ("sale_order", str(order)),
             ("receipt", str(rows[0]["source_id"]))} <= {
                 (r["source_type"], r["source_id"]) for r in party["source_refs"]}
+    assert _physical_rows(db) == before
+
+
+def test_invoice_receipt_scope_rejects_foreign_original_without_writes(client, db):
+    order, _, invoice = _july_sale_and_invoice_receipt(client, db)
+    original = db.get(Invoice, invoice)
+    assert original.related_order_id == order and original.account_id == 1
+    original_account_id = original.account_id
+    db.rollback()
+    created = client.post("/api/accounts", headers=_h(), json={
+        "name": "独立核销范围账本", "code": "OTHER-RECEIPT-SCOPE", "type": "company",
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+    })
+    assert created.status_code == 200, created.text
+    other = created.json()["id"]
+    assert other != original_account_id
+    headers = make_headers(account_id=other)
+    bank, _ = api_create_bank_account(client, headers)
+    valid_read = client.get("/api/bank-accounts", headers=headers)
+    assert valid_read.status_code == 200, valid_read.text
+    assert {row["id"] for row in valid_read.json()["items"]} == {bank}
+    before = _physical_rows(db)
+    rejected = client.post("/api/receipts", headers=headers, json={
+        "receipt_type": "sale", "related_entity_type": "invoice", "related_entity_id": invoice,
+        "receipt_date": "2026-07-21", "amount": "1.00", "receipt_method": "company",
+        "bank_account_id": bank, "idempotency_key": "foreign-invoice-scope-refusal",
+    })
+    assert rejected.status_code == 404, rejected.text
+    assert rejected.json()["error"]["code"] == "ORDER_NOT_FOUND", rejected.text
+    assert _physical_rows(db) == before
 
 
 def test_only_confirmed_split_after_original_is_settled_is_allowed(client, db):
@@ -274,12 +338,17 @@ def _ap_scope_setup(client, kind="company", config=None, *, code="AP-SOURCE-SCOP
 def _ap_scope_purchase(client, h, *, code="PO-AP", method="company", day="2025-05-01"):
     supplier, _ = api_create_supplier(client, h, name="虚构购货供应商-" + code)
     product, _ = api_create_product(client, h, name="虚构耗材-" + code)
-    result = _ap_scope_request(client, "POST", "/purchases/no-invoice", h, json={
+    payload = {
         "supplier_id": supplier, "business_date": day, "payment_method": method,
         "payment_status": "unpaid",
         "purpose": "resale", "idempotency_key": code, "evidence": "虚构签收单",
         "items": [{"product_id": product, "quantity": 4, "unit_price": "100.00"}],
-    })
+    }
+    # This particular private purchase is fully paid by the identified person on
+    # the purchase day. The company owes the person, not the supplier.
+    if method == "private_advance":
+        payload.update(payment_status="paid", advancer_name="虚构采购垫付人", advance_date=day)
+    result = _ap_scope_request(client, "POST", "/purchases/no-invoice", h, json=payload)
     return result["data"]["purchase_id"], supplier
 
 
@@ -376,10 +445,11 @@ def test_asset_paid_by_person_after_four_closed_months(client, db, kind, config)
     preview = _ap_scope_request(client, "GET", "/finance/month-close/preview", h, params={"period": "2025-05"})
     close = client.post("/api/finance/month-close", headers=h, json={"period": "2025-05", "require_confirm": True})
     diffs = _ap_scope_payable_differences(report)
-    print("AP-SCOPE", kind, config, "journals", original_lines["2202"][:2], payment_lines["2202"][:2],
-          payment_lines["2241"][:2], "balance", bs["accounts_payable"],
-          "diff", [(r["expected_value"], r["actual_value"], r["difference_amount"]) for r in diffs],
-          "preview", preview["can_close"], "close", close.status_code, flush=True)
+    logger.info("AP-SCOPE kind=%s config=%s journals=%s %s %s balance=%s diff=%s preview=%s close=%s",
+          kind, config, original_lines["2202"][:2], payment_lines["2202"][:2],
+          payment_lines["2241"][:2], bs["accounts_payable"],
+          [(r["expected_value"], r["actual_value"], r["difference_amount"]) for r in diffs],
+          preview["can_close"], close.status_code)
     assert (diffs, preview["can_close"], close.status_code) == ([], True, 200), close.text
     assert close.json()["closed_state"]["closed"] is True
     supplier_result = _ap_scope_supplier_check(report, supplier)
@@ -546,30 +616,111 @@ def test_unverified_payment_source_is_not_claimed_as_supplier_match(client, db, 
 
 def test_original_personal_purchase_repaid_via_advances_not_purchase_ap(client, db):
     code = "AP-PRIVATE-ORIGIN"
-    _, h, bank = _ap_scope_setup(client, code=code)
+    aid, h, bank = _ap_scope_setup(client, code=code)
     order, supplier = _ap_scope_purchase(client, h, method="private_advance")
-    _, original_lines = _ap_scope_journal(db, code, "purchase_order", order)
+    voucher, original_lines = _ap_scope_journal(db, code, "purchase_order", order)
     assert original_lines["2241"][:2] == (_AP_D(0), _AP_D(400))
+    assert original_lines["1405"][:2] == (_AP_D(400), _AP_D(0))
+    advance = db.query(PersonalAdvance).filter_by(account_id=aid, settled_entity_type="purchase_order",
+                                                  settled_entity_id=order, is_reversed=False).one()
+    assert advance.advancer_name == "虚构采购垫付人"
+    assert advance.advance_date_l1.date().isoformat() == "2025-05-01"
+    assert advance.amount_l1 is None and advance.amount_l2 == _AP_D(400)
+    assert advance.debit_account_code == "1405" and advance.paid_amount_l4 == _AP_D(0)
+    assert not db.query(AccountMove).filter_by(ledger_id=voucher.ledger_id,
+        source_type="personal_advance", source_id=advance.id).all()
+    advance_id = advance.id
+    before = _physical_rows(db)
     # Direct ordinary payment is not the legal route for an already personal-funded order.
     rejected = client.post("/api/payments", headers=h, json={
         "payment_type": "purchase", "related_entity_type": "purchase_order",
         "related_entity_id": order, "amount": "100.00", "payment_method": "company",
         "withholding_tax_amount": 0, "payment_date": "2025-05-05", "bank_account_id": bank,
     })
-    assert rejected.status_code == 422
-    assert "垫付明细" in rejected.json()["error"]["message"]
-    advance = get_entity_id(_ap_scope_request(client, "POST", "/personal-advances", h, json={
-        "debit_account_code": "6601", "advancer_name": "虚构采购垫付人",
+    assert rejected.status_code == 422, rejected.text
+    error = rejected.json()["error"]
+    # A modern correctly linked purchase is fully paid by the identified person;
+    # the refusal must give the actual advance to repay, not tell the user to re-create it.
+    assert error["code"] == "VALIDATION_ERROR" and error["data"]["advance_id"] == advance_id
+    assert error["data"]["entity_type"] == "purchase_order" and error["data"]["entity_id"] == order
+    assert _AP_D(error["data"]["paid"]) == _AP_D(400) and _AP_D(error["data"]["remaining"]) == _AP_D(0)
+    assert f"垫付单 #{advance_id}" in error["message"] and "偿还" in error["message"]
+    assert "垫付明细" in error["ai_instruction"] and error["ai_instruction"].startswith("STOP_RETRYING.")
+    assert _physical_rows(db) == before
+    # Modern creation already linked the actual advance, and must reject a
+    # second manual registration even with identical true purchase facts.
+    duplicate = client.post("/api/personal-advances", headers=h, json={
+        "debit_account_code": "1405", "advancer_name": "虚构采购垫付人",
         "amount": "400.00", "advance_date": "2025-05-01", "purchase_order_id": order,
-    }))
-    _ap_scope_request(client, "POST", f"/personal-advances/{advance}/repay", h, json={
-        "amount": "100.00", "repayment_date": "2025-05-05", "bank_account_id": bank,
     })
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["error"]["code"] == "DUPLICATE_ENTRY", duplicate.text
+    assert _physical_rows(db) == before
+    repayment = _ap_scope_request(client, "POST", f"/personal-advances/{advance_id}/repay", h, json={
+        "amount": "100.00", "repayment_date": "2025-05-05", "bank_account_id": bank,
+        "request_id": "AP-PRIVATE-ORIGIN-REPAY",
+    })
+    assert get_entity_id(repayment)
+    db.expire_all()
+    assert db.get(PersonalAdvance, advance_id).paid_amount_l4 == _AP_D(100)
+    frozen = _physical_rows(db)
+    replay = _ap_scope_request(client, "POST", f"/personal-advances/{advance_id}/repay", h, json={
+        "amount": "100.00", "repayment_date": "2025-05-05", "bank_account_id": bank,
+        "request_id": "AP-PRIVATE-ORIGIN-REPAY",
+    })
+    assert get_entity_id(repayment) == get_entity_id(replay)
+    assert _physical_rows(db) == frozen
     _ap_scope_assert_clean_supplier(client, h, supplier, "0.00")
     bs = _ap_scope_holdings(client, h)
     assert tuple(_AP_D(str(bs[k])) for k in ("accounts_payable", "other_payable", "monetary_funds")) == (
         _AP_D(0), _AP_D(300), _AP_D(9900))
 
+
+
+
+def test_historical_private_purchase_missing_advance_rejects_ordinary_payment(client, db):
+    """Retain the original no-advance refusal in a separate physical history copy."""
+    code = "AP-HISTORICAL-PRIVATE-ORIGIN"
+    aid, h, bank = _ap_scope_setup(client, code=code)
+    order, supplier = _ap_scope_purchase(client, h, method="private_advance")
+    purchase = db.query(PurchaseOrder).filter_by(account_id=aid, id=order).one()
+    voucher, original_lines = _ap_scope_journal(db, code, "purchase_order", order)
+    assert purchase.supplier_id == supplier and purchase.payment_status == "paid"
+    assert original_lines["2241"][:2] == (_AP_D(0), _AP_D(400))
+    advance = db.query(PersonalAdvance).filter_by(account_id=aid, settled_entity_type="purchase_order",
+                                                  settled_entity_id=order, is_reversed=False).one()
+    assert advance.amount_l2 == _AP_D(400)
+    original_engine = db.get_bind()
+    original_rows = _physical_rows(db)
+    # Model the historical missing source without touching the original real
+    # synthetic purchase or guessing a valid present-day private purchase.
+    db.load_history((advance, None), (purchase, {"payment_status": "unpaid"}))
+    assert db.get_bind() is not original_engine
+    assert _physical(original_engine) == original_rows
+    assert db.query(PersonalAdvance).filter_by(account_id=aid, settled_entity_type="purchase_order",
+                                               settled_entity_id=order).count() == 0
+    assert db.get(AccountMove, voucher.id).id == voucher.id
+    # The copied physical database has a new guarded connection factory.
+    # Establish the real authenticated selection before the zero-write snapshot.
+    read = client.get("/api/bank-accounts", headers=h)
+    assert read.status_code == 200, read.text
+    observed_bank, = [row for row in read.json()["items"] if row["id"] == bank]
+    assert observed_bank["account_id"] == aid and _AP_D(observed_bank["balance"]) == _AP_D(10000)
+    before = _physical_rows(db)
+    rejected = client.post("/api/payments", headers=h, json={
+        "payment_type": "purchase", "related_entity_type": "purchase_order",
+        "related_entity_id": order, "amount": "100.00", "payment_method": "company",
+        "withholding_tax_amount": 0, "payment_date": "2025-05-05", "bank_account_id": bank,
+    })
+    assert rejected.status_code == 422, rejected.text
+    error = rejected.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR", rejected.text
+    assert "垫付明细" in error["message"] and "缺少" in error["message"]
+    assert error["data"]["entity_id"] == order and error["data"]["entity_type"] == "purchase_order"
+    assert _AP_D(error["data"]["remaining"]) == _AP_D(400)
+    assert error["ai_instruction"].startswith("STOP_RETRYING.")
+    assert _physical_rows(db) == before
+    assert _physical(original_engine) == original_rows
 
 
 def test_unknown_later_payment_source_cannot_clear_earlier_supplier_mismatch(client, db):

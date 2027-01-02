@@ -12,7 +12,7 @@ from models_reporting import ReportSourceLink
 from tests.factories import create_version, headers
 from tests.integration.test_report_drilldown_223 import (
     _create_sales_invoice, _single_item)
-from factories import api_create_product
+from factories import api_create_customer, api_create_product
 
 # 单据族来源类型 → 原表：链接断言按这张表回查，不断言字符串非空
 _SOURCE_MODELS = {
@@ -36,9 +36,10 @@ def _row_links(db):
 def _add_two_sales_invoices(client):
     product_id, _ = api_create_product(client, headers(), name='虚构链上商品',
                                        track_inventory=False)
+    customer_id, _ = api_create_customer(client, headers(), name='南山公司')
     for index in range(2):
         _create_sales_invoice(
-            client, invoice_no=f'INV-212-{index}',
+            client, customer_id=customer_id, invoice_no=f'INV-212-{index}',
             amount_with_tax=f'{101 + index}.00', tax_amount='1.00',
             items=[_single_item(product_id, unit_price=f'{100 + index}.00')],
             issue_date=f'2026-09-1{index}')
@@ -112,7 +113,13 @@ def test_trace_carries_readable_document_numbers_for_invoice_sources(client, db)
 
     invoice_links = [link for link in trace['source_links'] if link['source_type'] == 'invoice']
     assert {link['display_ref'] for link in invoice_links} == {'INV-212-0', 'INV-212-1'}
-    invoice_sources = [source for component in trace['components']
+    assert trace['components'] == [] and trace['coverage_status'] == 'unknown'
+    assert all(link['source_basis'] == 'saved_version_link' for link in invoice_links)
+    assert all(link['display_ref_basis'] == 'current_locator_only' for link in invoice_links)
+    live = client.get('/api/report-trace', params={'anchor_key': 'quarterly:2026-07-01:2026-09-30',
+        'statement': 'income_statement', 'line': 'IS-1'}, headers=headers())
+    assert live.status_code == 200, live.text
+    invoice_sources = [source for component in live.json()['components']
                        for source in component['sources'] if source['source_type'] == 'invoice']
     assert {source['display_ref'] for source in invoice_sources} == {'INV-212-0', 'INV-212-1'}
 

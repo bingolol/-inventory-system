@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import {fixtureLedger} from './ledgerScopeFixture'
+import {previewVersionExport,exportVersion} from '../../src/api/reportVersions'
 import ReportEvidencePanel from '../../src/components/ReportEvidencePanel.vue'
 
 vi.mock('../../src/api/reportVersions', () => ({
@@ -50,4 +52,111 @@ describe('报表证据面板六态', () => {
     expect(wrapper.text()).toContain('保存归档记录')
     wrapper.unmount()
   })
+})
+
+function previewPanel(){
+  vi.clearAllMocks()
+  const {pinia}=fixtureLedger()
+  const w=mount(ReportEvidencePanel,{props:{version},global:{plugins:[pinia],stubs:{
+    'el-button':{props:['disabled'],template:'<button :disabled="disabled"><slot/></button>'},
+    'el-input':true,'el-table':true,'el-table-column':true,ReportEvidenceComparisons:true,ReportEvidenceReview:true,
+  }}})
+  return w
+}
+function button(w,label){return w.findAll('button').find(b=>b.text()===label)}
+function choose(w,name='合成模板.xls'){
+  const file=new File(['合成工作簿'],name,{type:'application/vnd.ms-excel'})
+  w.vm.$.setupState.chooseTemplate({target:{files:[file]}})
+  return file
+}
+it.each([6,undefined])('模板预检返回错/缺版本ID %s 不得呈现可导出',async(versionId)=>{
+  const w=previewPanel()
+  try{
+    const file=choose(w)
+    previewVersionExport.mockResolvedValueOnce({version_id:versionId,ready:true,fingerprint:'wrong-fingerprint',report:{account_id:11,precheck:{issues:[]}}})
+    await w.vm.$.setupState.previewExport();await flushPromises()
+    expect(previewVersionExport).toHaveBeenCalledWith(3,file,expect.objectContaining({_boundLedgerUid:'a'.repeat(32)}))
+    expect(w.text()).not.toContain('模板已识别，可以导出')
+    expect(button(w,'导出并保存版本文件').element.disabled).toBe(true)
+    await w.vm.$.setupState.exportSaved()
+    expect(exportVersion).not.toHaveBeenCalled()
+    expect(w.find('[role="alert"]').exists()).toBe(true)
+  }finally{w.unmount()}
+})
+it('实际同版本预检通过才可导出并携带原模板指纹',async()=>{
+  const w=previewPanel()
+  try{
+    const file=choose(w)
+    previewVersionExport.mockResolvedValueOnce({version_id:3,ready:true,fingerprint:'actual-version-3',report:{account_id:11,precheck:{issues:[]}}})
+    await w.vm.$.setupState.previewExport();await flushPromises()
+    expect(w.text()).toContain('模板已识别，可以导出')
+    expect(button(w,'导出并保存版本文件').element.disabled).toBe(false)
+    exportVersion.mockResolvedValueOnce({data:new Blob(['合成文件']),headers:{}})
+    await w.vm.$.setupState.exportSaved()
+    expect(exportVersion).toHaveBeenCalledWith(3,file,'actual-version-3',expect.objectContaining({_boundLedgerUid:'a'.repeat(32)}))
+  }finally{w.unmount()}
+})
+it('切换版本后再返回原ID，旧模板预检不能恢复为可导出',async()=>{
+  const w=previewPanel()
+  try{
+    choose(w)
+    let resolve
+    previewVersionExport.mockReturnValueOnce(new Promise(r=>{resolve=r}))
+    const waiting=w.vm.$.setupState.previewExport()
+    await w.setProps({version:{...version,id:6}})
+    await w.setProps({version})
+    choose(w,'另一个合成模板.xls')
+    resolve({version_id:3,ready:true,fingerprint:'旧模板',report:{account_id:11,precheck:{issues:[]}}})
+    await waiting;await flushPromises()
+    expect(button(w,'导出并保存版本文件').element.disabled).toBe(true)
+    expect(w.text()).not.toContain('模板已识别，可以导出')
+    expect(exportVersion).not.toHaveBeenCalled()
+  }finally{w.unmount()}
+})
+
+it('同版本但模板预检实际返回其他账套不能启用导出',async()=>{
+  const w=previewPanel()
+  try{
+    choose(w)
+    previewVersionExport.mockResolvedValueOnce({version_id:3,ready:true,fingerprint:'f'.repeat(64),
+      report:{account_id:2,precheck:{issues:[]}}})
+    await w.vm.$.setupState.previewExport();await flushPromises()
+    expect(button(w,'导出并保存版本文件').element.disabled).toBe(true)
+    await w.vm.$.setupState.exportSaved()
+    expect(exportVersion).not.toHaveBeenCalled()
+  }finally{w.unmount()}
+})
+
+
+const wirePreview={version_id:3,ready:true,fingerprint:'a'.repeat(64),report:{account_id:11,precheck:{issues:[]}}}
+it.each(['ready','fingerprint','report','account_id','precheck','issues'])('预检真实合同缺%s时不得启用导出',async field=>{
+  const w=previewPanel()
+  try{
+    choose(w)
+    const drift=structuredClone(wirePreview)
+    if(field==='account_id'||field==='precheck')delete drift.report[field]
+    else if(field==='issues')delete drift.report.precheck.issues
+    else delete drift[field]
+    previewVersionExport.mockResolvedValueOnce(drift)
+    await w.vm.$.setupState.previewExport();await flushPromises()
+    expect(button(w,'导出并保存版本文件').element.disabled).toBe(true)
+    expect(w.find('[role="alert"]').exists()).toBe(true)
+    await w.vm.$.setupState.exportSaved()
+    expect(exportVersion).not.toHaveBeenCalled()
+  }finally{w.unmount()}
+})
+it('固定版本预检显示真实缺折旧问题并保留不可导出状态',async()=>{
+  const message='缺少折旧流水：2026-07、2026-08、2026-09；请审阅资产并通过正式计提入口处理'
+  for(const issue of [{code:'missing_depreciation',message},{code:'missing_depreciation'}]){
+    const w=previewPanel()
+    try{
+      choose(w)
+      previewVersionExport.mockResolvedValueOnce({...wirePreview,ready:false,report:{account_id:11,precheck:{issues:[issue]}}})
+      await w.vm.$.setupState.previewExport();await flushPromises()
+      expect(button(w,'导出并保存版本文件').element.disabled).toBe(true)
+      const assertMessage=()=>expect(w.text()).toContain(message)
+      if(issue.message)assertMessage()
+      else expect(assertMessage).toThrow()
+    }finally{w.unmount()}
+  }
 })

@@ -174,9 +174,13 @@ def test_saved_fill_link_uses_exact_version_and_unsaved_link_keeps_anchor(client
                     if version == second:
                         expected[added] = "SYN-ADD-08"
                     assert refs == expected
-                    if version == second:
-                        assert Decimal(trace["difference"]["amount"]) == 0
-                        assert sorted(Decimal(c["amount"]) for c in trace["components"]) == [49, 231]
+                    assert trace["coverage_status"] == "unknown" and trace["components"] == []
+                    assert trace["difference"]["amount"] is None
+                    captured = [Decimal(str(r["amount"])) for r in trace["source_links"]
+                                if r["source_type"] == "invoice"]
+                    # 版本持久化链接存票面价税合计，不是利润表不含税的组成金额。
+                    assert sorted(captured) == ([Decimal("49.49"), Decimal("233.31")]
+                                                 if version == second else [Decimal("233.31")])
                     web = client.get(f"/api/report-versions/{version}/trace",
                                      params={"statement": "income_statement", "line": "IS-1",
                                              "column": "period_amount"},
@@ -184,6 +188,9 @@ def test_saved_fill_link_uses_exact_version_and_unsaved_link_keeps_anchor(client
                     assert web.status_code == 200
                     assert web.json()["amount"] == revenue
                     assert web.json()["source_links"] == trace["source_links"]
+                else:
+                    assert Decimal(trace["difference"]["amount"]) == 0
+                    assert sorted(Decimal(c["amount"]) for c in trace["components"]) == [49, 231]
                 assert _facts(db) == before
             # 第一次与重复读取都不写报表、凭证、收付款或来源链。
             assert _income_row(await call("get_report_fill_list", version_id=second)) == row

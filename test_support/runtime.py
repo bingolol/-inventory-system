@@ -71,3 +71,23 @@ class OwnedTestWorkspace:
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
+
+
+def run_owned_synthetic_child(script: str | Path, *, timeout: int = 120):
+    """Launch a test's own assertions in its uniquely owned synthetic runtime.
+
+    Each caller must assert both exit status and the business-specific evidence
+    from its child. Shared setup does not combine or omit any scenario.
+    """
+    import subprocess
+    import sys
+
+    script = Path(script).resolve()
+    root = Path(__file__).resolve().parents[1]
+    assert script.is_relative_to(root / "tests" / "launcher")
+    with OwnedTestWorkspace() as work:
+        env = work.environment()
+        env["PYTHONPATH"] = os.pathsep.join(str(root / rel) for rel in ("backend", "tests", "."))
+        return subprocess.run([sys.executable, "-B", str(script), "--synthetic-child"],
+                              cwd=root, env=env, capture_output=True, text=True,
+                              encoding="utf-8", timeout=timeout)

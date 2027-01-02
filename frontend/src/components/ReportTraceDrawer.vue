@@ -63,7 +63,7 @@
                     </p>
                     <ReportRuleDetail v-for="rule in componentRules(row)" :key="rule.id"
                       :rule="rule" :judgement="rule.case_judgement"
-                      :detail="ruleDetails[rule.id]" :loading="!!ruleLoading[rule.id]" />
+                      :detail="traceRuleDetail(rule)" :loading="!!ruleLoading[rule.id]" />
                     <p class="component-tax" data-testid="component-tax">
                       <strong>税务口径：</strong>{{ componentTaxText(row, trace) }}
                     </p>
@@ -106,8 +106,14 @@
           </section>
 
           <section v-if="trace.source_links?.length" data-testid="trace-row-source-links">
-            <h4>本行补充来源（{{ trace.source_links.length }} 条）</h4>
+            <h4>{{ trace.version_id ? '保存版本的默认列来源链接' : '本行补充来源' }}（{{ trace.source_links.length }} 条）</h4>
+            <p v-if="trace.version_id" class="trace-muted">链接金额为保存时记录；可读单号仅供现在定位原件，不是原版本逐项组成证明。</p>
             <ReportTraceSources :sources="trace.source_links" :enums="enumsStore.enums" />
+          </section>
+          <section v-if="trace.snapshot_sources?.length" data-testid="trace-snapshot-sources">
+            <h4>保存快照中的本列来源（{{ trace.snapshot_sources.length }} 条）</h4>
+            <p class="trace-muted">金额为空表示保存时未记录逐笔贡献，不能按 0 解释；可读单号仅供现在定位原件。</p>
+            <ReportTraceSources :sources="trace.snapshot_sources" :enums="enumsStore.enums" />
           </section>
 
           <section v-if="caseJudgements.length" data-testid="trace-case-judgements">
@@ -127,7 +133,7 @@
             <h4>本行规则依据</h4>
             <ReportRuleDetail v-for="rule in trace.rules || []" :key="rule.id"
               :rule="rule" :judgement="rule.case_judgement"
-              :detail="ruleDetails[rule.id]" :loading="!!ruleLoading[rule.id]" />
+              :detail="traceRuleDetail(rule)" :loading="!!ruleLoading[rule.id]" />
           </section>
 
           <section v-if="trace.baseline_diff">
@@ -255,10 +261,11 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getKnowledgeRule } from '../api/knowledge'
-import { useAccountStore } from '../stores/account'
+import { createLedgerScope } from '../utils/ledgerScope'
+import { decodeEnumDomain, decodeFields, DecodeError } from '../composables/readResource'
 import { useEnumsStore } from '../stores/enums'
 import {
   createReportExplanation, getReportTrace, getReportVersionTrace,
@@ -278,10 +285,10 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue', 'saved'])
 
-const accountStore = useAccountStore()
+const authority = createLedgerScope()
+const accountStore = authority.account
 // 来源类型标签与填报页下拉同源，都取 /api/enums 的 source_ref_types（#212）
 const enumsStore = useEnumsStore()
-enumsStore.fetchEnums()
 const trace = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -289,6 +296,22 @@ const copying = ref(false)
 const expandedPanels = ref([])
 const ruleDetails = ref({})
 const ruleLoading = ref({})
+let requestSeq = 0
+
+// Same sequence/ledger snapshot rule as the month-close preview: a response
+// belongs to the selected report cell, not merely to the current account.
+function invalidateTrace() {
+  ++requestSeq
+  trace.value = null
+  loading.value = false
+  error.value = ''
+  copying.value = false
+  expandedPanels.value = []
+  ruleDetails.value = {}
+  ruleLoading.value = {}
+}
+const current = (seq, scope) => seq === requestSeq && authority.same(scope)
+  && props.modelValue && !!props.params
 
 const columnLabel = column => COLUMN_LABELS[column] || column || '—'
 const sourceSummary = computed(() => traceSourceSummary(trace.value, enumsStore.enums))
@@ -306,7 +329,7 @@ const amountReconciliation = computed(() => {
     || String(row.unexplained_balance).trim() === '' || !row.components?.length) {
     return '来源待核对'
   }
-  if (Number(row.unexplained_balance) === 0) return '组成项已对上'
+  if (row.coverage_status === 'complete' && Number(row.unexplained_balance) === 0) return '组成项已对上'
   return '有未解释差额'
 })
 const ruleReviewNeeded = computed(() => (
@@ -344,6 +367,12 @@ function componentRules(row) {
   })
 }
 
+function traceRuleDetail(rule) {
+  // RULE-CONFLICT is the actual trace's diagnostic record, not a retrievable
+  // knowledge-rule identifier. Display its own gap without creating a new fact.
+  return rule.id==='RULE-CONFLICT' ? rule : ruleDetails.value[rule.id]
+}
+
 function knowledgeParams() {
   const params = {}
   if (periodEnd.value) params.as_of = periodEnd.value
@@ -353,15 +382,19 @@ function knowledgeParams() {
 }
 
 async function ensureRuleDetails(ids) {
-  const wanted = [...new Set((ids || []).filter(id => id && id !== 'RULE-PENDING'))]
+  if (!trace.value) return
+  const seq = requestSeq, scope = authority.capture()
+  const wanted = [...new Set((ids || []).filter(id => id && id !== 'RULE-PENDING' && id !== 'RULE-CONFLICT'))]
   const pending = wanted.filter(id => !(id in ruleDetails.value) && !ruleLoading.value[id])
   if (!pending.length) return
   await Promise.all(pending.map(async id => {
     ruleLoading.value = { ...ruleLoading.value, [id]: true }
     try {
       const detail = await getKnowledgeRule(id, knowledgeParams())
+      if (!current(seq, scope)) return
       ruleDetails.value = { ...ruleDetails.value, [id]: detail }
     } catch (err) {
+      if (!current(seq, scope)) return
       ruleDetails.value = {
         ...ruleDetails.value,
         [id]: {
@@ -373,7 +406,7 @@ async function ensureRuleDetails(ids) {
         },
       }
     } finally {
-      ruleLoading.value = { ...ruleLoading.value, [id]: false }
+      if (current(seq, scope)) ruleLoading.value = { ...ruleLoading.value, [id]: false }
     }
   }))
 }
@@ -390,47 +423,200 @@ function onComponentExpand(row, expandedRows) {
 }
 
 async function copyToDraft() {
-  if (!trace.value) return
+  const seq = requestSeq, scope = authority.capture()
+  if (!trace.value || copying.value || !scope.verified || !scope.writable || !current(seq, scope)) return
   copying.value = true
   try {
     const payload = buildTraceDraftPayload(trace.value, { enums: enumsStore.enums })
-    const created = await createReportExplanation(payload)
+    const created = await createReportExplanation(payload,scope.api)
+    if (!current(seq, scope)) return
+    if (!Number.isInteger(created?.id) || created.id<=0 || created.account_id!==Number(scope.api._boundAccountId)
+        || created.status!=='draft' || created.anchor_key!==payload.anchor_key || created.target_key!==payload.target_key
+        || created.version_id!==(payload.version_id??null) || created.warning_id!==(payload.warning_id??null)) {
+      error.value='保存回执与当前账本或说明目标不一致，待核实。请重新读取，不重复保存。'
+      return
+    }
     ElMessage.success(`说明草稿已保存（#${created.id}，未确认）；请到「说明草稿」页确认`)
     emit('saved', created)
     await load()
   } catch (err) {
-    handleError(err, { defaultMsg: '保存说明草稿失败' })
+    if (current(seq, scope)) handleError(err, { defaultMsg: '保存说明草稿失败' })
   } finally {
-    copying.value = false
+    if (current(seq, scope)) copying.value = false
   }
+}
+
+// Both HTTP routes return the same trace envelope, not the same source
+// facts. Frozen versions keep unknown historical composition; warning rows do
+// not have a report amount. Reject absent/ill-typed facts before publishing or
+// copying a draft rather than turning a malformed response into zero/empty.
+const wireAmount=value=>value===null||(typeof value==='number'&&Number.isFinite(value))||
+  (typeof value==='string'&&/^-?\d+(?:\.\d+)?$/.test(value)&&Number.isFinite(Number(value)))
+const traceError=field=>{throw new DecodeError('数字下钻字段待核：'+field)}
+function amounts(row,fields){
+  for(const key of fields)if(!(key in row)||!wireAmount(row[key]))traceError(key)
+}
+function nullableText(row,key){
+  if(!(key in row)||(row[key]!==null&&typeof row[key]!=='string'))traceError(key)
+}
+function strings(rows,key){
+  if(!rows.every(value=>typeof value==='string'&&value.trim()))traceError(key)
+}
+function sources(rows,verificationValues,live=false){
+  for(const row of rows){
+    decodeFields(row,{source_type:'string'},{label:'下钻来源'})
+    if(!row.source_type.trim()||
+       ('source_id' in row&&row.source_id!==null&&typeof row.source_id!=='string'&&!Number.isSafeInteger(row.source_id))||
+       ('amount' in row&&!wireAmount(row.amount))||
+       ('found' in row&&typeof row.found!=='boolean')||
+       ('verification' in row&&!verificationValues.includes(row.verification)))
+      traceError('来源标识/核验/金额')
+    for(const key of ['period','note','display_ref','source_basis','display_ref_basis','role','as_of',
+      'invoice_no','invoice_type','direction','counterparty_name','counterparty_role','issue_date','first_item_name'])
+      if(key in row)nullableText(row,key)
+    // Live invoice constituents are the actual invoice_source_ref output,
+    // unlike saved reference-only rows which do not promise invoice face fields.
+    if(live&&row.source_type==='invoice'){
+      if(!/^\d+$/.test(String(row.source_id))||!Number.isSafeInteger(Number(row.source_id))||Number(row.source_id)<=0)
+        traceError('发票来源标识')
+      for(const key of ['invoice_no','invoice_type','direction','counterparty_name','counterparty_role','issue_date','note'])
+        nullableText(row,key)
+      amounts(row,['amount'])
+    }
+  }
+}
+function readComparison(raw){
+  const c=decodeFields(raw,{available:'boolean',readonly:'boolean',note:'string',component_changes:'array',historical:'array'},{label:'下钻变化'})
+  if(c.readonly!==true)traceError('comparison.readonly')
+  if(!c.available){
+    decodeFields(raw,{reason:'string'},{label:'下钻变化不可用'})
+    return
+  }
+  decodeFields(raw,{basis_label:'string',current_label:'string',prior_label:'string',prior_source_label:'string',
+    change_direction:'string',attribution_status:'string',attribution_note:'string'},{label:'下钻变化可用'})
+  nullableText(raw,'prior_period');nullableText(raw,'historical_note')
+  amounts(raw,['current_amount','prior_amount','change_amount','unexplained_change'])
+  for(const row of c.component_changes){
+    decodeFields(row,{label:'string'},{label:'下钻组成变化'})
+    amounts(row,['current_amount','prior_amount','change_amount'])
+    if('account_code' in row)nullableText(row,'account_code')
+  }
+  for(const row of c.historical){
+    decodeFields(row,{evidence_id:'number',line_no:'number',column:'string'},{label:'历史报表对照'})
+    amounts(row,['external_amount','saved_amount','current_amount','difference'])
+  }
+}
+function readTraceFacts(raw,verificationValues){
+  const t=decodeFields(raw,{unit:'string',period:'string',statement:'string',statement_label:'string',
+    line:'object',column:'string',formula:'string',coverage_status:'string',status:'string',
+    anchor_key:'string',components:'array',unknowns:'array',rules:'array',tax_rule_ids:'array',
+    source_summary:'string',source_links:'array',comparison:'object',warnings:'array',explanation_drafts:'array',
+    difference:'object'},{label:'数字下钻'})
+  const line=decodeFields(t.line,{code:'string',label:'string',row:'number'},{label:'下钻原行'})
+  if(!Number.isInteger(line.row)||line.row<0||!/^\d{4}-\d{2}-\d{2}~\d{4}-\d{2}-\d{2}$/.test(t.period)||
+    !['complete','partial','unknown'].includes(t.coverage_status)||t.status!==t.coverage_status||
+    ('synthetic_warning' in raw&&typeof raw.synthetic_warning!=='boolean')||!('baseline_diff' in raw))
+    traceError('原行/期间/覆盖状态')
+  amounts(raw,['amount','unexplained_balance'])
+  amounts(t.difference,['amount']);nullableText(t.difference,'reason')
+  if((t.difference.amount===null)!==(raw.unexplained_balance===null)||
+      (t.difference.amount!==null&&Number(t.difference.amount)!==Number(raw.unexplained_balance)))
+    traceError('未解释差额')
+  if(t.coverage_status==='complete'&&(raw.amount===null||!t.components.length||raw.unexplained_balance===null||
+    Number(raw.unexplained_balance)!==0))traceError('完整覆盖')
+  if(raw.synthetic_warning===true&&(raw.amount!==null||line.row!==0||t.coverage_status!=='unknown'))
+    traceError('内部警告不是报表金额')
+  if(raw.version_id!==null&&raw.synthetic_warning!==true){
+    decodeFields(raw,{snapshot_sources:'array'},{label:'保存快照来源'})
+    if(t.components.length||t.coverage_status!=='unknown'||raw.unexplained_balance!==null)traceError('保存版本未固化组成')
+  }
+  sources(t.source_links,verificationValues)
+  if('snapshot_sources' in raw)sources(decodeFields(raw,{snapshot_sources:'array'}).snapshot_sources,verificationValues)
+  strings(t.tax_rule_ids,'tax_rule_ids')
+  for(const row of t.components){
+    decodeFields(row,{label:'string',rule_ids:'array',sources:'array'},{label:'下钻组成项'})
+    if(!(raw.synthetic_warning===true&&row.amount==='待确认'))amounts(row,['amount'])
+    nullableText(row,'period');nullableText(row,'account_code')
+    strings(row.rule_ids,'rule_ids');sources(row.sources,verificationValues,true)
+    if('tax_rule_ids' in row)strings(decodeFields(row,{tax_rule_ids:'array'}).tax_rule_ids,'tax_rule_ids')
+    if('gap_reason' in row)nullableText(row,'gap_reason')
+  }
+  for(const row of t.unknowns){
+    decodeFields(row,{code:'string',message:'string'},{label:'下钻未知项'})
+    if('item' in row)nullableText(row,'item')
+    if('amount' in row)amounts(row,['amount'])
+  }
+  for(const rule of t.rules){
+    decodeFields(rule,{id:'string',title:'string',status:'string'},{label:'下钻规则'})
+    if('gap_reason' in rule)nullableText(rule,'gap_reason')
+    if(rule.id==='RULE-CONFLICT'&&(rule.status!=='conflict'||typeof rule.gap_reason!=='string'||!rule.gap_reason.trim()))
+      traceError('规则冲突依据')
+    if('targets' in rule){
+      const {targets}=decodeFields(rule,{targets:'array'})
+      for(const target of targets)decodeFields(target,{target_type:'string',target_key:'string'})
+    }
+    if(rule.case_judgement!=null){
+      const judgment=decodeFields(rule.case_judgement,{rule_id:'string',status:'string',basis:'string',facts:'array'})
+      if(judgment.rule_id!==rule.id||!['applicable','manual','unknown'].includes(judgment.status))
+        traceError('规则判断归属')
+      for(const fact of judgment.facts)decodeFields(fact,{label:'string',value:'string'},{label:'实际规则事实'})
+    }
+  }
+  for(const row of t.warnings){
+    decodeFields(row,{id:'number',status:'string',field_label:'string'},{label:'下钻警告'})
+    nullableText(row,'source_text');amounts(row,['current_value','expected_value'])
+  }
+  for(const row of t.explanation_drafts)decodeFields(row,{id:'number',title:'string',revision:'number',status:'string'},{label:'下钻说明草稿'})
+  if(raw.baseline_diff!==null){
+    const base=decodeFields(raw.baseline_diff,{baseline_decision_id:'number'},{label:'历史基准'})
+    if(!Number.isSafeInteger(base.baseline_decision_id)||base.baseline_decision_id<=0)traceError('基准决定')
+    if('reason' in raw.baseline_diff)nullableText(raw.baseline_diff,'reason')
+  }
+  readComparison(t.comparison)
+  return raw
 }
 
 async function load() {
+  invalidateTrace()
   if (!props.modelValue || !props.params) return
+  const seq = requestSeq, scope = authority.capture()
+  if (!scope.verified) return
   loading.value = true
-  error.value = ''
-  trace.value = null
-  expandedPanels.value = []
-  ruleDetails.value = {}
-  ruleLoading.value = {}
+  const enumsRead=enumsStore.fetchEnums()
   const { statement, line, column, version_id: versionId, anchor_key: anchorKey,
     warning_id: warningId } = props.params
   try {
-    if (versionId) {
-      trace.value = await getReportVersionTrace(versionId, { statement, line, column, warning_id: warningId })
-    } else {
-      trace.value = await getReportTrace({
-        anchor_key: anchorKey, statement, line, column, warning_id: warningId,
-      })
+    const result = versionId
+      ? await getReportVersionTrace(versionId, { statement, line, column, warning_id: warningId },scope.api)
+      : await getReportTrace({ anchor_key: anchorKey, statement, line, column, warning_id: warningId },scope.api)
+    if (!current(seq, scope)) return
+    const requestedLine=String(line).toLowerCase()
+    const actualLine=result?.line
+    const lineMatches=typeof actualLine?.code==='string'&&
+      (actualLine.code.toLowerCase()===requestedLine||(/^\d+$/.test(requestedLine)&&String(actualLine.row)===requestedLine))
+    if (!lineMatches || result.statement!==statement || (column&&result.column!==column)
+        || result.version_id!==(versionId?Number(versionId):null)
+        || (anchorKey&&result.anchor_key!==anchorKey)
+        || (warningId&&!result.warnings?.some(row=>row.id===Number(warningId)))) {
+      error.value='返回的数字下钻与所选期间、版本或行列不一致，请重新选择核对。'
+      return
     }
+    await enumsRead
+    if (!current(seq, scope)) return
+    const {values}=decodeEnumDomain(enumsStore.enums,'report_verification')
+    trace.value = readTraceFacts(result,values)
   } catch (err) {
-    error.value = handleError(err, { defaultMsg: '读取数字下钻失败' }).message
+    if (current(seq, scope)) error.value = handleError(err, { defaultMsg: '读取数字下钻失败' }).message
   } finally {
-    loading.value = false
+    if (current(seq, scope)) loading.value = false
   }
 }
 
-watch(() => [props.modelValue, props.params], load, { immediate: true, deep: true })
+watch(() => [props.modelValue, props.params], load, { immediate: true, deep: true, flush: 'sync' })
+// Old cell parameters must not be automatically replayed under a new ledger.
+// A new selection/opening will supply the new report target.
+watch(authority.key, invalidateTrace, { flush: 'sync' })
+onBeforeUnmount(invalidateTrace)
 </script>
 
 <style scoped>

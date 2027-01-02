@@ -62,6 +62,8 @@ const STUBS = {
 
 const ROW = {
   id: 12,
+  account_id:1,
+  bank_allocation_evidence_status:'known',
   date: '2026-01-01',
   cash_balance: 0,
   bank_balance: '100.00',
@@ -86,6 +88,8 @@ const ROW = {
 
 const PREVIEW_OK = {
   date: '2026-07-01',
+  review:{account_id:1,ledger_uid:'a'.repeat(32),expected_current_ids:[12],
+    expected_preview_fingerprint:'auto:opening-preview:'+'b'.repeat(64)},
   action: 'replace',
   can_apply: true,
   requires_confirm: true,
@@ -108,7 +112,8 @@ const PREVIEW_OK = {
   after: {
     date: '2026-07-01', bank_balance: '200.00', inventory_value: '600.00',
     total_assets: '800.00', total_liabilities: '0.00', total_equity: '800.00',
-    bank_accounts_total: '200.00', inventory_quantity: '20.00',
+    bank_accounts_total: '200.00', bank_pending_amount:'0.00',
+    bank_items:[{bank_account_id:1,amount:'200.00'}],inventory_quantity: '20.00',
     inventory_stock_value: '600.00', ledger_1002: '200.00', ledger_1405: '600.00',
   },
   changes: {
@@ -128,6 +133,7 @@ const PREVIEW_BLOCKED = {
   ...PREVIEW_OK,
   action: 'blocked',
   can_apply: false,
+  review:null,
   impact: {
     outbound_stock_moves: 1,
     inbound_or_cost_stock_moves: 0,
@@ -182,7 +188,9 @@ function fillJulyCorrection(wrapper) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:1,bank_name:'已明确的合成银行',account_number:'0001'}]})
+  // A malformed receipt now blocks before detail GET; discard any unused one-shot response.
+  financeApi.getOpeningBalanceById.mockReset()
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:1,account_id:1,bank_name:'已明确的合成银行',account_number:'0001'}]})
   ElMessageBox.alert.mockResolvedValue('confirm')
   ElMessageBox.confirm.mockResolvedValue('confirm')
   financeApi.createOpeningBalance.mockResolvedValue({})
@@ -236,6 +244,7 @@ describe('#478 期初更正：预览、确认、阻断与审计入口', () => {
     financeApi.previewOpeningCorrection.mockResolvedValue(PREVIEW_BLOCKED)
     const wrapper = await mountTab()
     const dialog = await openCorrectionDialog(wrapper)
+    fillJulyCorrection(wrapper);await flushPromises()
     await dialog.find('[data-testid="opening-correction-preview-btn"]').trigger('click')
     await flushPromises()
 
@@ -277,7 +286,7 @@ describe('#478 期初更正：预览、确认、阻断与审计入口', () => {
     financeApi.getOpeningBalances.mockClear()
     const actual={...ROW,id:13,date:'2026-07-01',bank_balance:'200.00',inventory_value:'600.00',
       paid_in_capital:'800.00',journal_move_id:89,bank_items:[{allocation_id:2,bank_account_id:1,amount:'200.00'}]}
-    financeApi.createOpeningBalance.mockResolvedValueOnce({entity_id:13})
+    financeApi.createOpeningBalance.mockResolvedValueOnce({success:true,operation:'create',entity_type:'opening_balance',entity_id:13,data:{...actual,existing_fact_readback:false}})
     financeApi.getOpeningBalances.mockResolvedValue([actual])
     financeApi.getOpeningBalanceById.mockResolvedValueOnce(actual)
 
@@ -293,11 +302,155 @@ describe('#478 期初更正：预览、确认、阻断与审计入口', () => {
     expect(financeApi.createOpeningBalance).toHaveBeenCalledTimes(1)
     expect(financeApi.createOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({
       date: '2026-07-01', bank_balance: 200, inventory_value: 600, paid_in_capital: 800, force: true,
+      expected_current_ids:[12],expected_preview_fingerprint:PREVIEW_OK.review.expected_preview_fingerprint,
     }), expect.any(Object))
     expect(ElMessage.success).toHaveBeenCalledWith('期初更正成功')
     expect(wrapper.find('.stub-dialog').exists()).toBe(false)
     expect(financeApi.getOpeningBalances).toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it.each([
+    ['返回目标日与请求不一致', {...PREVIEW_OK,date:'2026-08-01',after:{...PREVIEW_OK.after,date:'2026-08-01'}}],
+    ['返回明细目标日与请求不一致', {...PREVIEW_OK,after:{...PREVIEW_OK.after,date:'2026-08-01'}}],
+    ['同一账套返回另一个原期初版本', {...PREVIEW_OK,existing_openings:[{...PREVIEW_OK.existing_openings[0],id:99}]}],
+    ['异账真实UID', {...PREVIEW_OK,review:{...PREVIEW_OK.review,ledger_uid:'d'.repeat(32)}}],
+    ['缺真实指纹', {...PREVIEW_OK,review:{...PREVIEW_OK.review,expected_preview_fingerprint:null}}],
+    ['期初目标金额不符', {...PREVIEW_OK,after:{...PREVIEW_OK.after,bank_balance:'201.00'}}],
+  ])('%s：预览不得成为确认写单的依据',async(_why,result)=>{
+    financeApi.previewOpeningCorrection.mockResolvedValue(result)
+    const wrapper=await mountTab()
+    try{
+      const dialog=await openCorrectionDialog(wrapper)
+      fillJulyCorrection(wrapper)
+      await flushPromises()
+      await dialog.get('[data-testid="opening-correction-preview-btn"]').trigger('click')
+      await flushPromises()
+      expect(financeApi.previewOpeningCorrection).toHaveBeenCalledTimes(1)
+      expect(financeApi.previewOpeningCorrection.mock.calls[0][0].date).toBe('2026-07-01')
+      const confirm=dialog.get('[data-testid="opening-correction-confirm-btn"]')
+      expect(confirm.attributes('disabled')).toBeDefined()
+      await confirm.trigger('click')
+      await flushPromises()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(financeApi.createOpeningBalance).not.toHaveBeenCalled()
+    }finally{wrapper.unmount()}
+  })
+  it('确认后服务端发现活动原件已变：关闭旧预览，不自动重提也不宣称成功',async()=>{
+    const wrapper=await mountTab()
+    try{
+      const dialog=await openCorrectionDialog(wrapper)
+      fillJulyCorrection(wrapper)
+      await flushPromises()
+      await dialog.get('[data-testid="opening-correction-preview-btn"]').trigger('click')
+      await flushPromises()
+      financeApi.createOpeningBalance.mockRejectedValueOnce({response:{data:{error:{
+        code:'OPENING_BALANCE_PREVIEW_STALE',message:'原期初已经变化，请重新核对'}}}})
+      financeApi.getOpeningBalances.mockResolvedValue([{...ROW,id:99}])
+      await dialog.get('[data-testid="opening-correction-confirm-btn"]').trigger('click')
+      await flushPromises()
+      expect(financeApi.createOpeningBalance).toHaveBeenCalledTimes(1)
+      expect(financeApi.createOpeningBalance.mock.calls[0][0].expected_current_ids).toEqual([12])
+      expect(ElMessage.success).not.toHaveBeenCalledWith('期初更正成功')
+      expect(wrapper.find('.stub-dialog').exists()).toBe(false)
+      expect(wrapper.vm.$.setupState.correctionPreview).toBeNull()
+    }finally{wrapper.unmount()}
+  })
+
+  it('精确同事实读回不宣称再次完成历史更正',async()=>{
+    const wrapper=await mountTab()
+    try{
+      const dialog=await openCorrectionDialog(wrapper)
+      fillJulyCorrection(wrapper)
+      await flushPromises()
+      await dialog.get('[data-testid="opening-correction-preview-btn"]').trigger('click')
+      await flushPromises()
+      const actual={...ROW,id:13,date:'2026-07-01',bank_balance:'200.00',inventory_value:'600.00',
+        paid_in_capital:'800.00',journal_move_id:89,bank_items:[{allocation_id:2,bank_account_id:1,amount:'200.00'}]}
+      financeApi.createOpeningBalance.mockResolvedValueOnce({success:true,operation:'create',entity_type:'opening_balance',entity_id:13,data:{...actual,existing_fact_readback:true}})
+      financeApi.getOpeningBalances.mockResolvedValue([actual])
+      financeApi.getOpeningBalanceById.mockResolvedValueOnce(actual)
+      await dialog.get('[data-testid="opening-correction-confirm-btn"]').trigger('click')
+      await flushPromises()
+      expect(financeApi.createOpeningBalance).toHaveBeenCalledTimes(1)
+      expect(financeApi.getOpeningBalanceById).toHaveBeenCalledWith(13,expect.any(Object))
+      expect(ElMessage.success).toHaveBeenCalledWith('已核对现有同事实期初，未重复登记')
+      expect(ElMessage.success).not.toHaveBeenCalledWith('期初更正成功')
+    }finally{wrapper.unmount()}
+  })
+
+  const createdRow={...ROW,id:13,account_id:1,date:'2026-07-01',bank_balance:'200.00',
+    inventory_value:'600.00',paid_in_capital:'800.00',journal_move_id:89,
+    bank_allocation_evidence_status:'known',bank_items:[{allocation_id:2,bank_account_id:1,amount:'200.00'}]}
+  const creationReply={success:true,operation:'create',entity_type:'opening_balance',entity_id:13,
+    summary:'期初余额创建成功',ai_hint:'已创建',changes:{},
+    data:{...createdRow,existing_fact_readback:false}}
+  it.each([
+    ['读回中其他金额变更',creationReply,{...createdRow,accounts_receivable:1},{...createdRow,accounts_receivable:1}],
+    ['两份读回同一错误券',creationReply,{...createdRow,journal_move_id:90},{...createdRow,journal_move_id:90}],
+    ['两份读回同一异账记录',creationReply,{...createdRow,account_id:2},{...createdRow,account_id:2}],
+    ['回执身份错误',{...creationReply,entity_type:'sale_order'},createdRow,createdRow],
+    ['回执缺真实行',{entity_id:13},createdRow,createdRow],
+  ])('期初登记证据%s：不能显示已更正',async(_name,reply,list,detail)=>{
+    const wrapper=await mountTab()
+    try{
+      const dialog=await openCorrectionDialog(wrapper)
+      fillJulyCorrection(wrapper);await flushPromises()
+      await dialog.get('[data-testid="opening-correction-preview-btn"]').trigger('click');await flushPromises()
+      financeApi.createOpeningBalance.mockResolvedValueOnce(reply)
+      financeApi.getOpeningBalances.mockResolvedValue([list])
+      financeApi.getOpeningBalanceById.mockResolvedValueOnce(detail)
+      await dialog.get('[data-testid="opening-correction-confirm-btn"]').trigger('click');await flushPromises()
+      expect(financeApi.createOpeningBalance).toHaveBeenCalledTimes(1)
+      expect(wrapper.vm.$.setupState.openingNeedsReview).toBe(true)
+      expect(ElMessage.success).not.toHaveBeenCalledWith('期初更正成功')
+    }finally{wrapper.unmount()}
+  })
+  it('错误预览金额与目标资产合计不符，不得提供确认操作',async()=>{
+    financeApi.previewOpeningCorrection.mockResolvedValue({...PREVIEW_OK,after:{...PREVIEW_OK.after,total_assets:'900.00'}})
+    const wrapper=await mountTab()
+    try{
+      const dialog=await openCorrectionDialog(wrapper)
+      fillJulyCorrection(wrapper);await flushPromises()
+      await dialog.get('[data-testid="opening-correction-preview-btn"]').trigger('click');await flushPromises()
+      expect(financeApi.previewOpeningCorrection).toHaveBeenCalledTimes(1)
+      expect(dialog.get('[data-testid="opening-correction-confirm-btn"]').attributes('disabled')).toBeDefined()
+      expect(financeApi.createOpeningBalance).not.toHaveBeenCalled()
+    }finally{wrapper.unmount()}
+  })
+  it('期初登记证据普通新建回执data.id不符不得报保存成功',async()=>{
+    const wrapper=await mountTab([])
+    try{
+      const state=wrapper.vm.$.setupState
+      state.form.bank_balance=200;state.form.paid_in_capital=200;state.form.date='2026-07-01'
+      state.formBankItems=[{bank_account_id:1,amount:200}];await flushPromises()
+      const row={...createdRow,inventory_value:0,paid_in_capital:200}
+      financeApi.createOpeningBalance.mockResolvedValueOnce({...creationReply,data:{...row,id:99,existing_fact_readback:false}})
+      financeApi.getOpeningBalances.mockResolvedValue([row])
+      financeApi.getOpeningBalanceById.mockResolvedValueOnce(row)
+      await wrapper.findAll('button').find(b=>b.text()==='保存期初').trigger('click');await flushPromises()
+      expect(financeApi.createOpeningBalance).toHaveBeenCalledTimes(1)
+      expect(wrapper.vm.$.setupState.openingNeedsReview).toBe(true)
+      expect(ElMessage.success).not.toHaveBeenCalledWith('保存成功')
+    }finally{wrapper.unmount()}
+  })
+
+  it('普通新建完整原回执及历史/明细逐项一致，真实负未分配利润亦保存成功',async()=>{
+    const wrapper=await mountTab([])
+    try{
+      const state=wrapper.vm.$.setupState
+      state.form.bank_balance=200;state.form.paid_in_capital=210;state.form.retained_earnings=-10
+      state.form.date='2026-07-01';state.formBankItems=[{bank_account_id:1,amount:200}];await flushPromises()
+      const row={...createdRow,inventory_value:0,paid_in_capital:210,retained_earnings:-10}
+      financeApi.createOpeningBalance.mockResolvedValueOnce({...creationReply,data:{...row,existing_fact_readback:false}})
+      financeApi.getOpeningBalances.mockResolvedValue([row]);financeApi.getOpeningBalanceById.mockResolvedValueOnce(row)
+      await wrapper.findAll('button').find(b=>b.text()==='保存期初').trigger('click');await flushPromises()
+      expect(financeApi.createOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({
+        force:false,retained_earnings:-10,date:'2026-07-01'}),expect.objectContaining({_boundAccountId:'1',_boundLedgerUid:'a'.repeat(32)}))
+      expect(financeApi.getOpeningBalanceById).toHaveBeenCalledWith(13,expect.objectContaining({_boundAccountId:'1'}))
+      expect(wrapper.vm.$.setupState.openingNeedsReview).toBe(false)
+      expect(ElMessage.success).toHaveBeenCalledWith('保存成功')
+    }finally{wrapper.unmount()}
   })
 
   it('二次确认取消时不调用创建接口', async () => {

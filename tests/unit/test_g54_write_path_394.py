@@ -40,9 +40,9 @@ class TestDisposalPriceRequired:
 
     def test_凭证构造器要求处置价必填(self, db):
         """engine_journal 的 _build_asset_disposal 走 _check_required。"""
-        from engine_journal import JournalEngine
+        from services.journal_layout import JournalLayoutBuilder
         from accounting_engine import AccountingError
-        eng = JournalEngine(db)
+        eng = JournalLayoutBuilder(db)
         source = {
             "original_value": Decimal("10000"),
             "accumulated_depreciation": Decimal("2000"),
@@ -57,8 +57,8 @@ class TestDisposalPriceRequired:
 
     def test_显式传0是合法的无偿处置(self, db):
         """无偿处置/报废是真实业务，显式传 0 必须能过必填校验。"""
-        from engine_journal import JournalEngine
-        eng = JournalEngine(db)
+        from services.journal_layout import JournalLayoutBuilder
+        eng = JournalLayoutBuilder(db)
         source = {
             "original_value": Decimal("10000"),
             "accumulated_depreciation": Decimal("2000"),
@@ -75,9 +75,9 @@ class TestDisposalPriceRequired:
 
 class TestAssetPurchaseTaxRequired:
     def test_资产采购缺税额报错(self, db):
-        from engine_journal import JournalEngine
+        from services.journal_layout import JournalLayoutBuilder
         from accounting_engine import AccountingError
-        eng = JournalEngine(db)
+        eng = JournalLayoutBuilder(db)
         source = {"original_value": Decimal("5000"), "asset_id": 1}
         with pytest.raises(AccountingError) as exc:
             eng._build_asset_purchase(source, "1601")
@@ -86,9 +86,9 @@ class TestAssetPurchaseTaxRequired:
 
 class TestPurchaseReturnTaxRequired:
     def test_采购退货缺退税额报错(self, db):
-        from engine_journal import JournalEngine
+        from services.journal_layout import JournalLayoutBuilder
         from accounting_engine import AccountingError
-        eng = JournalEngine(db)
+        eng = JournalLayoutBuilder(db)
         source = {
             "partner_id": 1,
             "total_with_tax": Decimal("1130"),

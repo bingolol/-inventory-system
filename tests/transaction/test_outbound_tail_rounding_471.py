@@ -11,44 +11,41 @@
 import pytest
 from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from commands.base import dispatch
-from commands.orders import CreateOrder, ReturnOrder, CancelOrder
+from commands.orders import CreateNoInvoicePurchase, CreateNoInvoiceSale, ReturnOrder, CancelOrder
 from commands.product_commands import AdjustInventory
-from models import Inventory, ReturnAllocation, StockMove
+from models import Inventory, ReturnAllocation, SaleOrder, StockMove
 from models_finance import AccountMoveLine, LedgerAccount
 from account_codes import INVENTORY_GOODS, MAIN_BUSINESS_COST
+from schemas.order import NoInvoicePurchaseCreate, NoInvoiceSaleCreate
 from tests.factories import make_product, make_supplier
 
 
 def _buy(db, product_id, supplier_id, lines, date=datetime(2026, 6, 1, 10, 0, 0)):
     for qty, price in lines:
-        dispatch(CreateOrder(
-            order_type="purchase", account_id=1, operator="user",
-            items=[{"product_id": product_id, "quantity_l1": qty,
-                    "unit_price_l1": price, "tax_rate_l1": 0}],
-            supplier_id=supplier_id, business_date=date,
-            auto_generated_from="INV-FIXTURE", inventory_account_code=INVENTORY_GOODS,
-            deduct_inventory=True, has_invoice=True,
-            payment_method="company", payment_status="unpaid",
-        ), db)
+        data = NoInvoicePurchaseCreate(
+            supplier_id=supplier_id, business_date=date.date(), payment_method="company",
+            payment_status="unpaid", purpose="resale",
+            items=[{"product_id": product_id, "quantity": qty, "unit_price": price}],
+            idempotency_key=f"tail-buy-{uuid4().hex}",
+        )
+        dispatch(CreateNoInvoicePurchase(account_id=1, operator="user", data=data), db)
     db.flush()
 
 
 def _sell(db, product_id, qty, price=Decimal("101"), date=datetime(2026, 6, 20, 10, 0, 0)):
-    order = dispatch(CreateOrder(
-        order_type="sale", account_id=1, operator="user",
-        items=[{"product_id": product_id, "quantity_l1": qty,
-                "unit_price_l1": price, "tax_rate_l1": 0}],
-        customer_id=None, business_date=date,
-        auto_generated_from="INV-FIXTURE",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
-    ), db)
+    data = NoInvoiceSaleCreate(
+        business_date=date.date(), payment_status="unpaid",
+        items=[{"product_id": product_id, "quantity": qty, "gross_unit_price": price}],
+        idempotency_key=f"tail-sell-{uuid4().hex}",
+    )
+    result = dispatch(CreateNoInvoiceSale(account_id=1, operator="user", data=data), db)
     db.flush()
-    return order
+    return db.get(SaleOrder, result["entity_id"])
 
 
 def _pool(db, product_id):
@@ -179,6 +176,7 @@ class TestSplitOutboundTail:
             order_type="sale", account_id=1, operator="user",
             order_id=tail_order.id, return_date="2026-06-25", reason="部分退货",
             items=[{"product_id": product.id, "quantity": 1}],
+            idempotency_key=f"tail-return-{uuid4().hex}",
         ), db)
         db.flush()
 
@@ -203,7 +201,7 @@ class TestSplitOutboundTail:
         assert _account_net(db, MAIN_BUSINESS_COST) - cogs0 == Decimal("190.12")
 
         # 余下 1 件再卖：清空时按剩余可结转成本 9.98 结转，累计 COGS 回到采购总成本
-        _sell(db, product.id, 1)
+        _sell(db, product.id, 1, date=datetime(2026, 6, 26, 10, 0))
         db.expire_all()
         pool = _pool(db, product.id)
         assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (0, Decimal("0.00"))
@@ -254,6 +252,7 @@ class TestInventoryLossTail:
             account_id=1, operator="user", product_id=product.id,
             quantity=0, adjust_date="2026-06-25", reason="盘亏",
             approved=True, gain_account_code="6601",
+            idempotency_key=f"tail-adjust-{uuid4().hex}",
         ), db)
         db.flush()
         db.expire_all()

@@ -1,4 +1,5 @@
 """Physical effect adapters for internal notes and choices, not accounting actions."""
+from services.business_todo_facts import checked_todo, load_invoice_discrepancy
 import models
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
@@ -27,7 +28,7 @@ def fact_input(cmd, db, account_id):
     data = FactRecordInput.model_validate(cmd.data)
     subject, status, basis = validate_fact_input(db, account_id, subject_type=data.subject_type,
         subject_id=data.subject_id, fact_kind=data.fact_kind, value=data.value,
-        source_type=data.source_type, source_detail=data.source_detail)
+        source_type=data.source_type, source_detail=data.source_detail, confirmed=data.confirmed)
     return data, subject, status, basis
 
 
@@ -97,7 +98,6 @@ def _decision_attributes(row):
 
 
 def _todo_plan(cmd, db, scope):
-    from commands.business_todo_commands import checked_todo
     data, checked, linked = checked_todo(cmd, db)
     account = RowRef("accounts", scope.account_id)
     slots = {"decision"}
@@ -125,11 +125,10 @@ def _todo_plan(cmd, db, scope):
 
 
 def _actual_discrepancy_for_decision(db, scope, data):
-    from commands.business_todo_commands import _discrepancy
     original_key, _, suffix = data.key.partition(":")
     if original_key != "invoice_discrepancy" or not suffix.isascii() or not suffix.isdigit():
         return None
-    return _discrepancy(db, scope.account_id, int(suffix))
+    return load_invoice_discrepancy(db, scope.account_id, int(suffix))
 
 
 def _todo_result(cmd, db, result, scope):

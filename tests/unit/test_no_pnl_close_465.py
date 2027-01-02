@@ -8,6 +8,7 @@ from test_support import command_session as command_fixtures
 from commands.base import dispatch
 from commands.orders._no_invoice import CreateNoInvoicePurchase
 from commands.orders._no_invoice_sale import CreateNoInvoiceSale
+from test_support.period_source import explicit_test_period_id
 from engine_period_close import PeriodCloseEngine
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountPeriod, Ledger
@@ -73,7 +74,7 @@ def _purchase_cmd(supplier_id, product_id):
 
 class TestNoPnlCloseState:
     def test_engine_reports_no_voucher_and_marks_period_closed(self, db, ledger):
-        result = PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD)
+        result = PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD, account_period_id=explicit_test_period_id(db, ACCOUNT_ID, PERIOD))
 
         assert result["status"] == "ok"
         assert result["voucher_posted"] is False
@@ -93,7 +94,7 @@ class TestNoPnlCloseState:
             ("6001", Decimal("0"), Decimal("1000")),
         ], datetime(2026, 6, 10))
 
-        result = PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD)
+        result = PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD, account_period_id=explicit_test_period_id(db, ACCOUNT_ID, PERIOD))
 
         assert result["status"] == "ok"
         assert result["voucher_posted"] is True
@@ -101,7 +102,7 @@ class TestNoPnlCloseState:
 
 class TestClosedPeriodRejectsNewBusiness:
     def test_new_no_invoice_sale_rejected_before_any_write(self, db, ledger, trade):
-        PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD)
+        PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD, account_period_id=explicit_test_period_id(db, ACCOUNT_ID, PERIOD))
         db.commit()
 
         with pytest.raises(BusinessError) as caught:
@@ -115,7 +116,7 @@ class TestClosedPeriodRejectsNewBusiness:
         assert db.query(AccountMove).count() == 0
 
     def test_new_no_invoice_purchase_rejected_before_any_write(self, db, ledger, trade):
-        PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD)
+        PeriodCloseEngine(db).execute(ACCOUNT_ID, PERIOD, account_period_id=explicit_test_period_id(db, ACCOUNT_ID, PERIOD))
         db.commit()
 
         with pytest.raises(BusinessError) as caught:

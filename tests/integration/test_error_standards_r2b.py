@@ -111,12 +111,24 @@ class TestBackupSemantic:
         assert err["message"] == "热备份失败", err["message"]
 
 
+@pytest.fixture
+def signed_command_db(db):
+    """直接派发探针也使用真实管理员令牌和账套授权。"""
+    from factories import ensure_default_account
+    from test_support.command_session import signed_in
+
+    ensure_default_account(db, account_id=1)
+    with signed_in(db, 1):
+        yield db
+
+
 class TestDispatchSafeSemantic:
     """C-4：dispatch_safe 缺省 error_msg 时用户可见面语义化，原文进日志不进响应"""
 
     @pytest.fixture
     def failing_command(self):
-        from commands.base import Command, CommandHandler, NO_BUSINESS_DATE, register
+        from commands.base import Command, CommandHandler, NO_BUSINESS_DATE, register, _registry
+        from test_support.command_impact import READ_ONLY_PROBE_IMPACT
         from commands.contract import (
             AuditRecord, CommandContract, ValidationCheck,
         )
@@ -130,6 +142,7 @@ class TestDispatchSafeSemantic:
             # 本探针只验证 dispatch_safe 的 ValueError 包装，不写入任何业务日期
             business_date_field = NO_BUSINESS_DATE
             contract = CommandContract(
+                impact=READ_ONLY_PROBE_IMPACT,
                 validation=(ValidationCheck("shape", _noop),),
                 audit=lambda cmd, db, result: (
                     AuditRecord(operation="create", entity_type="probe",
@@ -141,10 +154,14 @@ class TestDispatchSafeSemantic:
             def handle(self, cmd, db):
                 raise ValueError("SECRET-DISPATCH-DRIFT: row missing")
 
-        return _R2bBoomCommand
+        try:
+            yield _R2bBoomCommand
+        finally:
+            _registry.pop(_R2bBoomCommand, None)
 
     def test_default_error_msg_is_semantic_and_raw_goes_to_log(
-            self, db, failing_command, caplog):
+            self, signed_command_db, failing_command, caplog):
+        db = signed_command_db
         from commands.base import dispatch_safe
 
         with caplog.at_level(logging.ERROR, logger="inventory"):
@@ -160,7 +177,8 @@ class TestDispatchSafeSemantic:
         # 原文保留在 inventory 日志通道
         assert "SECRET-DISPATCH-DRIFT" in caplog.text, caplog.text
 
-    def test_explicit_error_msg_still_wins(self, db, failing_command):
+    def test_explicit_error_msg_still_wins(self, signed_command_db, failing_command):
+        db = signed_command_db
         from commands.base import dispatch_safe
 
         with pytest.raises(BusinessError) as exc:

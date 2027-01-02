@@ -18,7 +18,7 @@ class ReconciliationConfirmation(BaseModel):
         description='候选应收分录编号；与 sale_order_id 至少填一个')
     amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2,
         description='本次核销金额，必须大于 0')
-    action: Literal["confirm"] = Field('confirm',
+    action: Literal["confirm"] = Field(...,
         description='固定为 confirm，表示逐笔确认核销')
     confirmed_by: str = Field(..., min_length=1, max_length=50,
         description='逐笔确认人姓名')

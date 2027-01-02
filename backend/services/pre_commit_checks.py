@@ -25,7 +25,8 @@ from domain.pre_commit_scope import (  # noqa: F401 - re-export 给测试与上�
     note_flush,
     reset_touched,
 )
-from enums import OrderStatus, TransactionType
+from domain.order_activity import order_activity
+from enums import TransactionType
 from models import Inventory
 from models_finance import (
     AccountMove,
@@ -352,10 +353,10 @@ def _violation(
     )
 
 
-def _runtime_violations(db: Session, rule_id: str, context: dict) -> list:
-    from rules.runtime_checks import validate_rules_runtime
+def _accounting_violations(db: Session, rule_id: str, context: dict) -> list:
+    from rules.accounting_checks import ACCOUNTING_CHECKS
 
-    return validate_rules_runtime(db, rule_id, context)
+    return ACCOUNTING_CHECKS[rule_id](db, context)
 
 
 # ── 总账来源与生效凭证 ────────────────────────────────────────────
@@ -367,7 +368,7 @@ def _resolve_ledger_id(db: Session, account_id: Optional[int]) -> Optional[int]:
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if account is None:
         return None
-    from finance_integration import get_existing_ledger
+    from services.general_ledger_identity import get_existing_ledger
     ledger = get_existing_ledger(db, account.id)
     return ledger.id if ledger is not None else None
 
@@ -525,7 +526,7 @@ def _check_inventory(db: Session, account_id: Optional[int], affected: dict,
                 ))
         if inv is None:
             continue
-        violations.extend(_runtime_violations(db, "AS-03", {"product_id": product_id}))
+        violations.extend(_accounting_violations(db, "AS-03", {"product_id": product_id}))
     return violations
 
 
@@ -783,11 +784,16 @@ def _check_order(db: Session, account_id: int, ledger_id: Optional[int], order, 
                  order_kind: str, order_label: str, items: list, sign: int,
                  amount_codes, amount_side: str) -> list:
     violations = []
+    active = order_activity(order.status)
+    if active is None:
+        return [_violation(
+            f"{order_label} {order.order_no}（#{order.id}）原单状态缺失或非法，无法核实生效范围",
+            category="order_status_unverified", object_type=order_kind,
+            object_id=order.id, field="status", actual=order.status,
+        )]
     if _is_cascade_order(db, account_id, order, order_kind):
         return violations
     products = _product_map(db, [row.product_id for row in items])
-    status = order.status or OrderStatus.COMPLETED
-    active = status == OrderStatus.COMPLETED
     expected_qty = defaultdict(lambda: _ZERO)
     for row in items:
         product = products.get(row.product_id)
@@ -1052,7 +1058,7 @@ def _check_purchase_returns(db: Session, account_id: Optional[int],
     for ret in returns:
         if ret.status != "posted":
             continue
-        from services.purchase_return_source import resolve_original_purchase_accounts
+        from services.purchase_original_source import resolve_original_purchase_accounts
         # Exact original source liability (supplier 2202 or evidenced advancer
         # 2241) instead of one fixed code or sum of unrelated accounts.
         liability_code, _, _, _ = resolve_original_purchase_accounts(db, account_id, ret.original_order_id)
@@ -1195,18 +1201,18 @@ def collect_violations(db: Session, affected: dict, snapshot: Optional[dict] = N
     if move_ids:
         moves = db.query(AccountMove).filter(AccountMove.id.in_(move_ids)).all()
         for move in moves:
-            violations.extend(_runtime_violations(db, "AS-01", {"move_id": move.id}))
+            violations.extend(_accounting_violations(db, "AS-01", {"move_id": move.id}))
             if move.is_reversal:
-                violations.extend(_runtime_violations(db, "AS-15", {"move_id": move.id}))
+                violations.extend(_accounting_violations(db, "AS-15", {"move_id": move.id}))
 
     invoice_ids = affected.get("invoices") or []
     if invoice_ids:
         invoices = db.query(models.Invoice).filter(
             models.Invoice.id.in_(invoice_ids)).all()
         for invoice in invoices:
-            violations.extend(_runtime_violations(db, "AS-02", {"invoice_id": invoice.id}))
+            violations.extend(_accounting_violations(db, "AS-02", {"invoice_id": invoice.id}))
             if invoice.is_red_invoice:
-                violations.extend(_runtime_violations(db, "AS-06", {"invoice_id": invoice.id}))
+                violations.extend(_accounting_violations(db, "AS-06", {"invoice_id": invoice.id}))
 
     violations.extend(_check_inventory(db, account_id, affected, snapshot))
     violations.extend(_check_bank_balances(db, account_id, affected, snapshot))
@@ -1224,21 +1230,3 @@ def has_affected_objects(affected: dict) -> bool:
     if not affected:
         return False
     return any(affected.get(key) for key in _AFFECTED_KEYS)
-
-
-def run_pre_commit_checks(db: Session, snapshot: Optional[dict] = None) -> Optional[dict]:
-    """读取受影响范围并交给规则入口；无写入对象则跳过。
-
-    正常提交路径由命令层接线（commands/pre_commit_guard.py）读取 L4 快照后调用；
-    直接调用时缺快照会由规则入口报违规（不静默放行）。
-    """
-    from rules.runtime_checks import enforce_pre_commit
-
-    touched = db.info.get(TOUCHED_KEY)
-    if not touched:
-        return None
-    affected = build_affected(db, touched)
-    if not has_affected_objects(affected):
-        return None
-    enforce_pre_commit(db, affected, snapshot=snapshot)
-    return affected

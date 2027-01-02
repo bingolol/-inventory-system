@@ -20,7 +20,7 @@ import pytest
 from test_support.http_client import IsolatedTestClient as TestClient
 # 认证启用后操作日志的 operator 取登录账号名；X-Operator 只是通道声明，
 # 不再覆盖真实身份（见 account_dep.get_operator）。
-from test_support.auth import TEST_ADMIN_USERNAME
+from test_support.auth import TEST_ADMIN_USERNAME, TEST_AI_USERNAME, test_auth_headers as authenticated_test_headers
 
 # 工作区与库由 tests/conftest.py 与 tests/e2e/conftest.py 在收集期建好；
 # 本文件不在导入期写库：导入期的建账与账本 ID 快照会与类级 drop_all/create_all
@@ -132,7 +132,12 @@ def mcp_call(client, monkeypatch):
     from mcp_server import account_context
     from mcp_server.server import call_tool
 
+    auth = authenticated_test_headers(account_id=ACCOUNT_ID, username=TEST_AI_USERNAME)
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", auth["Authorization"].removeprefix("Bearer "))
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
     monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
 
     def call(name, arguments, *, error_code=None):
         response = asyncio.run(call_tool(name, arguments))
@@ -145,9 +150,11 @@ def mcp_call(client, monkeypatch):
             assert payload["error"]["code"] == error_code, payload
         return payload
 
-    identity = call("get_connection_context", {})["identity"]
+    context = call("get_connection_context", {})
+    book = next(item for item in context["accounts"] if item["id"] == ACCOUNT_ID)
     assert call("set_current_account", {
-        "account_id": ACCOUNT_ID, "instance_id": identity["instance_id"],
+        "account_id": ACCOUNT_ID, "instance_id": context["identity"]["instance_id"],
+        "ledger_uid": book["ledger_uid"],
     })["ok"]
     return call
 

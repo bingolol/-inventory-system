@@ -159,16 +159,8 @@ def recalculate_payment_status(db, account_id: int, entity_type: str, entity_id:
             models.Payment.id.in_(payment_ids),
             models.Payment.amount_l1 > 0,
         ).order_by(models.Payment.id.desc()).all() if payment_ids else []
-        latest = None
-        for candidate in positives:
-            reversed_row = db.query(models.Payment.id).filter(
-                models.Payment.account_id == account_id,
-                models.Payment.amount_l1 < 0,
-                models.Payment.description == f"冲销付款 #{candidate.id}",
-            ).first()
-            if reversed_row is None:
-                latest = candidate
-                break
+        reversed_payment_ids = reversed_ids(db, models.Payment, account_id, [row.id for row in positives])
+        latest = next((row for row in positives if row.id not in reversed_payment_ids), None)
         entity.payment_id = latest.id if latest else None
     return snap
 

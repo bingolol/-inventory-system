@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { setActivePinia } from 'pinia'
 import InvoiceFormDialog from '../../src/components/invoices/InvoiceFormDialog.vue'
+import { deriveAmounts } from '../../src/api/invoices'
 
 // 计算权上收后端（T3/#115）：mock 推导端点，按 HALF_UP 近似
 vi.mock('../../src/api/invoices', () => ({
@@ -202,5 +203,21 @@ describe('InvoiceFormDialog', () => {
 
     expect(wrapper.emitted('submit')).toBeTruthy()
     expect(wrapper.emitted('submit')[0][0].payload.tax_rate).toBeNull()
+  })
+})
+
+
+describe('多税率金额推导的真实响应形状',()=>{
+  it('只读取后端实际results且必须是完整明确金额，不接收旧data信封或缺值',async()=>{
+    const wrapper=createWrapper()
+    const form={amount_with_tax:113,tax_amount:13}
+    const line={amount_without_tax:'100.00',tax_amount:'13.00',amount_with_tax:'113.00'}
+    deriveAmounts.mockResolvedValueOnce({results:[line]})
+    expect(await wrapper.vm.calculateMultiRateAmounts(form,'价税合计')).toEqual({amount_without_tax:100,tax_amount:13,amount_with_tax:113})
+    for(const bad of [{data:{results:[line]}},{results:[{...line,tax_amount:null}]},{results:[{...line,tax_amount:''}]},{results:[line,line]}]){
+      deriveAmounts.mockResolvedValueOnce(bad)
+      expect(await wrapper.vm.calculateMultiRateAmounts(form,'价税合计')).toBeNull()
+    }
+    wrapper.unmount()
   })
 })

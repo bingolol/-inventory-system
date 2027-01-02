@@ -63,6 +63,26 @@ def _preview(client, payload):
     return client.post("/api/opening-balances/preview", json=payload, headers=HEADERS)
 
 
+def reviewed_opening_payload(client, payload, *, headers=HEADERS):
+    """Explicitly use real preview evidence for a test's legitimate replacement.
+
+    Never called by negative/replay fixture paths automatically.
+    """
+    body = {k: v for k, v in payload.items()
+            if k not in {"force", "expected_current_ids", "expected_preview_fingerprint"}}
+    response = client.post("/api/opening-balances/preview", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["can_apply"] is True and result["requires_confirm"] is True, response.text
+    assert result["date"] == body["date"]
+    review = result["review"]
+    assert review["expected_current_ids"] == [row["id"] for row in result["existing_openings"]]
+    assert review["expected_current_ids"] and review["expected_preview_fingerprint"]
+    return {**payload, "force": True,
+            "expected_current_ids": review["expected_current_ids"],
+            "expected_preview_fingerprint": review["expected_preview_fingerprint"]}
+
+
 def _setup_product_and_bank(client, tag):
     bank_id, _ = api_create_bank_account(client, HEADERS)
     product_id, _ = api_create_product(
@@ -210,7 +230,9 @@ def test_preview_before_after_without_writing_then_correction_applies_once(clien
     assert _state_snapshot(client, db, bank_id, product_id) == before_state
 
     # 确认后走正式业务接口：新期初只生效一次
-    accepted = _post_opening(client, _july_payload(product_id, force=True))
+    accepted = _post_opening(client, {**_july_payload(product_id, force=True),
+        "expected_current_ids": body["review"]["expected_current_ids"],
+        "expected_preview_fingerprint": body["review"]["expected_preview_fingerprint"]})
     assert accepted.status_code == 200, accepted.text
     new_id = accepted.json()["data"]["id"]
     assert new_id != old_id
@@ -280,7 +302,9 @@ def test_same_date_correction_preview_and_confirm_agree(client, db):
     assert _state_snapshot(client, db, bank_id, product_id) == before_state
 
     # 确认：同日期替换成功，旧期初保留为历史，新期初同日生效且只计一次
-    confirmed_payload = {**payload, "force": True}
+    confirmed_payload = {**payload, "force": True,
+        "expected_current_ids": body["review"]["expected_current_ids"],
+        "expected_preview_fingerprint": body["review"]["expected_preview_fingerprint"]}
     accepted = _post_opening(client, confirmed_payload)
     assert accepted.status_code == 200, accepted.text
     new_id = accepted.json()["data"]["id"]
@@ -317,9 +341,13 @@ def test_same_date_correction_preview_and_confirm_agree(client, db):
     assert "2026-01" in create_log.detail
 
 
-def test_preview_blocked_when_old_opening_has_downstream_business(client, db):
+def test_preview_blocked_when_old_opening_has_downstream_business(client, db, monkeypatch):
     bank_id, product_id = _setup_product_and_bank(client, "blocked")
     old_id = _seed_january(client, product_id)
+
+    from factories import api_create_customer
+    from tests.integration.test_action_receipt_edge_review_0d2c519 import _capture, _exact
+    customer_id, _ = api_create_customer(client, HEADERS, name="期初更正测试客户")
 
     sale = client.post("/api/invoices/quick", json={
         "certification_status": "n_a",
@@ -330,6 +358,7 @@ def test_preview_blocked_when_old_opening_has_downstream_business(client, db):
         "amount_with_tax": "100.00",
         "tax_rate": "0",
         "tax_amount": "0",
+        "partner_id": customer_id,
         "counterparty_name": "期初更正测试客户",
         "seller_name": "本公司",
         "buyer_name": "期初更正测试客户",
@@ -346,9 +375,10 @@ def test_preview_blocked_when_old_opening_has_downstream_business(client, db):
     snapshot = _state_snapshot(client, db, bank_id, product_id)
     assert snapshot["qty"] == Decimal("8")
 
+    seen = _capture(monkeypatch)
     preview = _preview(client, _july_payload(product_id))
     assert preview.status_code == 200, preview.text
-    body = preview.json()
+    body = _exact(preview, seen)
     assert body["action"] == "blocked"
     assert body["can_apply"] is False
     assert body["has_existing"] is True
@@ -417,15 +447,17 @@ def test_preview_blocks_closed_period_and_new_date_in_closed_month(client, db):
     assert _state_snapshot(client, db, bank_id, product_id) == snapshot
 
 
-def test_preview_reports_validation_and_precheck_failures_without_writing(client, db):
+def test_preview_reports_validation_and_precheck_failures_without_writing(client, db, monkeypatch):
     bank_id, product_id = _setup_product_and_bank(client, "failures")
     old_id = _seed_january(client, product_id)
     db.expire_all()
     snapshot = _state_snapshot(client, db, bank_id, product_id)
 
+    from tests.integration.test_action_receipt_edge_review_0d2c519 import _capture, _exact
+    seen = _capture(monkeypatch)
     unbalanced = _preview(client, _opening_payload("2026-07-01", bank="200.00", paid="100.00"))
     assert unbalanced.status_code == 200, unbalanced.text
-    body = unbalanced.json()
+    body = _exact(unbalanced, seen)
     assert body["balanced"] is False
     assert body["can_apply"] is False
     assert any(reason.get("code") == "BALANCE_SHEET_UNBALANCED"
@@ -435,7 +467,7 @@ def test_preview_reports_validation_and_precheck_failures_without_writing(client
         "2026-07-01", inventory="299.00", paid="299.00",
         items=[{"product_id": product_id, "quantity": 10, "unit_cost": "30.00"}]))
     assert items_mismatch.status_code == 200, items_mismatch.text
-    mismatch_body = items_mismatch.json()
+    mismatch_body = _exact(items_mismatch, seen)
     assert mismatch_body["can_apply"] is False
     assert any(reason.get("code") == "BALANCE_SHEET_UNBALANCED"
                and "1.00" in reason["message"]
@@ -444,24 +476,29 @@ def test_preview_reports_validation_and_precheck_failures_without_writing(client
     no_items = _preview(client, _opening_payload(
         "2026-07-01", inventory="600.00", paid="600.00"))
     assert no_items.status_code == 200, no_items.text
-    no_items_body = no_items.json()
+    no_items_body = _exact(no_items, seen)
     assert no_items_body["can_apply"] is False
     assert any(failure["kind"] == "inventory" and "没有逐商品明细" in failure["message"]
                for failure in no_items_body["check_failures"])
 
     all_zero = _preview(client, _opening_payload("2026-07-01"))
     assert all_zero.status_code == 200, all_zero.text
-    assert all_zero.json()["can_apply"] is False
+    zero_body = _exact(all_zero, seen)
+    assert zero_body["can_apply"] is False
     assert any("全部为 0" in reason["message"]
-               for reason in all_zero.json()["blocked_reasons"])
+               for reason in zero_body["blocked_reasons"])
+
+    db.expire_all()
+    assert _state_snapshot(client, db, bank_id, product_id) == snapshot
 
     bank_row = _bank_row(db, bank_id)
     bank_row.balance_l4 = Decimal("50.00")
     db.commit()
     db.expire_all()
+    broken_state = _state_snapshot(client, db, bank_id, product_id)
     broken = _preview(client, _july_payload(product_id))
     assert broken.status_code == 200, broken.text
-    broken_body = broken.json()
+    broken_body = _exact(broken, seen)
     assert broken_body["can_apply"] is False
     assert any(failure["kind"] == "bank" and "逐户银行核对不一致" in failure["message"]
                for failure in broken_body["check_failures"])
@@ -469,6 +506,7 @@ def test_preview_reports_validation_and_precheck_failures_without_writing(client
     assert len(active) == 1 and active[0]["id"] == old_id
     assert db.get(OpeningBalance, old_id).is_reversed is False
     assert db.query(AccountMove).filter(AccountMove.source_type == "opening_balance").count() == 1
+    assert _state_snapshot(client, db, bank_id, product_id) == broken_state
 
 
 def test_rebuild_rejects_extra_opening_move_in_affected_month(client, db):

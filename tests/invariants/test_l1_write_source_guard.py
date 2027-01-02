@@ -102,8 +102,62 @@ class _SourceIndex:
         self.defs: dict[str, list[tuple[str, ast.AST, bool]]] = {}
         #: 函数名 → [(相对路径, 调用方函数节点或 None, 调用节点)]
         self.calls: dict[str, list[tuple[str, ast.AST | None, ast.Call]]] = {}
+        self.module_trees: dict[str, ast.Module] = {}
         for rel, text in self.sources:
-            self._walk(ast.parse(text, filename=rel), rel, None)
+            tree = ast.parse(text, filename=rel)
+            self.module_trees[rel] = tree
+            self._walk(tree, rel, None)
+
+    @staticmethod
+    def _rebound(tree, name: str, *, except_node=None) -> bool:
+        """A proven module binding cannot be shadowed or reassigned anywhere."""
+        for node in ast.walk(tree):
+            if node is except_node:
+                continue
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) and node.id == name:
+                return True
+            if isinstance(node, ast.arg) and node.arg == name:
+                return True
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+                return True
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                if any((alias.asname or alias.name.split(".")[0]) == name for alias in node.names):
+                    return True
+            if isinstance(node, ast.ExceptHandler) and node.name == name:
+                return True
+            if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == name:
+                return True
+            if isinstance(node, ast.MatchMapping) and node.rest == name:
+                return True
+        return False
+
+    def explicit_relative_alias(self, rel, name):
+        """Resolve only a unique, unshadowed explicit relative module alias."""
+        tree = self.module_trees.get(rel)
+        if tree is None:
+            return None
+        imports = [(node, alias) for node in tree.body
+                   if isinstance(node, ast.ImportFrom) and node.level and node.module
+                   for alias in node.names if alias.asname == name]
+        if len(imports) != 1:
+            return None
+        source, alias = imports[0]
+        if (sum((item.asname or item.name.split(".")[0]) == name for item in source.names) != 1
+                or self._rebound(tree, name, except_node=source)):
+            return None
+        directory = Path(rel).parent
+        for _ in range(source.level - 1):
+            directory = directory.parent
+        target_rel = (directory / Path(*source.module.split("."))).with_suffix(".py").as_posix()
+        target = self.module_trees.get(target_rel)
+        if target is None:
+            return None
+        functions = [node for node in target.body if isinstance(node, ast.FunctionDef)
+                     and node.name == alias.name]
+        if (len(functions) != 1 or functions[0].decorator_list
+                or self._rebound(target, alias.name, except_node=functions[0])):
+            return None
+        return functions[0]
 
     def _walk(self, node: ast.AST, rel: str, current: ast.AST | None):
         for child in ast.iter_child_nodes(node):
@@ -243,6 +297,7 @@ class _FunctionAnalyzer:
         self.bindings: dict[str, list[ast.expr]] = {}
         self.taint: dict[str, set[tuple[str, str]]] = {}
         self.key_taint: dict[str, dict[str, set[tuple[str, str]]]] = {}
+        self.tuple_alias_taint: dict[str, set[tuple[str, str]]] = {}
         self._classify_params()
         self._collect_bindings()
         self._classify_bindings()
@@ -264,9 +319,9 @@ class _FunctionAnalyzer:
         for node in ast.walk(self.func):
             if isinstance(node, ast.Assign):
                 for target in node.targets:
-                    self._bind(target, node.value)
+                    self._bind(target, node.value, tuple_assignment=True)
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                self._bind(node.target, node.value)
+                self._bind(node.target, node.value, tuple_assignment=True)
             elif isinstance(node, ast.For):
                 self._bind(node.target, node.iter)
             elif isinstance(node, ast.comprehension):
@@ -276,13 +331,20 @@ class _FunctionAnalyzer:
                     if item.optional_vars is not None:
                         self._bind(item.optional_vars, item.context_expr)
 
-    def _bind(self, target: ast.AST, value: ast.expr):
+    def _bind(self, target: ast.AST, value: ast.expr, *, tuple_assignment=False):
         if isinstance(target, ast.Name):
             self.bindings.setdefault(target.id, []).append(value)
         elif isinstance(target, (ast.Tuple, ast.List)):
-            for element in target.elts:
+            slots = None
+            if (tuple_assignment and self.resolver is not None and self.rel is not None
+                    and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                    and all(isinstance(element, ast.Name) for element in target.elts)):
+                slots = self.resolver.explicit_alias_tuple_reads(self.rel, value.func.id, len(target.elts))
+            for i, element in enumerate(target.elts):
                 if isinstance(element, ast.Name):
                     self.bindings.setdefault(element.id, []).append(value)
+                    if slots is not None and slots[i]:
+                        self.tuple_alias_taint.setdefault(element.id, set()).update(slots[i])
 
     def expr_kind(self, expr: ast.AST) -> str:
         if isinstance(expr, ast.Name):
@@ -374,7 +436,9 @@ class _FunctionAnalyzer:
             changed = False
             for name, exprs in self.bindings.items():
                 if name not in self.taint:
-                    signatures: set[tuple[str, str]] = set()
+                    # Extra exact returned-slot evidence is additive; the existing
+                    # argument, model and local binding rules always still run.
+                    signatures = set(self.tuple_alias_taint.get(name, ()))
                     for expr in exprs:
                         signatures |= self.read_signatures(expr)
                     if signatures:
@@ -408,6 +472,46 @@ class _CallSiteResolver:
         self.meta = meta
         self._cache: dict[tuple[str, int], _FunctionAnalyzer] = {}
         self._stack: set[tuple[str, int]] = set()
+        self._tuple_alias_cache = {}
+
+    def explicit_alias_tuple_reads(self, rel, name, arity):
+        """Trace exact individual return slots, never merge unrelated tuple fields.
+
+        Limited to proven explicit relative aliases and literal equal-arity returns.
+        No change to ordinary source/argument detection when this proof is absent.
+        """
+        key = (rel, name, arity)
+        if key in self._tuple_alias_cache:
+            return self._tuple_alias_cache[key]
+        self._tuple_alias_cache[key] = None
+        func = self.index.explicit_relative_alias(rel, name)
+        if func is None:
+            return None
+
+        def returns(node):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                if isinstance(child, ast.Return):
+                    yield child
+                else:
+                    yield from returns(child)
+
+        values = [node.value for node in returns(func)]
+        if not values or any(not isinstance(value, (ast.Tuple, ast.List)) or len(value.elts) != arity
+                             or any(isinstance(item, ast.Starred) for item in value.elts) for value in values):
+            return None
+        # Local analysis only: do not infer new parameter facts or recursively
+        # guess another return value. Admit only L1..L4 reads of proven model bases.
+        analyzer = _FunctionAnalyzer(func, self.meta)
+        slots = [set() for _ in range(arity)]
+        for value in values:
+            for i, field in enumerate(value.elts):
+                for base, attr in analyzer.read_signatures(field):
+                    if analyzer.kinds.get(base) == MODEL and attr.endswith(TIER_SUFFIXES):
+                        slots[i].add((base, attr))
+        self._tuple_alias_cache[key] = slots
+        return slots
 
     def _analyzer(self, rel: str, func: ast.AST) -> _FunctionAnalyzer:
         key = (rel, id(func))
@@ -649,14 +753,14 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "实现改成就地更新后，这条不再命中，删掉本条"),
     DeclaredException(
         "ProjectCostTransfer", "amount_l1", "handle", 1, "列注释已声明取数来源",
-        "backend/models.py:1301 列注释「[L1-外部] 结转金额（=本批次关联归集行金额之和，"
-        "写库前逐分勾稽）」；docs/架构/血缘追溯表.md:184 同句",
+        "backend/models.py:1436 列注释「[L1-外部] 结转金额（=本批次关联归集行金额之和，"
+        "写库前逐分勾稽）」；docs/架构/血缘追溯表.md:186 同句",
         "结转金额是本批次归集行金额之和，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，这条不再命中，删掉本条"),
     DeclaredException(
         "ProjectCostTransferItem", "amount_l1", "handle", 1, "列注释已声明取数来源",
-        "backend/models.py:1342 列注释「[L1-外部] 结转时的归集行金额快照」；"
-        "docs/架构/血缘追溯表.md:185 同句",
+        "backend/models.py:1477 列注释「[L1-外部] 结转时的归集行金额快照」；"
+        "docs/架构/血缘追溯表.md:187 同句",
         "结转明细金额是归集行金额快照，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，这条不再命中，删掉本条"),
     DeclaredException(
@@ -693,46 +797,46 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
         "VATDeclaration", "total_revenue_l1", "handle", 1, "列注释已声明取数来源",
-        "backend/models_finance.py:380 列注释「[L1-外部] 本期销售额：DeclareVAT 申报时"
-        "按政策计算结果固化的申报表口径」；docs/架构/血缘追溯表.md:248 同句",
+        "backend/models_finance.py:402 列注释「[L1-外部] 本期销售额：DeclareVAT 申报时"
+        "按政策计算结果固化的申报表口径」；docs/架构/血缘追溯表.md:250 同句",
         "申报表销售额按政策计算结果固化，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
-        "SurchargeDeclaration", "vat_payable_l1", "handle", 2, "列注释已声明取数来源",
-        "backend/models_finance.py:487 列注释「[L1-外部] 计税依据：附加税申报时取增值税申报的"
-        "应纳/实缴增值税额」；docs/架构/血缘追溯表.md:236 同句",
+        "SurchargeDeclaration", "vat_payable_l1", "handle", 1, "列注释已声明取数来源",
+        "backend/models_finance.py:519 列注释「[L1-外部] 计税依据：附加税申报时取增值税申报的"
+        "应纳/实缴增值税额」；docs/架构/血缘追溯表.md:238 同句",
         "附加税计税依据取增值税申报税额，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "PurchaseInvoiceDiscrepancy", "invoice_total_l1",
         "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
-        "backend/models.py:676 列注释「[L1-外部] 登记时的发票价税合计快照」；"
-        "docs/架构/血缘追溯表.md:192 同句",
+        "backend/models.py:810 列注释「[L1-外部] 登记时的发票价税合计快照」；"
+        "docs/架构/血缘追溯表.md:194 同句",
         "登记时固化发票价税合计快照，列注释写明是快照",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "PurchaseInvoiceDiscrepancy", "purchase_total_l1",
         "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
-        "backend/models.py:678 列注释「[L1-外部] 登记时的采购单价税合计快照」；"
-        "docs/架构/血缘追溯表.md:193 同句",
+        "backend/models.py:812 列注释「[L1-外部] 登记时的采购单价税合计快照」；"
+        "docs/架构/血缘追溯表.md:195 同句",
         "登记时固化采购单价税合计快照，列注释写明是快照",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "PurchaseInvoiceDiscrepancy", "difference_l1",
         "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
-        "backend/models.py:680 列注释「[L1-外部] 发票减采购的差额，登记时由前两项相减填充，"
-        "不随后续变化重算」；docs/架构/血缘追溯表.md:191 同句",
+        "backend/models.py:814 列注释「[L1-外部] 发票减采购的差额，登记时由前两项相减填充，"
+        "不随后续变化重算」；docs/架构/血缘追溯表.md:193 同句",
         "差额由前两列相减填充，列注释写明了算法",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
-        "BankReconciliation", "statement_balance_l1", "run_matching", 1, "列注释已声明取数来源",
-        "backend/models_bank.py:58 列注释「[L1-外部] 对账单余额：建调节表时取对账单期末余额 "
+        "BankReconciliation", "statement_balance_l1", "create_reconciliation", 1, "列注释已声明取数来源",
+        "backend/models_bank.py:68 列注释「[L1-外部] 对账单余额：建调节表时取对账单期末余额 "
         "closing_balance_l1」",
-        "调节表起点取对账单期末余额，列注释写明了这个来源",
+        "新建时唯一固化已核绑定原件的期末余额，匹配仅核相等而不覆盖，列注释写明了该来源",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "ExpensePaymentAllocation", "amount_l1", "mirror_reversal_allocations", 1, "红冲镜像",
-        "backend/models.py:900 列注释「[L1-外部] 分摊到该费用的付款金额；冲红付款镜像为负数」；"
+        "backend/models.py:1035 列注释「[L1-外部] 分摊到该费用的付款金额；冲红付款镜像为负数」；"
         "docs/架构/血缘追溯表.md:95 同句；"
         "docs/架构/字段状态矩阵.md:311 R74「冲红付款镜像为负数」",
         "冲红付款时按原分摊行镜像负数行，列注释逐字写明",
@@ -1292,3 +1396,48 @@ class Test收窄反证:
         hits = scan_sources([("probe.py", source)], metadata)
         assert len(hits) == 1, f"账本行推导没被报出: {hits}"
         assert ("asset", "id") in hits[0].reads, hits
+
+
+
+class Test显式别名返回槽:
+    _SOURCE = (
+        "from models import Invoice\n"
+        "def original_facts(cmd: ReverseInvoice, db):\n"
+        "    red = db.query(Invoice).first()\n"
+        "    day = red.issue_date_l1.date()\n"
+        "    return red, red.amount_with_tax_l1, day, cmd.data.booked_date_l1\n"
+    )
+    _WRITER = (
+        "from .owned_source import original_facts as actual_facts\n"
+        "from lineage import writes\n"
+        "from models import Invoice\n"
+        "@writes(Invoice.booked_date_l1)\n"
+        "def handle(cmd: ReverseInvoice, db):\n"
+        "    invoice, amount, day, user_day = actual_facts(cmd, db)\n"
+    )
+
+    def _sources(self, code, source=None):
+        return [("backend/commands/owned_source.py", source or self._SOURCE),
+                ("backend/commands/writer.py", code)]
+
+    def test_已核原件经显式别名返回槽仍被判出(self, metadata):
+        hits = scan_sources(self._sources(self._WRITER + "    invoice.booked_date_l1 = day\n"), metadata)
+        assert len(hits) == 1, hits
+        assert hits[0].reads == (("red", "issue_date_l1"),)
+        assert hits[0].shape == SHAPE_TRUTH_SOURCE_READ
+
+    def test_同返回元组其他原件列不污染实际入参槽(self, metadata):
+        code = self._WRITER + "    invoice.booked_date_l1 = user_day\n"
+        assert not scan_sources(self._sources(code), metadata)
+
+    def test_被遮蔽的别名不是已证明的返回边(self, metadata):
+        code = self._WRITER.replace("    invoice, amount, day, user_day = actual_facts(cmd, db)\n",
+                                    "    actual_facts = cmd.data.read_facts\n"
+                                    "    invoice, amount, day, user_day = actual_facts(cmd, db)\n")
+        assert not scan_sources(self._sources(code + "    invoice.booked_date_l1 = day\n"), metadata)
+
+    def test_已识别的原件列不能因别名而逃出未登记检查(self, metadata):
+        code = self._WRITER + "    invoice.booked_date_l1 = day\n"
+        hits = scan_sources(self._sources(code), metadata)
+        assert hits and all(hit.key == ("Invoice", "booked_date_l1", "handle") for hit in hits)
+        assert not scan_sources(self._sources(code), metadata, use_call_sites=False)

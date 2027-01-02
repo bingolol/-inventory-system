@@ -70,10 +70,6 @@ CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
     CleanupEntry("G-33", "frontend/src/components/FixedAssetsTab.vue", "#331",
                  f"资产状态标签键集（在用/停用/报废，属 ASSET_STATUS）。{_G33_JS_KEYSET_REASON}",
                  max_count=1),
-    CleanupEntry("G-33", "frontend/src/components/IntakeBusiness.vue", "#331",
-                 f"收件记录类型键集（purchase_order/sale_order/fixed_asset/expense）与"
-                 f"非采购支用途标签键集（resale/service）。{_G33_JS_KEYSET_REASON}",
-                 max_count=2),
     CleanupEntry("G-33", "frontend/src/components/StatusTag.vue", "#331",
                  f"状态→标签/样式键集：订单状态、收付款状态（unpaid/partial/paid）、"
                  f"开票状态（已开/未开/不需开）、收付款方式（company/private_advance×2）、"
@@ -104,18 +100,12 @@ CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
 # 原 G-03 六条 error 级确认已全部改成显式断言烧掉，处置记录见
 # tests/guard/baseline.md「REVIEW_ACKNOWLEDGED 存量处置」。
 #
-# G-30 跨文件同名测试：以下两对确认是**分层镜像**，不是复制粘贴的重复用例——
-# 同名是因为它们验证同一个业务事实，而两侧覆盖的层次不同，任一侧删掉都会
-# 留下未被验证的路径：
-#   · 候选期读数 vs 已核读数：一侧只覆盖「单期九月」，另一侧在同样流程上
-#     追加了客户拆分、跨期边界、供应商付款后读数与未证实期的 needs_review
-#     断言（证据不足时四项金额必须为 None，不能按 0 报结清）。
-#   · stdio 传输 vs 直连 SDK：一侧走 audit_transport_context.fresh 的进程内
-#     传输，另一侧走 create_connected_server_and_client_session 直连，用来分别
-#     钉住「真走 stdio 协议」与「工具参数校验」两条路径。
+# G-30: 仅保留经过实际逐项比较的一个分层镜像。
+#   · test_direct_bank_period_split_read_local 走直连 SDK，验证 on_time、
+#     after_cutoff、unvouched 三种真实证据及原单勾稽。
+#   · test_split_period_local 走独立 stdio 进程与真实授权，验证待核状态、
+#     执行后 HTTP/MCP 读回及不重复记账。两侧覆盖不同传输路径。
 REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset({
-    ("G-30", "tests/integration/test_direct_bank_period_candidate.py vs "
-             "tests/integration/test_partner_september_receipt_for_august_sale_local.py"),
     ("G-30", "tests/integration/test_direct_bank_period_split_read_local.py vs "
              "tests/integration/test_split_period_local.py"),
 })

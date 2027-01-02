@@ -43,17 +43,23 @@ def _resolve(cmd, db, scope):
 
 
 def _result(cmd, db, result, scope):
-    from rules.runtime_checks import ledger_balance_caches_empty
+    from rules.ledger_cache_integrity import ledger_balance_caches_empty
+    from services.taxpayer_history import recorded_taxpayer_type, resolve_identity_record
     account=db.get(models.Account,result.id); ledger=db.query(Ledger).filter_by(account_uid=account.ledger_uid).one_or_none()
     histories=db.query(models.TaxpayerTypeHistory).filter_by(account_id=account.id).all()
+    initial_identity = None
+    if len(histories) == 1 and histories[0].effective_date is not None:
+        initial_identity = resolve_identity_record(db, account, histories[0].effective_date)
     valid = bool(account and ledger and account.gl_ownership_verified and account.lifecycle_state=="active" and account.lifecycle_revision==1
-        and account.name==cmd.name and account.type==cmd.type and account.taxpayer_type_l3==cmd.taxpayer_type
+        and account.name==cmd.name and account.type==cmd.type and recorded_taxpayer_type(account)==cmd.taxpayer_type
         and account.urban_tax_rate_tier_l3==cmd.urban_tax_rate_tier and (not cmd.code or account.code==cmd.code)
         and account.income_tax_method_l3==cmd.income_tax_method and account.vat_filing_cycle_l3==cmd.vat_filing_cycle
         and account.employee_count_l3==cmd.employee_count and account.total_assets_l3==cmd.total_assets
         and len(histories)==1 and histories[0].is_initial and histories[0].confirmation_status=="confirmed"
         and (cmd.initial_effective_date is None or histories[0].effective_date==cmd.initial_effective_date)
-        and histories[0].taxpayer_type_l3==cmd.taxpayer_type and ledger.type==account.type and ledger.taxpayer_type_l3==account.taxpayer_type_l3
+        and initial_identity is not None and initial_identity["record_id"]==histories[0].id
+        and initial_identity["taxpayer_type_l3"]==cmd.taxpayer_type and ledger.type==account.type
+        and recorded_taxpayer_type(ledger)==recorded_taxpayer_type(account)
         and db.query(AccountMove.id).filter_by(ledger_id=ledger.id).first() is None)
     if not ledger or len(histories)!=1:
         return (ResultProof("account",RowRef("accounts",account.id),scope,True,verified=False),)

@@ -12,7 +12,7 @@ from operation_result import OperationResult, EntityType, OperationType
 router = APIRouter()
 
 
-@router.get("")
+@router.get("", response_model=PaginatedResponse[schemas.CustomerOut])
 def list_customers(pag: Pagination = Depends(), search: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, items = crud.list_customers(db, account_id, skip=pag.skip, limit=pag.limit, search=search)
     return PaginatedResponse(total=total, items=[schemas.CustomerOut.model_validate(c) for c in items])

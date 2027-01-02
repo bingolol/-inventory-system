@@ -58,7 +58,7 @@ def business_precheck(db, account_id, as_of):
             continue
         # 只合计该具体调整及对应反向流水，其他调整不能抵消它。
         # 成本定号口径唯一出处 signed_stock_cost_case（含 quantity_l1==0 的带符号纯价值调整）
-        from reports.inventory import signed_stock_cost_case
+        from domain.stock_valuation import signed_stock_cost_case
         amount = db.query(func.sum(signed_stock_cost_case())).filter(models.StockMove.account_id == account_id,
             models.StockMove.product_id == log.entity_id,
             models.StockMove.source_id == source['id'],

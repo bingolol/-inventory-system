@@ -42,6 +42,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Dict, FrozenSet, List, Set, Tuple
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 import models
@@ -52,7 +53,8 @@ from models_finance import LedgerAccount, AccountMove, AccountMoveLine
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
-from .opening_balances import get_latest_opening_balance, opening_ledger_entries
+from domain.opening_entries import opening_ledger_entries
+from .opening_balances import get_latest_opening_balance
 from ._ledger_helpers import PNL_CLOSE_MODELS, INTERNAL_TRANSFER_MODELS
 
 
@@ -227,6 +229,23 @@ class LedgerSnapshot:
         self._opening_balance = get_latest_opening_balance(db, account_id, bs_date_str) if bs_date_str else None
 
     def _load(self, db, ledger, bs_cutoff, max_date):
+        # The selected ledger is already resolved through its permanent owner.
+        # A legacy line may point to a voucher and chart account in different
+        # ledgers even though both foreign keys exist. Detect either direction
+        # before summing; merely dropping such rows would hide missing money.
+        inconsistent = db.query(AccountMoveLine.id).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).join(
+            AccountMove, AccountMoveLine.move_id == AccountMove.id,
+        ).filter(
+            or_(AccountMove.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id),
+            AccountMove.ledger_id != LedgerAccount.ledger_id,
+            AccountMove.state == "posted", AccountMove.date_l1 <= max_date,
+        ).first()
+        if inconsistent is not None:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+                "details": "已过账凭证与分录科目所属总账不一致，报表金额无法可靠核对；"
+                           "请核对原凭证，不自动排除金额或改写原记录"})
         rows = db.query(
             LedgerAccount.code,
             AccountMove.source_type,
@@ -243,6 +262,7 @@ class LedgerSnapshot:
             AccountMove, AccountMoveLine.move_id == AccountMove.id
         ).filter(
             LedgerAccount.ledger_id == ledger.id,
+            AccountMove.ledger_id == ledger.id,
             AccountMove.state == "posted",
             AccountMove.date_l1 <= max_date,
         ).all()

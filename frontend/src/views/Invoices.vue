@@ -119,10 +119,10 @@
             <template #default="{ row }">{{ formatMoney(row.total_price) }}</template>
           </el-table-column>
           <el-table-column label="税额" width="100" align="right">
-            <template #default="{ row }">{{ formatMoney(row.tax_amount) }}</template>
+            <template #default="{ row }">{{ originalMoney(row.tax_amount) }}</template>
           </el-table-column>
           <el-table-column label="含税" width="110" align="right">
-            <template #default="{ row }">{{ formatMoney(row.amount_with_tax) }}</template>
+            <template #default="{ row }">{{ originalMoney(row.amount_with_tax) }}</template>
           </el-table-column>
           <el-table-column label="已红冲" width="120" align="right">
             <template #default="{ row }">{{ originalMoney(row.red_applied_with_tax) }}</template>
@@ -156,7 +156,8 @@
 
 <script setup>
 import FlowGuidance from '../components/FlowGuidance.vue'
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { decodeFields, DecodeError } from '../composables/readResource'
 import { useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -180,7 +181,8 @@ import RedInvoiceDialog from '../components/invoices/RedInvoiceDialog.vue'
 
 const enumsStore = useEnumsStore()
 const authority=createLedgerScope()
-let taxEpoch=0,editScope=null
+let taxEpoch=0,editScope=null,editEpoch=0,originalEpoch=0
+onUnmounted(()=>{editEpoch++;originalEpoch++})
 const writing=ref(false)
 const route = useRoute()
 const fromGuide = validGuidePeriod(route.query.guidePeriod)
@@ -283,15 +285,38 @@ function resetFilters() {
 const dialogVisible = ref(false)
 const editingInvoice = ref(null)
 
+const wireAmount=value=>(typeof value==='number'||(typeof value==='string'&&value.trim()!==''))&&Number.isFinite(Number(value))
+function requireAmounts(raw,required,nullable=[]){
+  for(const key of required)if(!wireAmount(raw[key]))throw new DecodeError('原票票面字段待核：'+key)
+  for(const key of nullable)if(!(key in raw)||(raw[key]!==null&&!wireAmount(raw[key])))throw new DecodeError('原票票面字段待核：'+key)
+}
+function readEditableInvoice(raw,id){
+  const row=decodeFields(raw,{id:'number',invoice_no:'string',direction:'string',invoice_type:'string',
+    issue_date:'string',counterparty_name:'string',certification_status:'string',notes:'string',
+    is_red_invoice:'boolean',can_edit:'boolean'},{label:'原票编辑'})
+  if(row.id!==id||row.can_edit!==true||!row.invoice_no.trim()||!Number.isFinite(Date.parse(row.issue_date))||
+    !('pdf_path' in raw)||(raw.pdf_path!==null&&typeof raw.pdf_path!=='string'))throw new DecodeError('原票编辑权限或原件未核实')
+  requireAmounts(raw,['amount_without_tax','tax_amount','amount_with_tax'],['tax_rate'])
+  return raw
+}
 async function openEditDialog(row) {
   const scope=authority.capture()
-  if(row.can_edit!==true||!scope.verified||!scope.writable)return
-  try{const actual=await invoicesApi.getInvoice(row.id,scope.api);if(!authority.same(scope)||actual?.id!==row.id||actual.can_edit!==true)return;editScope=scope;editingInvoice.value=actual;dialogVisible.value=true}catch(e){if(authority.same(scope))handleError(e,{defaultMsg:'原票编辑权限待核'})}
+  if(row?.can_edit!==true||!Number.isSafeInteger(row.id)||row.id<=0||!scope.verified||!scope.writable||writing.value)return
+  dialogVisible.value=false;editingInvoice.value=null;editScope=null
+  const run=++editEpoch
+  const current=()=>run===editEpoch&&authority.same(scope)
+  try{
+    const actual=await invoicesApi.getInvoice(row.id,scope.api)
+    if(!current())return
+    editingInvoice.value=readEditableInvoice(actual,row.id)
+    editScope=scope;dialogVisible.value=true
+  }catch(e){if(current())handleError(e,{defaultMsg:'原票编辑权限待核'})}
 }
+watch(dialogVisible,visible=>{if(!visible){editEpoch++;editingInvoice.value=null;editScope=null}},{flush:'sync'})
 
 async function handleSubmit({id,payload,binding}) {
   const scope=editScope
-  if(writing.value||!scope?.verified||!scope.writable||!authority.same(scope)||binding?.key!==scope.key||editingInvoice.value?.id!==id)return
+  if(writing.value||!dialogVisible.value||!scope?.verified||!scope.writable||!authority.same(scope)||binding?.key!==scope.key||editingInvoice.value?.id!==id)return
   writing.value=true
   try{await invoicesApi.updateInvoice(id,payload,scope.api);if(!authority.same(scope))return;dialogVisible.value=false;
     try{const actual=await invoicesApi.getInvoice(id,scope.api);if(!authority.same(scope))return;if(actual?.id!==id)throw Error('原票不匹配');ElMessage.info('已重新读取原票，请核对实际更正结果。')}catch{if(authority.same(scope))ElMessage.warning('更新请求已返回，原票结果待核，不重复保存。')}
@@ -320,17 +345,33 @@ function originalMoney(value, currency = false) {
   return (currency ? '¥' : '') + formatMoney(value)
 }
 
+function readOriginalInvoice(raw,id){
+  const row=decodeFields(raw,{id:'number',invoice_no:'string',issue_date:'string',
+    counterparty_name:'string',is_red_invoice:'boolean',red_pending_count:'number',items:'array'},{label:'原蓝票详情'})
+  if(row.id!==id||row.is_red_invoice!==false||!row.invoice_no.trim()||!Number.isFinite(Date.parse(row.issue_date))||
+    !Number.isInteger(row.red_pending_count)||row.red_pending_count<0)throw new DecodeError('原蓝票详情未核实')
+  requireAmounts(raw,[],['red_applied_with_tax','remaining_with_tax'])
+  for(const line of row.items){
+    decodeFields(line,{product_id:'number',quantity:'number'},{label:'原蓝票行'})
+    requireAmounts(line,['total_price'],['tax_amount','amount_with_tax','red_applied_with_tax','remaining_with_tax'])
+  }
+  return raw
+}
 async function openOriginal(invoiceId) {
   const scope=authority.capture()
-  if (!invoiceId||!scope.verified) return
+  if (!Number.isSafeInteger(invoiceId)||invoiceId<=0||!scope.verified) return
+  originalVisible.value=false;originalInvoice.value=null
+  const run=++originalEpoch
+  const current=()=>run===originalEpoch&&authority.same(scope)
   try {
     const actual=await invoicesApi.getInvoice(invoiceId,scope.api)
-    if(!authority.same(scope)||actual?.id!==invoiceId)return
-    originalInvoice.value=actual;originalVisible.value=true
+    if(!current())return
+    originalInvoice.value=readOriginalInvoice(actual,invoiceId);originalVisible.value=true
   } catch (error) {
-    if(authority.same(scope))handleError(error, { defaultMsg: '加载原发票详情失败' })
+    if(current())handleError(error, { defaultMsg: '加载原发票详情失败' })
   }
 }
+watch(originalVisible,visible=>{if(!visible){originalEpoch++;originalInvoice.value=null}},{flush:'sync'})
 
 async function handleCertify(row) {
   const scope=authority.capture()
@@ -394,7 +435,7 @@ watch(attachmentScope.key,()=>{
 watch(pdfVisible,visible=>{if(!visible){pdfBlob.clear();pdfBinding=null;pdfTarget.value=null}},{flush:'sync'})
 watch(imagePreviewVisible,visible=>{if(!visible){imagePreviewId.value=null;imagePreviewInvoiceNo.value=''}},{flush:'sync'})
 
-watch(authority.key,()=>{++taxEpoch;editScope=null;editingInvoice.value=null;dialogVisible.value=false;redDialogVisible.value=false;redSourceInvoice.value=null;originalVisible.value=false;originalInvoice.value=null;taxStats.value={outputTax:null,inputTax:null,taxPayable:null}},{flush:'sync'})
+watch(authority.key,()=>{++taxEpoch;editEpoch++;originalEpoch++;editScope=null;editingInvoice.value=null;dialogVisible.value=false;redDialogVisible.value=false;redSourceInvoice.value=null;originalVisible.value=false;originalInvoice.value=null;taxStats.value={outputTax:null,inputTax:null,taxPayable:null}},{flush:'sync'})
 useAccountAwareData(loadInvoices)
 onMounted(() => {
   enumsStore.fetchEnums()

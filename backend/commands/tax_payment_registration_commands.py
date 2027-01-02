@@ -10,6 +10,13 @@ PaymentCreate 走 CreatePayment 现成校验链（申报快照闸/重复缴款�
 垫付按登记行 payer_name 走 private_advance + create_linked_advance 现成模式；
 登记行 status 与付款幂等键、post_journal source 幂等构成双层防重。
 """
+from services.tax_payment_registration_facts import (
+    _unverified_fields_of,
+    _registration_digest, _registration_payload_matches, validate_registration_input,
+    load_registration, prepare_registration_correction, validate_convert_registration,
+)
+
+from enums import PaymentMethod
 from utils.dataclass_compat import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -17,9 +24,9 @@ from typing import Any, Optional
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
 from .contract import CommandContract, IdempotencyDecl, ValidationCheck, AuditRecord
-from .confirmation import ConfirmationDecl
+from .confirmation import ConfirmationDecl, confirmation_facts_digest
 from .impact_tax_evidence import TAX_REGISTRATION_IMPACT
-from .cash_commands import CreatePayment
+from commands.payment_commands import CreatePayment
 from finance_integration import get_existing_ledger_id
 from models_finance import AccountMove, TaxPaymentRegistration
 from errors import BusinessError, ErrorCode
@@ -29,40 +36,21 @@ from schemas.payment import PaymentCreate
 from services.personal_advance_link import get_linked_advance
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
-from services.tax_declaration_versions import DECLARATION_MODELS, active_declaration, require_declaration_reference, request_digest
+from services.tax_declaration_versions import (
+    registration_payment_version_matches,
+)
 from uow import begin_immediate
 
 # 字段级待核登记范围：登记时可缺证的申报/证据字段。
 # amount_l1 是登记行的核心事实（建行必填），不在待核范围；
 # status/payment_id 由转付款（T2）语义接管，订正不得触碰。
-VERIFIABLE_FIELDS = (
-    "declared_amount_l1",
-    "tax_office_query_date_l1",
-    "personal_payment_date_l1",
-    "payer_name_l1",
-    "source_evidence",
-    "declared_source_evidence",
-    "declared_date",
-)
 
 # 订正可填范围 = 待核字段 + 日期关系确认说明。确认说明是关系确认不是缺证字段，
 # 不进 unverified_fields 派生（双日期相同或缺证时它无意义，不该把整行拖成待核）。
-CORRECTABLE_FIELDS = VERIFIABLE_FIELDS + ("date_relation_note", "declaration_id")
 
 
-def _field_is_empty(value: Any) -> bool:
-    """字段缺证判定：None 或空白文本为空；0 是金额值不是空值。"""
-    if value is None:
-        return True
-    if isinstance(value, str) and not value.strip():
-        return True
-    return False
 
 
-def _unverified_fields_of(registration: TaxPaymentRegistration) -> list:
-    """按字段是否为空重算待核清单：填了值即自动移出，清单与值恒一致。"""
-    return [name for name in VERIFIABLE_FIELDS
-            if _field_is_empty(getattr(registration, name))]
 
 
 def _registration_data(registration: TaxPaymentRegistration) -> dict:
@@ -98,46 +86,10 @@ def _registration_data(registration: TaxPaymentRegistration) -> dict:
     }
 
 
-def _registration_digest(cmd):
-    fields=('tax_type','tax_period','declaration_id','amount_l1','declared_amount_l1','tax_office_query_date_l1',
-            'personal_payment_date_l1','payer_name_l1','source_evidence','declared_source_evidence','declared_date','idempotency_key')
-    return request_digest({field:getattr(cmd,field) for field in fields})
 
 
-def _registration_payload_matches(registration: TaxPaymentRegistration,
-                                  cmd: "RegisterTaxPayment") -> bool:
-    if registration.registration_request_digest is not None:
-        return registration.registration_request_digest == _registration_digest(cmd)
-    return (
-        registration.tax_type == cmd.tax_type
-        and registration.tax_period == cmd.tax_period
-        and registration.declaration_id == cmd.declaration_id
-        and _d(registration.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-        == _d(cmd.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-        and (registration.declared_amount_l1 is None) == (cmd.declared_amount_l1 is None)
-        and (registration.declared_amount_l1 is None
-             or _d(registration.declared_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-             == _d(cmd.declared_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP))
-        and registration.tax_office_query_date_l1 == cmd.tax_office_query_date_l1
-        and registration.personal_payment_date_l1 == cmd.personal_payment_date_l1
-        and (registration.payer_name_l1 or None) == (cmd.payer_name_l1 or None)
-        and (registration.source_evidence or "") == (cmd.source_evidence or "")
-        and (registration.declared_source_evidence or "") == (cmd.declared_source_evidence or "")
-        and registration.declared_date == cmd.declared_date
-    )
 
 
-def validate_registration_input(cmd, db):
-    from schemas.finance import TaxPaymentRegistrationCreate
-    fields=TaxPaymentRegistrationCreate.model_fields
-    try:
-        TaxPaymentRegistrationCreate.model_validate({key:getattr(cmd,key) for key in fields})
-    except ValueError as exc:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'真实缴款登记字段不合法，请核对税种、属期、金额和来源。'}) from exc
-    if cmd.declaration_id is not None:
-        require_declaration_reference(db,cmd.account_id,cmd.tax_type,cmd.tax_period,cmd.declaration_id)
-        if not (cmd.declared_source_evidence or '').strip():
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'明确原申报版本须提供真实回执来源。'})
 
 
 def _reg_audit(cmd,db,result):
@@ -150,11 +102,6 @@ def _reg_audit(cmd,db,result):
                         business_source={'registration_id':data['id'],'original_declaration_id':data.get('declaration_id'),'payment_id':result.get('payment_id')})]
 
 
-def load_registration(db,account_id,registration_id):
-    row=db.query(TaxPaymentRegistration).filter_by(account_id=account_id,id=registration_id).one_or_none()
-    if row is None:
-        raise BusinessError(code=ErrorCode.TAX_PAYMENT_REGISTRATION_NOT_FOUND,data={'registration_id':registration_id})
-    return row
 
 
 @dataclass(kw_only=True)
@@ -261,53 +208,6 @@ class CorrectTaxPaymentRegistration(Command):
                              audit=_reg_audit,impact=TAX_REGISTRATION_IMPACT)
 
 
-def prepare_registration_correction(cmd,db):
-    registration = load_registration(db,cmd.account_id,cmd.registration_id)
-
-    changes = cmd.changes or {}
-    unknown = sorted(name for name in changes if name not in CORRECTABLE_FIELDS)
-    if unknown:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"字段不是可订正的待核字段: {', '.join(unknown)}"},
-        )
-    nulls = sorted(name for name, value in changes.items() if value is None)
-    if nulls:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"核实订正不支持清空字段: {', '.join(nulls)}；缺证字段保留在待核清单"},
-        )
-    note = changes.get("date_relation_note")
-    if note is not None and not note.strip():
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "日期关系确认说明不能为空；确认请写明两个日期各自真实的核对依据"},
-        )
-    if not changes:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "没有提供任何订正字段"},
-        )
-
-    from schemas.finance import TaxPaymentRegistrationUpdate
-    try:
-        changes=TaxPaymentRegistrationUpdate.model_validate(changes).model_dump(exclude_unset=True)
-    except ValueError as exc:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'缴款登记核实订正字段不合法。'}) from exc
-    # Ordinary verification can fill missing facts only. A known source value
-    # cannot be replaced in-place; formal append-only registration correction is
-    # a distinct future action. Historical evidence remains separately recordable.
-    existing_values=[field for field,value in changes.items() if not _field_is_empty(getattr(registration,field)) and getattr(registration,field)!=value]
-    if existing_values:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'已有真实缴款事实不能普通覆写。保留原登记，另记实际更正证据；正式追加更正版本尚未开放。','fields':existing_values})
-    if changes.get('declaration_id') is not None:
-        if registration.status == 'converted':
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '已转正的历史登记不得事后猜补申报版本。'})
-        require_declaration_reference(db, cmd.account_id, registration.tax_type, registration.tax_period, changes['declaration_id'])
-        if not (changes.get('declared_source_evidence', registration.declared_source_evidence) or '').strip():
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '补原申报版本须填写已核对的真实回执来源。'})
-
-    return registration,changes
 
 
 @register(CorrectTaxPaymentRegistration)
@@ -358,6 +258,20 @@ def _convert_result(db: Any, account_id: int, registration: TaxPaymentRegistrati
     }
 
 
+def _registration_confirmation_stamp(db, cmd):
+    """Bind conversion approval to the same ledger's original tax evidence."""
+    row = db.query(TaxPaymentRegistration).filter(
+        TaxPaymentRegistration.id == cmd.registration_id,
+        TaxPaymentRegistration.account_id == cmd.account_id).first()
+    if row is None:
+        return None
+    fields = ("tax_type", "tax_period", "amount_l1", "tax_office_query_date_l1",
+              "personal_payment_date_l1", "payer_name_l1", "declaration_id",
+              "source_evidence", "declared_source_evidence", "verification_status",
+              "date_relation_note", "status")
+    return confirmation_facts_digest({name: getattr(row, name, None) for name in fields})
+
+
 @dataclass(kw_only=True)
 class ConvertTaxPaymentRegistration(Command):
     business_date_field = lambda cmd,db:_conversion_day(cmd,db)  # 电子税务局已核实的实际缴款日
@@ -371,42 +285,12 @@ class ConvertTaxPaymentRegistration(Command):
     registration_id: int
     contract=CommandContract(validation=(ValidationCheck('verified_original_tax_payment',lambda cmd,db:_validate_conversion(cmd,db)),),
         idempotency=IdempotencyDecl(key='registration_id',source='唯一原税款登记的真实已转正付款回读'),audit=_reg_audit,impact=TAX_REGISTRATION_IMPACT,
-        confirmation=ConfirmationDecl(summary='核实转正缴款原登记 #{registration_id}（实际日期、原申报及资金来源已核对）'))
+        confirmation=ConfirmationDecl(summary='核实转正缴款原登记 #{registration_id}（实际日期、原申报及资金来源已核对）', target_stamp=_registration_confirmation_stamp))
 
     def replay_if_already_applied(self,db):
         return _conversion_replay(self,db)
 
 
-def validate_convert_registration(db,registration):
-    if registration.unverified_fields:
-        raise BusinessError(
-            code=ErrorCode.TAX_PAYMENT_REGISTRATION_NOT_VERIFIED,
-            data={"registration_id": registration.id,
-                  "fields": ", ".join(registration.unverified_fields)},
-        )
-    # verified 由 unverified_fields 派生（declared_amount_l1 在待核范围内），
-    # 此闸独立于清单派生兜底：转正必须有申报口径金额，缺证一律不入账。
-    if registration.declared_amount_l1 is None:
-        raise BusinessError(
-            code=ErrorCode.TAX_PAYMENT_REGISTRATION_NOT_VERIFIED,
-            data={"registration_id": registration.id, "fields": "declared_amount_l1"},
-        )
-    # 双日期不同是事实差异：字段齐全不代表关系已核实，显式确认前不入账
-    if registration.date_relation_status == "pending":
-        raise BusinessError(
-            code=ErrorCode.TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING,
-            data={"registration_id": registration.id,
-                  "tax_office_query_date": registration.tax_office_query_date_l1.isoformat(),
-                  "personal_payment_date": registration.personal_payment_date_l1.isoformat()},
-        )
-
-    model = DECLARATION_MODELS.get(registration.tax_type)
-    if model is not None:
-        active = active_declaration(db, model, registration.account_id, registration.tax_period)
-        if active is None:
-            raise BusinessError(code=ErrorCode.TAX_NOT_DECLARED,data={'period':registration.tax_period,'tax_type_label':registration.tax_type})
-        if registration.declaration_id is None or registration.declaration_id != active.id:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'转正须明确核实原申报版本且对应活动版本，不按期间或金额猜。','registration_id':registration.id})
 
 
 def _conversion_replay(cmd,db):
@@ -416,6 +300,8 @@ def _conversion_replay(cmd,db):
     payment=db.get(Payment,registration.payment_id) if registration.payment_id else None
     if payment is None or payment.account_id!=cmd.account_id or payment.tax_type!=registration.tax_type or payment.tax_period!=registration.tax_period or payment.amount_l1!=registration.amount_l1:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={'details':'原转正付款事实或账套不再可核，不自动重入。'})
+    if not registration_payment_version_matches(db,registration,payment):
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={'details':'原登记与实际转正付款的申报版本证据缺失或不一致，请核对历史原件；不自动关联或重入。'})
     result=_convert_result(db,cmd.account_id,registration,payment.id)
     result['idempotent_replay']=True
     return result
@@ -452,7 +338,7 @@ class ConvertTaxPaymentRegistrationHandler(CommandHandler):
             related_entity_id=0,
             amount=_d(registration.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             withholding_tax_amount=Decimal("0"),
-            payment_method="private_advance",
+            payment_method=PaymentMethod.PRIVATE_ADVANCE,
             advancer_name=(registration.payer_name_l1 or "").strip(),
             payment_date=datetime.combine(registration.tax_office_query_date_l1,
                                           datetime.min.time()),
@@ -480,7 +366,7 @@ class ConvertTaxPaymentRegistrationHandler(CommandHandler):
         payment_id = payment_result["entity_id"]
         from models import Payment
         payment=db.get(Payment,payment_id)
-        if payment is None or payment.account_id!=account_id or payment.tax_declaration_id!=registration.declaration_id:
+        if payment is None or payment.account_id!=account_id or not registration_payment_version_matches(db,registration,payment):
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={'details':'转正实际付款与明确原申报版本不一致，整笔回滚。'})
         registration.status = "converted"
         registration.payment_id = payment_id

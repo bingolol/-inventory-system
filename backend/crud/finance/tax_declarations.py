@@ -11,7 +11,7 @@ from sqlalchemy import and_, func as sqlfunc, or_
 
 import models
 from enums import (InvoiceDirection, InvoiceType, OrderSourceKind, OrderStatus,
-                   CertificationStatus, TaxpayerType)
+                   CertificationStatus, TaxpayerType, AccountMoveState)
 from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
@@ -191,6 +191,161 @@ _SEGMENT_SUM_KEYS = (
 )
 
 
+
+def _require_linked_sale_return_evidence(db, account_id, start_date, end_date_exclusive, out_invoices):
+    """A real booked return cannot disappear merely because blue invoices reclassify revenue.
+
+    For a no-invoice sale with blue evidence, a manual physical return may have
+    provisional tax rather than a booked red invoice. The immutable return
+    allocations link to its actual red invoice when one was supplied. Only that
+    exact, already counted red invoice establishes the return in this VAT period.
+    A different date or missing/ambiguous evidence requires reconciliation, not
+    a guessed tax adjustment. Evaluate return dates within this period only.
+    """
+    from finance_integration import get_existing_ledger_id
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return
+    blue_orders = db.query(models.Invoice.related_order_id).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.direction == InvoiceDirection.OUT,
+        models.Invoice.is_red_invoice.is_(False),
+        models.Invoice.related_order_type == EntityType.SALE_ORDER.value,
+        models.Invoice.issue_date_l1 < end_date_exclusive,
+    )
+    returns = db.query(models.SaleReturn).join(
+        models.SaleOrder, models.SaleReturn.original_order_id == models.SaleOrder.id,
+    ).filter(
+        models.SaleOrder.account_id == account_id,
+        models.SaleOrder.source_type == OrderSourceKind.NO_INVOICE,
+        models.SaleOrder.id.in_(blue_orders),
+        models.SaleReturn.ledger_id == ledger_id,
+        models.SaleReturn.status == AccountMoveState.POSTED,
+        models.SaleReturn.return_date_l1 >= start_date,
+        models.SaleReturn.return_date_l1 < end_date_exclusive,
+    ).all()
+    period_red = {row.id: row for row in out_invoices if row.is_red_invoice}
+    used_red_ids = set()
+    for document in returns:
+        def unresolved():
+            raise BusinessError(ErrorCode.REPORT_CONTRACT_INVALID, data={
+                "details": f"无票销售单 {document.original_order_id} 的已过账退货单 {document.id} "
+                           "尚无可核对的本期红票及价税来源；请先核对实际退货、原期申报和红票调整，不自动猜税。"
+            })
+
+        voucher = db.query(AccountMove).filter_by(
+            ledger_id=ledger_id, source_type=EntityType.SALE_RETURN.value,
+            source_id=document.id, state=AccountMoveState.POSTED, is_reversal=False,
+        ).all()
+        if (len(voucher) != 1 or voucher[0].id != document.move_id
+                or voucher[0].date_l1 != document.return_date_l1.date()):
+            unresolved()
+        if db.query(AccountMove.id).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.state == AccountMoveState.POSTED,
+            AccountMove.is_reversal.is_(True),
+            AccountMove.reversed_entry_id == voucher[0].id,
+            AccountMove.date_l1 < end_date_exclusive.date(),
+        ).first():
+            unresolved()
+        allocations = db.query(models.ReturnAllocation).filter_by(
+            account_id=account_id, order_type=EntityType.SALE_ORDER.value,
+            order_id=document.original_order_id, return_type=EntityType.SALE_RETURN.value,
+            return_id=document.id, return_date=document.return_date_l1.date(),
+        ).all()
+        if (not document.items or not allocations or len(allocations) != len(document.items)
+                or {row.product_id: row.quantity_l1 for row in document.items}
+                != {row.product_id: row.quantity for row in allocations}):
+            unresolved()
+        red_ids = set()
+        for allocation in allocations:
+            basis = allocation.basis_json
+            if (not isinstance(basis, dict) or basis.get("tax_source") != "red_invoice"
+                    or basis.get("red_invoice_pending") is not False
+                    or type(basis.get("red_invoice_id")) is not int):
+                unresolved()
+            red_ids.add(basis["red_invoice_id"])
+        if len(red_ids) != 1:
+            unresolved()
+        red_id = next(iter(red_ids))
+        red = period_red.get(red_id)
+        if (red is None or red_id in used_red_ids
+                or red.booked_date_l1 != document.return_date_l1.date()
+                or red.related_original_invoice_id is None
+                or red.amount_with_tax_l1 is None or red.amount_without_tax_l1 is None
+                or red.tax_amount_l1 is None or document.total_with_tax_l1 is None
+                or any(row.total_price_l1 is None for row in document.items)):
+            unresolved()
+        original = db.query(models.Invoice.id).filter_by(
+            id=red.related_original_invoice_id, account_id=account_id,
+            direction=InvoiceDirection.OUT, is_red_invoice=False,
+            related_order_type=EntityType.SALE_ORDER.value,
+            related_order_id=document.original_order_id,
+        ).first()
+        gross = document.total_with_tax_l1
+        net = sum((row.total_price_l1 for row in document.items), Decimal("0"))
+        if (original is None or gross <= 0 or not 0 <= net <= gross
+                or red.amount_with_tax_l1 != -gross or red.amount_without_tax_l1 != -net
+                or red.tax_amount_l1 != net - gross):
+            unresolved()
+        used_red_ids.add(red_id)
+
+def _linked_uninvoiced_sales(db: Session, account_id: int, invoices, start_date, end_date_exclusive):
+    """Amounts already represented by actual blue invoices in this same source period.
+
+    The original no-invoice order remains an accounting fact after an invoice
+    is linked. Count its *unbilled remainder*, not both that order and its
+    invoices. A later-period invoice needs reconciliation of the original VAT
+    declaration; an aggregate declaration alone does not prove that this
+    particular order was reported. Do not invent that evidence.
+    """
+    linked = [
+        inv for inv in invoices
+        if not inv.is_red_invoice and inv.related_order_type == EntityType.SALE_ORDER.value
+        and inv.related_order_id is not None
+    ]
+    if not linked:
+        return {}
+    ids = {inv.related_order_id for inv in linked}
+    sales = db.query(models.SaleOrder).filter(
+        models.SaleOrder.account_id == account_id,
+        models.SaleOrder.id.in_(ids),
+        models.SaleOrder.source_type == OrderSourceKind.NO_INVOICE,
+    ).all()
+    by_id = {sale.id: sale for sale in sales}
+    amounts = {}
+    for inv in linked:
+        sale = by_id.get(inv.related_order_id)
+        if sale is None:
+            continue  # Invoice-generated orders are already represented by their invoices.
+        if (sale.status != OrderStatus.COMPLETED or sale.sale_date_l1 is None
+                or not start_date <= sale.sale_date_l1 < end_date_exclusive):
+            raise BusinessError(ErrorCode.REPORT_CONTRACT_INVALID, data={
+                "details": f"无票销售单 {sale.id} 补票跨所属期或原单状态未核，请先核对原期申报和补票调整，不能重复计税。"
+            })
+        if (inv.amount_without_tax_l1 is None or inv.tax_amount_l1 is None
+                or inv.amount_with_tax_l1 is None or sale.total_price_l1 is None
+                or sale.tax_amount_l1 is None):
+            raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={
+                "field": "invoice_or_sale_amount", "field_label": "原销售单及补票实际价税金额",
+            })
+        net, tax, gross = (_d(inv.amount_without_tax_l1), _d(inv.tax_amount_l1),
+                           _d(inv.amount_with_tax_l1))
+        if net < 0 or tax < 0 or gross != net + tax:
+            raise BusinessError(ErrorCode.REPORT_CONTRACT_INVALID, data={
+                "details": f"发票 {inv.id} 的实际价税金额不一致，请核对原票。"
+            })
+        prev_net, prev_tax = amounts.get(sale.id, (Decimal("0"), Decimal("0")))
+        amounts[sale.id] = (prev_net + net, prev_tax + tax)
+        original_tax = _d(sale.tax_amount_l1)
+        original_net = _d(sale.total_price_l1) - original_tax
+        if amounts[sale.id][0] > original_net or amounts[sale.id][1] > original_tax:
+            raise BusinessError(ErrorCode.REPORT_CONTRACT_INVALID, data={
+                "details": f"无票销售单 {sale.id} 的累计补票金额超过原单，请核对原票及实际分票。"
+            })
+    return amounts
+
+
 def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
                         end_date_exclusive: datetime, account, profile) -> dict:
     """单一身份区间内的发票汇总；调用方保证区间不跨身份边界。"""
@@ -214,6 +369,8 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
         models.Invoice.issue_date_l1 < end_date_exclusive,
         effective_invoice,
     ).all()
+
+    _require_linked_sale_return_evidence(db, account_id, start_date, end_date_exclusive, out_invoices)
 
     output_total = Decimal('0')
     ordinary_revenue = Decimal('0')
@@ -266,11 +423,15 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
         models.SaleOrder.sale_date_l1 >= start_date,
         models.SaleOrder.sale_date_l1 < end_date_exclusive,
     ).all()
+    linked_amounts = _linked_uninvoiced_sales(db, account_id, out_invoices, start_date, end_date_exclusive)
     uninvoiced_revenue = Decimal('0')
     uninvoiced_tax_l1 = Decimal('0')
     for sale in no_invoice_sales:
         tax = _d(sale.tax_amount_l1)
         rev = (_d(sale.total_price_l1) - tax).quantize(Q2, rounding=ROUND_HALF_UP)
+        billed_net, billed_tax = linked_amounts.get(sale.id, (Decimal("0"), Decimal("0")))
+        rev -= billed_net
+        tax -= billed_tax
         uninvoiced_revenue += rev
         uninvoiced_tax_l1 += tax
         output_total += rev
@@ -626,15 +787,10 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
     # the older basis automatically current. Existing legacy payment registrations
     # lack an exact declaration-version pointer; report uncertainty instead of
     # marking them paid against a different revision.
-    from services.tax_declaration_versions import DECLARATION_MODELS, active_declaration, payment_version_evidence
+    from services.tax_declaration_versions import DECLARATION_MODELS, active_declaration, declaration_payment_basis
     active = active_declaration(db, DECLARATION_MODELS[tax_type], account_id, period)
-    linked_basis_changed = False
-    if tax_type == 'surcharge' and active is not None:
-        vat = active_declaration(db, VATDeclaration, account_id, period)
-        linked_basis_changed = vat is None or active.vat_declaration_id != vat.id
-    version_evidence = payment_version_evidence(db, account_id, tax_type, period, active)
-    prior_payment_review = active is not None and version_evidence['review_required']
-    if linked_basis_changed or prior_payment_review:
+    basis_reason, version_evidence = declaration_payment_basis(db, account_id, tax_type, period, active)
+    if basis_reason is not None:
         status = '申报版本待核'
         remaining = None
 
@@ -656,13 +812,12 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
         "paid_amount": paid,
         "remaining_amount": remaining,
         "snapshot_id": snapshot_id,
-        "basis_review_required": linked_basis_changed or prior_payment_review,
-        "basis_review_reason": ('vat_declaration_version_changed' if linked_basis_changed else
-                                ('payment_original_declaration_review_required' if prior_payment_review else None)),
+        "basis_review_required": basis_reason is not None,
+        "basis_review_reason": basis_reason,
         "payment_version_evidence": version_evidence,
         "debit_lines": (
             _tax_debit_lines(db, account_id, tax_type, period, declared)
-            if snapshot_id is not None and declared is not None and not (linked_basis_changed or prior_payment_review) else []
+            if snapshot_id is not None and declared is not None and basis_reason is None else []
         ),
         "unattributed_payment_count": int(unattributed[0] or 0),
         "unattributed_payment_amount": _d(unattributed[1]).quantize(Q2, rounding=ROUND_HALF_UP),

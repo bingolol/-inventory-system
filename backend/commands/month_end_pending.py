@@ -3,8 +3,8 @@
 覆盖范围（第一批只做这几类，且只做已结构化、可回查的）：
 
   1. pending_intake   资料收件未处理（invoice_intakes.status = pending）
-  2. labor_pending    人工归集行用工性质待核（business_fact_records.labor_engagement
-                      = 用工性质待核，且该行尚未被有效结转批次消费）
+  2. labor_pending    人工归集行缺少已核对用工性质（含缺记录、待核或未确认），
+                      且该行尚未被有效结转批次消费
   3. unallocated_repayment  待分配偿还（未冲红偿还记录的活跃分配合计 < 偿还金额，
                       金额按剩余待分配额展示）
   4. bank_reconciliation     银行对账未完成（有调节表且未确认，或本属期未开始）
@@ -23,15 +23,15 @@ from decimal import Decimal
 from typing import Any
 
 import models
-from enums import BankReconciliationState, IntakeStatus, LaborEngagement, ProjectStatus
+from enums import BankReconciliationState, IntakeStatus, ProjectCostEntryType, ProjectStatus
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
 SOURCE_INTAKES = "models.InvoiceIntake.status（pending 待处理原件）"
 SOURCE_LABOR = "business_fact_records.labor_engagement（用工性质待核）+ 结转批次消费判据"
 SOURCE_REPAYMENT = "crud.personal_advances.list_unallocated_repayments（待分配偿还读法）"
-SOURCE_UNCLOSED = "commands.month_end.collect_unclosed_project_costs（未结转项目判据）"
-SOURCE_BANK = "commands.month_end.read_bank_reconciliation_status（银行对账读法）"
+SOURCE_UNCLOSED = "commands.month_end_read.collect_unclosed_project_costs（未结转项目判据）"
+SOURCE_BANK = "commands.month_end_read.read_bank_reconciliation_status（银行对账读法）"
 
 # 处理入口：前端按 route 跳转，不在提示里拼页面路径
 ROUTE_INTAKE = "/intake"
@@ -83,7 +83,7 @@ def _pending_intakes(db: Any, account_id: int) -> list:
 
 def _labor_pending(db: Any, account_id: int) -> list:
     """用工性质待核的人工归集行：事实值来自 business_fact_records，不按类型猜。"""
-    from commands.project_transfer_commands import consumed_entry_ids
+    from services.project_transfer_facts import consumed_entry_ids
 
     consumed = consumed_entry_ids(db, account_id)
     query = (
@@ -98,13 +98,15 @@ def _labor_pending(db: Any, account_id: int) -> list:
         query = query.filter(models.ProjectCostEntry.id.notin_(consumed))
     rows = query.order_by(models.ProjectCostEntry.id).all()
 
-    from services.business_facts import recorded_value
+    from services.business_facts import is_confirmed_labor_fact, recorded_fact
 
     items = []
     for entry, project in rows:
-        value = recorded_value(db, account_id, EntityType.PROJECT_COST_ENTRY.value,
-                               entry.id, "labor_engagement")
-        if value != LaborEngagement.PENDING:
+        if entry.entry_type != ProjectCostEntryType.LABOR:
+            continue
+        fact = recorded_fact(db, account_id, EntityType.PROJECT_COST_ENTRY.value,
+                             entry.id, "labor_engagement")
+        if is_confirmed_labor_fact(fact):
             continue
         items.append(_item(
             EntityType.PROJECT_COST_ENTRY.value,
@@ -114,7 +116,10 @@ def _labor_pending(db: Any, account_id: int) -> list:
             "性质未定不得结转进主营业务成本，也不自动代扣；确认只写业务事实、不改凭证",
             ROUTE_PROJECT_COST,
             {"project_id": project.id, "entry_id": entry.id,
-             "labor_engagement": value},
+             "labor_engagement": fact.value if fact is not None else None,
+             "confirmed": False,
+             "recorded_confirmed": fact.confirmed if fact is not None else None,
+             "fact_record_missing": fact is None},
         ))
     return items
 
@@ -122,7 +127,8 @@ def _labor_pending(db: Any, account_id: int) -> list:
 def _unallocated_repayments(db: Any, account_id: int) -> list:
     """待分配偿还：金额取剩余待分配额（偿还金额 − 活跃分配合计，#305），
     不由"台账未还 − 2241 余额"反推；分配推进后待分配额随之递减。"""
-    from crud.personal_advances import list_unallocated_repayments, repayment_unallocated_total
+    from crud.personal_advances import list_unallocated_repayments
+    from services.repayment_facts import repayment_unallocated_total
 
     rows = list_unallocated_repayments(db, account_id)
     return [
@@ -191,7 +197,7 @@ def _recurring_gaps(db: Any, account_id: int, period: str) -> list:
 
 
 def _unclosed_projects(db: Any, account_id: int, period: str) -> list:
-    from commands.month_end import collect_unclosed_project_costs
+    from commands.month_end_read import collect_unclosed_project_costs
 
     unclosed = collect_unclosed_project_costs(db, account_id, period)
     if not unclosed:

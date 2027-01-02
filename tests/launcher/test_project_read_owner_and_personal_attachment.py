@@ -2,24 +2,23 @@
 
 The child owns a fresh synthetic workspace; no production credentials or data.
 """
+import logging
 import os
-import subprocess
 import sys
 from pathlib import Path
 
-from test_support.runtime import OwnedTestWorkspace
+from test_support.runtime import run_owned_synthetic_child
 
+
+logger = logging.getLogger(__name__)
 
 def test_project_read_scope_and_personal_attachment_rollback():
-    root = Path(__file__).resolve().parents[2]
-    with OwnedTestWorkspace() as work:
-        env = work.environment()
-        env["PYTHONPATH"] = os.pathsep.join(str(root / rel) for rel in ("backend", "tests", "."))
-        proc = subprocess.run(
-            [sys.executable, "-B", __file__, "--synthetic-child"],
-            cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120,
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = run_owned_synthetic_child(__file__)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "READY_NO_GL" in proc.stderr and "REAL_STDIO_PARITY" in proc.stderr
+    assert "HISTORICAL_FOREIGN_VOUCHER_REJECT" in proc.stderr
+    assert "AFTER_FLUSH_ROLLBACK_KEEP_FILE" in proc.stderr
+    assert "SUCCESS_SOFT_DELETE_RETAINS_AUDIT_ORIGINAL" in proc.stderr
 
 
 def _synthetic_child():
@@ -71,7 +70,7 @@ def _synthetic_child():
     with IsolatedTestClient(app,token_provider=lambda:{"Authorization":"Bearer "+access}) as client:
         def req(method,route,aid=11,status=200,**kw):
             r=client.request(method,"/api"+route,headers={"X-Account-ID":str(aid),"X-Operator":"user"},**kw)
-            print(method,route,aid,r.status_code,flush=True)
+            logger.info('%s %s %s %s', method, route, aid, r.status_code)
             if status is not None:assert r.status_code==status,r.text
             return r
 
@@ -85,7 +84,7 @@ def _synthetic_child():
             assert empty["ledger_state"]=="not_initialized" and empty["items"]==[] and "待核实" in empty["note"]
             assert not flush and snapshot()==prior
         finally:event.remove(Session,"before_flush",watch)
-        print("READY_NO_GL",empty,"DML_FLUSH",len(flush),"FULL_DB_DELTA",[],flush=True)
+        logger.info('%s %s %s %s %s %s', "READY_NO_GL", empty, "DML_FLUSH", len(flush), "FULL_DB_DELTA", [])
         a=req("POST","/personal-advances",json={"advancer_name":"合成A","amount":"123.45","advance_date":"2026-04-10","debit_account_code":"4001","description":"A合成原单"}).json()["entity_id"]
         b=req("POST","/personal-advances",aid=22,json={"advancer_name":"合成B","amount":"87.65","advance_date":"2026-04-10","debit_account_code":"4001","description":"B合成原单"}).json()["entity_id"]
         prior=snapshot()
@@ -111,7 +110,7 @@ def _synthetic_child():
                         answer=await call("list_collectable_advances")
                         assert answer["ok"] and answer["result"]==expected,(answer,expected)
                         assert snapshot()==prior
-                        print("REAL_STDIO_PARITY",aid,answer["result"]["ledger_state"],"FULL_DB_DELTA",[],flush=True)
+                        logger.info('%s %s %s %s %s', "REAL_STDIO_PARITY", aid, answer["result"]["ledger_state"], "FULL_DB_DELTA", [])
         asyncio.run(stdio())
         def project_cost(aid,amount,day):
             pr=req("POST","/projects",aid=aid,json={"name":"合成归集"+str(aid),"status":"active"}).json()["data"]["id"]
@@ -135,7 +134,7 @@ def _synthetic_child():
         invalid=req("GET",f"/projects/{pa}/cost-entries",status=None)
         assert invalid.status_code>=400 and invalid.json()["error"]["code"]=="LEDGER_OWNERSHIP_UNRESOLVED"
         assert snapshot()==prior and "2026-05-19" not in invalid.text
-        print("HISTORICAL_FOREIGN_VOUCHER_REJECT",invalid.status_code,"FULL_DB_DELTA",[],flush=True)
+        logger.info('%s %s %s %s', "HISTORICAL_FOREIGN_VOUCHER_REJECT", invalid.status_code, "FULL_DB_DELTA", [])
         # Real owner-generated attachment from this test; no direct references outside this owned workspace.
         orig=req("POST","/personal",json={"type":"expense","amount":"88","category":"餐饮","date":"2026-04-10","description":"合成原流水"}).json()
         attachment=req("POST","/upload/image",data={"business_type":"personal","record_id":orig["id"]},files={"file":("synthetic.png",PNG,"image/png")}).json()
@@ -154,7 +153,7 @@ def _synthetic_child():
         prior=snapshot()
         req("DELETE",f"/personal/{orig['id']}",status=404)
         assert snapshot()==prior and sha(file.read_bytes())==digest
-        print("STALE_ID_KEEP_FILE",digest,flush=True)
+        logger.info('%s %s', "STALE_ID_KEEP_FILE", digest)
         original=DeletePersonalTransactionHandler.handle
         def fail_after_flush(self,cmd,db):
             assert original(self,cmd,db)
@@ -165,15 +164,16 @@ def _synthetic_child():
             req("DELETE",f"/personal/{corrected['id']}",status=500)
             assert snapshot()==prior and sha(file.read_bytes())==digest
         finally:DeletePersonalTransactionHandler.handle=original
-        print("AFTER_FLUSH_ROLLBACK_KEEP_FILE",digest,flush=True)
+        logger.info('%s %s', "AFTER_FLUSH_ROLLBACK_KEEP_FILE", digest)
         req("DELETE",f"/personal/{corrected['id']}")
         with database.SessionLocal() as db:
             assert db.get(models.PersonalTransaction,corrected["id"]).is_reversed
         assert sha(file.read_bytes())==digest
-        print("SUCCESS_SOFT_DELETE_RETAINS_AUDIT_ORIGINAL",digest,flush=True)
+        logger.info('%s %s', "SUCCESS_SOFT_DELETE_RETAINS_AUDIT_ORIGINAL", digest)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if sys.argv[1:] == ["--synthetic-child"]:
         _synthetic_child()
     else:

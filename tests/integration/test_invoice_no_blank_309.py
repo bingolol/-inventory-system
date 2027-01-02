@@ -172,10 +172,10 @@ class TestManualInvoiceNoBlank:
             _assert_blank_rejected(response)
         assert _residual_counts() == before
 
-    def test_manual_update_rejects_blank_invoice_no(self, client):
+    def test_manual_update_rejects_blank_invoice_no(self, client, db):
         invoice_no = _uniq("UPD-BASE")
         from tests.integration.test_invoice_update import _create_manual_invoice
-        invoice_id = _create_manual_invoice(client, invoice_no=invoice_no)
+        invoice_id = _create_manual_invoice(client, db=db, invoice_no=invoice_no)
 
         for blank in ("", "   "):
             response = client.put(f"/api/invoices/{invoice_id}",
@@ -193,7 +193,7 @@ class TestManualInvoiceNoBlank:
         pytest.param("trim", True, id="首尾空白被归一"),
         pytest.param("keep", False, id="未传票号保持原值"),
     ])
-    def test_manual_update_invoice_no_semantics(self, client, put_body, expect_renamed):
+    def test_manual_update_invoice_no_semantics(self, client, put_body, expect_renamed, db):
         """PUT 更新票号的两条语义：给了就归一后写入，没给就保持原值。
 
         「给了」这一档的入参带首尾空白，验证 `strip()`；「没给」这一档只改 notes，
@@ -201,7 +201,7 @@ class TestManualInvoiceNoBlank:
         """
         invoice_no = _uniq("UPD-BASE")
         from tests.integration.test_invoice_update import _create_manual_invoice
-        invoice_id = _create_manual_invoice(client, invoice_no=invoice_no)
+        invoice_id = _create_manual_invoice(client, db=db, invoice_no=invoice_no)
 
         if expect_renamed:
             renamed = _uniq("UPD-TRIM")
@@ -279,11 +279,11 @@ class TestQuickInvoiceNoSentinel:
         assert response.status_code == 200, response.text
         assert response.json()["data"]["invoice_no"] == invoice_no
 
-    def test_manual_update_rejects_sentinel_invoice_no(self, client):
+    def test_manual_update_rejects_sentinel_invoice_no(self, client, db):
         """PUT 把票号改成「无票」被拒绝，原票号保持不变。"""
         invoice_no = _uniq("UPD-SENT")
         from tests.integration.test_invoice_update import _create_manual_invoice
-        invoice_id = _create_manual_invoice(client, invoice_no=invoice_no)
+        invoice_id = _create_manual_invoice(client, db=db, invoice_no=invoice_no)
 
         response = client.put(f"/api/invoices/{invoice_id}",
                               json={"invoice_no": "无票"}, headers=_headers())

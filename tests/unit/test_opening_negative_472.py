@@ -15,7 +15,7 @@ from test_support import command_session as command_fixtures
 import models
 from commands.base import dispatch
 from commands.finance_commands import CreateOpeningBalance
-from crud.finance.opening_balances import opening_ledger_entries
+from domain.opening_entries import opening_ledger_entries
 from errors import BusinessError, ErrorCode
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount

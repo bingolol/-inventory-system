@@ -492,8 +492,11 @@ async function createExpenseWithAttachment(payload, apiScope, scope){
   const attachment=expenseDraftAttachment.value,current=attachmentScope.capture()
   const request_id = attempt.reserve()
   const result = await createExpenseWithConfirm({ ...payload, request_id }, apiScope, valid)
-  const id=result?.entity_type==='expense'?result.entity_id:null
-  if (!id || result.data?.request_id !== request_id) throw new Error('费用回执待核，请勿重复录入')
+  const id=result?.entity_id
+  if (result?.success !== true || result.operation !== 'create' || result.entity_type !== 'expense' ||
+      !Number.isSafeInteger(id) || id <= 0 || result.data?.id !== id ||
+      result.data?.account_id !== Number(scope.api._boundAccountId) ||
+      result.data?.request_id !== request_id) throw new Error('费用回执待核，请勿重复录入')
   if (!valid()) return result
   if(attachment)await bindDraftAfterSave(attachment,'expense',id,attachmentScope,current)
   if (valid()) attempt.acknowledge()

@@ -3,6 +3,7 @@
 order_type='sale' | 'purchase' 区分销售/采购类型。
 类型专有逻辑委托给 _sale.py / _purchase.py。
 """
+from services.order_reads import load_order
 
 from utils.dataclass_compat import dataclass
 from datetime import datetime
@@ -16,7 +17,6 @@ from ._return_request import return_request_identity, read_return_replay, valida
 from ._return_impact import RETURN_IMPACT
 from ._invoice_order_impact import INVOICE_ORDER_IMPACT,validate_invoice_order
 from ._lifecycle_impact import CANCEL_IMPACT, DRAFT_IMPACT, CONFIRM_IMPACT, validate_cancel, validate_draft, validate_confirm, _no_audit
-from crud.orders import get_purchase_order, get_sale_order
 from enums import OrderCancelCashHandling, OrderStatus, ORDER_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import reads, writes
@@ -34,19 +34,6 @@ def validate_order_update(data):
                             data={"status": "删除", "action": "同时修改单据"})
 
 
-def _load_order(db, account_id, order_type, order_id):
-    """按订单类型取单据；不存在时抛 ORDER_NOT_FOUND（比价 guard 共用）。"""
-    if order_type == "sale":
-        order, label = get_sale_order(db, account_id, order_id), "销售单"
-    elif order_type == "purchase":
-        order, label = get_purchase_order(db, account_id, order_id), "采购单"
-    else:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": f"未知订单类型: {order_type}"})
-    if not order:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                            data={"order_type": label, "order_id": order_id})
-    return order, label
 
 
 def _order_business_date(cmd, db):
@@ -54,7 +41,7 @@ def _order_business_date(cmd, db):
     if cmd.order_type not in ("sale", "purchase"):
         return None
     if type(cmd).__name__=="CancelOrder" and cmd.reversal_date is not None:return cmd.reversal_date
-    order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+    order, _ = load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
     return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
 
 
@@ -160,6 +147,7 @@ class CreateOrderHandler(CommandHandler):
                 items=cmd.items, purchase_date=cmd.business_date,
                 supplier_id=cmd.supplier_id, total_price=cmd.total_price,
                 tax_amount=cmd.tax_amount, payment_method=cmd.payment_method,
+                payment_status=cmd.payment_status,
                 inventory_account_code=cmd.inventory_account_code or None,
                 notes=cmd.notes, image_url=cmd.image_url,
                 auto_generated_from=cmd.auto_generated_from,source_invoice_id=cmd.source_invoice_id,
@@ -306,7 +294,7 @@ class DeleteOrderHandler(CommandHandler):
                 order_id=cmd.order_id, delete=True,
             )
         elif cmd.order_type == "purchase":
-            order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+            order, _ = load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
             if order.status == OrderStatus.SUSPENDED:
                 # #83：挂起单据从未入账，删除会丢掉审计轨迹；只能取消或到期确认。
                 raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
@@ -359,7 +347,7 @@ class UpdateOrderItemsHandler(CommandHandler):
     @writes(PurchaseOrder.total_price_l1)
     @writes(PurchaseOrder.tax_amount_l1)
     def handle(self, cmd: UpdateOrderItems, db: Any) -> Any:
-        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+        order, _ = load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
         if not cmd.items and (cmd.status not in (None, OrderStatus.CANCELLED) or any(
                 value is not None for value in (cmd.supplier_id, cmd.payment_method, cmd.notes, cmd.total_price))):
             raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
@@ -419,7 +407,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
     @reads(Product.track_inventory_l3)
     @writes(PurchaseOrder.inventory_account_code_l3)
     def handle(self, cmd: UpdateOrderFields, db: Any) -> Any:
-        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+        order, _ = load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
         _guard_manual_status_write(order, cmd.status, db=db)
         if cmd.status is not None and cmd.status != order.status:
             has_fields = any(value is not None for value in (
@@ -476,7 +464,7 @@ class RestoreOrder(Command):
 @register(RestoreOrder)
 class RestoreOrderHandler(CommandHandler):
     def handle(self, cmd: RestoreOrder, db: Any) -> Any:
-        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+        order, _ = load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
         raise BusinessError(code=ErrorCode.ORDER_NOT_EDITABLE, data={"order_no": order.order_no})
 
 
@@ -491,8 +479,10 @@ class ConfirmSuspendedOrder(Command):
     business_date_field = _order_business_date
     period_closed_action = "确认挂起订单"
     order_type: str
+    # Pending and suspended confirmations have different authorization paths.
+    # The caller must state the actual expected source state explicitly.
+    expected_state: str
     order_id: int = 0
-    expected_state: str = OrderStatus.SUSPENDED
 
 
 @register(ConfirmSuspendedOrder)
@@ -500,7 +490,7 @@ class ConfirmSuspendedOrderHandler(CommandHandler):
     @reads(Product.track_inventory_l3)
     def handle(self, cmd: ConfirmSuspendedOrder, db: Any) -> Any:
         if cmd.expected_state == OrderStatus.PENDING:
-            order,_=_load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
+            order,_=load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
             return OrderLifecycle.confirm_draft(db,cmd.account_id,cmd.operator,order,cmd.order_type)
         return OrderLifecycle.confirm_suspended_order(
             db=db, account_id=cmd.account_id, operator=cmd.operator,

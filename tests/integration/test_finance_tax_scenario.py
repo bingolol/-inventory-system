@@ -1,38 +1,56 @@
 """财务税务实际场景测试 — 模拟一个完整季度的记账与申报链路
 
 场景:小规模纳税人 2026 Q2
-  1. 采购带进项专票 → 认证 → 进项税额
+  1. 真实期初库存1000×10与采购进项专票 → 如实记录认证（小规模不抵扣）
   2. 销售开销项发票 → 销项税额
-  3. 季度增值税申报 → 销项-进项抵扣,应纳税额正确
+  3. 季度增值税系统测算 → 销项票税额与小规模普票免征分开核实
   4. 所得税预缴计算 → 小微优惠(利润≤300万,实际税负5%)
   5. 会计预检查 → 发票金额/增值税/所得税 校验闭环
   6. 资产负债表平衡校验
 """
 import pytest
 from decimal import Decimal
-from database import SessionLocal
-from models import Account, Invoice
-from factories import ensure_test_product
-from helpers import get_account_id, uniq
+from models import Account, Invoice, Inventory, StockMove, PurchaseOrder
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from factories import api_create_product, api_create_opening_stock, api_create_supplier, api_create_customer
+from helpers import get_account_id, make_headers, uniq
+from services.accounting_periods import get_ledger
+from errors import ErrorCode
+from account_codes import INVENTORY_GOODS, PAID_IN_CAPITAL
 
 
-def _account_taxpayer_type(aid):
-    db = SessionLocal()
-    try:
-        acc = db.query(Account).filter(Account.id == aid).first()
-        return acc.taxpayer_type_l3 if acc else "small_scale"
-    finally:
-        db.close()
+def _input_invoice(db, aid):
+    db.expire_all()
+    return db.query(Invoice).filter_by(account_id=aid, direction="in", invoice_type="special").one()
+
+
+def _inventory(db, aid, pid):
+    db.expire_all()
+    return db.query(Inventory).filter_by(account_id=aid, product_id=pid).one()
 
 
 @pytest.mark.integration
 class TestFullTaxScenario:
     """完整季度记账+申报场景"""
 
-    def test_01_create_input_special_invoice(self, client):
-        """采购环节:录入进项专票(13%)→ 待认证"""
+    def test_01_create_input_special_invoice(self, client, db):
+        """真实期初存货与采购进项专票(13%)：保留原1000件、10元成本。"""
         aid = get_account_id()
-        pid = ensure_test_product(aid)
+        headers = make_headers(account_id=aid)
+        assert db.get(Account, aid).taxpayer_type_l3 == "small_scale"
+        pid, _ = api_create_product(client, headers, purchase_price="10.00", sale_price="20.00")
+        api_create_opening_stock(client, headers, [(pid, 1000, Decimal("10.00"))], date="2026-01-01")
+        opening = _inventory(db, aid, pid)
+        assert opening.quantity_l4 == 1000 and opening.total_value_l4 == Decimal("10000.00")
+        assert opening.average_cost_l4 == Decimal("10.00")
+        ledger_id = get_ledger(db, aid).id
+        opening_move = db.query(AccountMove).filter_by(ledger_id=ledger_id, source_type="opening_balance", state="posted").one()
+        opening_lines = db.query(AccountMoveLine, LedgerAccount.code).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == opening_move.id, LedgerAccount.ledger_id == ledger_id).all()
+        assert any(code == INVENTORY_GOODS and line.debit_l2 == Decimal("10000.00") for line, code in opening_lines)
+        assert any(code == PAID_IN_CAPITAL and line.credit_l2 == Decimal("10000.00") for line, code in opening_lines)
+        supplier_id, _ = api_create_supplier(client, headers, name="供应商甲")
         r = client.post("/api/invoices/quick", json={
 
             "certification_status": 'n_a',
@@ -42,8 +60,8 @@ class TestFullTaxScenario:
             "counterparty_name": "供应商甲", "seller_name": "供应商甲", "buyer_name": "本公司",
             "issue_date": "2026-04-15",
             "business_date": "2026-04-15",
-            "purchase_order_action": "auto_create",
-            "payment_method": "company",
+            "purchase_order_action": "auto_create", "purpose": "resale",
+            "payment_method": "company", "partner_id": supplier_id,
             "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.13"}],
         }, headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 200, r.text
@@ -51,39 +69,47 @@ class TestFullTaxScenario:
         assert Decimal(str(data["amount_without_tax"])) == Decimal("10000.00")
         assert Decimal(str(data["tax_amount"])) == Decimal("1300.00")
         assert data["certification_status"] == "n_a"
+        invoice = _input_invoice(db, aid)
+        assert invoice.amount_with_tax_l1 == Decimal("11300.00")
+        assert invoice.related_order_type == "purchase_order"
+        order = db.query(PurchaseOrder).filter_by(account_id=aid, id=invoice.related_order_id).one()
+        assert order.supplier_id == supplier_id and order.total_price_l1 == Decimal("11300.00")
+        assert len(order.items) == 1 and order.items[0].product_id == pid
+        inbound = _inventory(db, aid, pid)
+        assert inbound.quantity_l4 == 1001 and inbound.total_value_l4 == Decimal("21300.00")
 
-    def test_02_certify_input_invoice(self, client):
-        """认证进项专票 → 可抵扣"""
+    def test_02_certify_input_invoice(self, client, db):
+        """如实登记进项专票认证事实；小规模身份不因此取得进项抵扣。"""
         aid = get_account_id()
-        db = SessionLocal()
-        try:
-            inv = db.query(Invoice).filter(
-                Invoice.account_id == aid,
-                Invoice.direction == "in",
-                Invoice.invoice_type == "special",
-            ).order_by(Invoice.id.desc()).first()
-            inv_id = inv.id
-        finally:
-            db.close()
-        r = client.post(f"/api/invoices/{inv_id}/certify",
-                        json={"certification_date": "2026-04-15"},
-                        headers={"X-Account-ID": str(aid), "X-Operator": "user"})
+        inv = _input_invoice(db, aid)
+        inv_id = inv.id
+        original = (inv.invoice_no, inv.amount_without_tax_l1, inv.tax_amount_l1, inv.amount_with_tax_l1, inv.related_order_id)
+        url = f"/api/invoices/{inv_id}/certify"
+        headers = make_headers(account_id=aid)
+        r = client.post(url, json={"certification_date": "2026-04-15"}, headers=headers)
         assert r.status_code == 200, r.text
-        # 只断 200 时，认证状态没变也能绿：回查落库结果
-        db2 = SessionLocal()
-        try:
-            db2.expire_all()
-            refreshed = db2.query(Invoice).filter(Invoice.id == inv_id).first()
-            assert refreshed.certification_status_l3 == "certified", \
-                refreshed.certification_status_l3
-            assert refreshed.certification_date_l3 is not None, "认证日期未落库"
-        finally:
-            db2.close()
+        refreshed = _input_invoice(db, aid)
+        assert refreshed.certification_status_l3 == "certified", refreshed.certification_status_l3
+        assert refreshed.certification_date_l3 is not None, "认证日期未落库"
+        assert str(refreshed.certification_date_l3)[:10] == "2026-04-15"
+        assert (refreshed.invoice_no, refreshed.amount_without_tax_l1, refreshed.tax_amount_l1,
+                refreshed.amount_with_tax_l1, refreshed.related_order_id) == original
+        moves = tuple(db.execute(AccountMove.__table__.select().order_by(AccountMove.id)).all())
+        assert client.post(url, json={"certification_date": "2026-04-15"}, headers=headers).status_code == 200
+        changed = client.post(url, json={"certification_date": "2026-04-16"}, headers=headers)
+        assert changed.status_code == 403, changed.text
+        assert changed.json()["error"]["code"] == ErrorCode.READONLY_DATA.value
+        assert str(_input_invoice(db, aid).certification_date_l3)[:10] == "2026-04-15"
+        assert tuple(db.execute(AccountMove.__table__.select().order_by(AccountMove.id)).all()) == moves
 
-    def test_03_create_output_invoice(self, client):
-        """销售环节:开销项发票(1%征收率)→ 销项税额"""
+    def test_03_create_output_invoice(self, client, db):
+        """销售环节:开销项发票(1%征收率)→ 销项税额; 使用实际同一批采购存货。"""
         aid = get_account_id()
-        pid = ensure_test_product(aid)
+        purchase = db.query(PurchaseOrder).filter_by(account_id=aid, id=_input_invoice(db, aid).related_order_id).one()
+        assert len(purchase.items) == 1
+        pid = purchase.items[0].product_id
+        assert _inventory(db, aid, pid).quantity_l4 == 1001
+        customer_id, _ = api_create_customer(client, make_headers(account_id=aid), name="客户乙")
         r = client.post("/api/invoices/quick", json={
 
             "certification_status": 'n_a',
@@ -93,7 +119,7 @@ class TestFullTaxScenario:
             "counterparty_name": "客户乙", "seller_name": "本公司", "buyer_name": "客户乙",
             "issue_date": "2026-05-20",
             "business_date": "2026-05-20",
-            "sale_order_action": "auto_create",
+            "sale_order_action": "auto_create", "partner_id": customer_id,
             "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.01"}],
         }, headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 200, r.text
@@ -102,6 +128,11 @@ class TestFullTaxScenario:
         assert data["related_order_id"] is not None
         assert Decimal(str(data["amount_without_tax"])) == Decimal("10000.00")
         assert Decimal(str(data["tax_amount"])) == Decimal("100.00")
+        db.expire_all()
+        stock = db.query(StockMove).filter_by(account_id=aid, product_id=pid,
+               source_type="sale_order", source_id=data["related_order_id"]).one()
+        assert stock.quantity_l1 == -1 and abs(stock.total_cost_l2) == Decimal("21.28")
+        assert _inventory(db, aid, pid).quantity_l4 == 1000
 
     def test_04_quarterly_vat_report(self, client):
         """季度增值税申报 → 销项税额正确汇总"""
@@ -115,6 +146,10 @@ class TestFullTaxScenario:
         # 类内 DB 受控，场景外无其他数据源：精确值断言（#122）
         assert Decimal(str(report["output_tax_l1"])) == Decimal("100.00")
         assert Decimal(str(report["output_total"])) == Decimal("10000.00")
+        # 合成进项票的票面税额1300保持原样，但小规模不享受进项抵扣；
+        # 法定普票免征测算为零，不把票面销项100虚构成已申报/已缴款事实。
+        assert Decimal(str(report["input_tax_l1"])) == Decimal("0.00")
+        assert Decimal(str(report["tax_payable"])) == Decimal("0.00")
 
     def test_05_vat_check_endpoint_consistent(self, client):
         """会计预检查:增值税计算与引擎一致"""
@@ -184,7 +219,7 @@ class TestFullTaxScenario:
         assert report["quarter"] == 2
         # Q2 销项发票：不含税 10000（见 test_03_create_output_invoice）
         assert Decimal(str(report["total_revenue_l1"])) == Decimal("10000.00"), report
-        # 利润总额 9978.72（收入 10000 − 销项 100 相关成本等），
+        # 利润总额 9978.72（不含税收入10000 − 同源出库成本21.28），
         # 按 5% 小微优惠计：9978.72 × 5% = 498.94
         assert Decimal(str(report["gross_profit"])) == Decimal("9978.72"), report
         assert Decimal(str(report["tax_amount"])) == Decimal("498.94"), report

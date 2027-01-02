@@ -1,4 +1,6 @@
 """已确认业务的写入编排，由收件命令调用，事务由外层统一管理。"""
+
+from enums import PaymentMethod, PaymentStatus
 from datetime import datetime
 from sqlalchemy.orm import Session
 from errors import BusinessError, ErrorCode
@@ -6,7 +8,9 @@ import models
 from commands.base import dispatch
 from commands.orders import CreateInvoice, CreateInvoiceWithFixedAsset
 from commands.personal_advance_commands import CreatePersonalAdvance
-from commands.cash_commands import CreatePayment, CreateReceipt, CreateExpense
+from commands.payment_commands import CreatePayment
+from commands.receipt_commands import CreateReceipt
+from commands.expense_commands import CreateExpense
 from schemas.expense import ExpenseCreate
 from schemas.payment import PaymentCreate
 from schemas.receipt import ReceiptCreate
@@ -46,14 +50,14 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
                 # 缺值在入口就报 INTAKE_FACTS_INCOMPLETE，这里不替它兜底
                 functional_category=f.functional_category,
                 amount=f.amount_with_tax, expense_date=datetime.combine(f.actual_date, datetime.min.time()),
-                payment_method='company', payment_status='unpaid',
+                payment_method=PaymentMethod.COMPANY, payment_status=PaymentStatus.UNPAID,
                 description=f.description or f'资料收件#{intake.id}')), db)
         order, kind, invoice = db.get(models.Expense, created['entity_id']), EntityType.EXPENSE.value, None
         if f.has_invoice:
             # 同上：费用票的垫付结算由 settlement 分支独立承载，票面按公司账套口径记账
             invoice = dispatch_invoice(CreateInvoice(**common_invoice, amount_without_tax=intake.amount_without_tax,
                 issue_date=intake.issue_date.date(), related_order_type=kind, related_order_id=order.id,
-                certification_status='pending' if intake.invoice_type == 'special' else 'n_a', items=[], payment_method='company'), db)
+                certification_status='pending' if intake.invoice_type == 'special' else 'n_a', items=[], payment_method=PaymentMethod.COMPANY), db)
     elif f.business_kind == EntityType.FIXED_ASSET.value:
         created = dispatch_invoice(CreateInvoiceWithFixedAsset(**common_invoice,
             issue_date=intake.issue_date.date().isoformat(), confirmed_business=confirmed,
@@ -98,7 +102,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         certification_status=('certified' if f.input_tax_deducted else 'pending') if f.business_kind == 'purchase' and intake.invoice_type == 'special' else 'n_a',
         # 采购/销售票同上：垫付结算是 settlement 维度事实（CreatePersonalAdvance），
         # 单据侧按公司账套口径 company 记账，个人垫付须显式传 private_advance 才改写
-        certification_date=f.input_tax_deduction_date if f.business_kind == 'purchase' else None, payment_method='company'), db)
+        certification_date=f.input_tax_deduction_date if f.business_kind == 'purchase' else None, payment_method=PaymentMethod.COMPANY), db)
         kind = EntityType.PURCHASE_ORDER.value if f.business_kind == 'purchase' else EntityType.SALE_ORDER.value
         order = db.get(models.PurchaseOrder if f.business_kind == 'purchase' else models.SaleOrder, invoice.related_order_id)
     refs = {'invoice_id': invoice.id if invoice else None, 'business_type': kind, 'business_id': order.id}
@@ -118,7 +122,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         when = datetime.combine(f.settlement_date, datetime.min.time())
         if f.business_kind == 'sale':
             result = dispatch(CreateReceipt(account_id=account_id, operator=operator,
-                data=ReceiptCreate(receipt_type='sale', receipt_date=when, receipt_method='company',
+                data=ReceiptCreate(receipt_type='sale', receipt_date=when, receipt_method=PaymentMethod.COMPANY,
                     **common)), db)
             refs['receipt_id'] = result['entity_id']
         else:
@@ -127,7 +131,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
             # 就是 0（A 类语义，登记在 utils.price.zero_if_absent），经该函数显式折 0。
             result = dispatch(CreatePayment(account_id=account_id, operator=operator,
                 data=PaymentCreate(payment_type=EntityType.EXPENSE.value if kind == EntityType.EXPENSE.value else 'purchase',
-                    payment_date=when, payment_method='company', withholding_tax_amount=zero_if_absent(None),
+                    payment_date=when, payment_method=PaymentMethod.COMPANY, withholding_tax_amount=zero_if_absent(None),
                     **common)), db)
             refs['payment_id'] = result['entity_id']
     # 收付款/垫付的实际子命令已经用同一事实源派生状态与审计；

@@ -108,6 +108,8 @@
           <strong>不会新建银行支出</strong>，银行余额与流水条数原样不动。<br>
           暂不分配到具体垫付单：垫付台账未还合计不变，这笔钱以待分配偿还款显式展示。
         </div>
+        <el-alert data-testid="unallocated-recipient-warning" type="warning" show-icon :closable="false"
+          title="收款归属待核">系统尚未核验实际收款人及代收授权。分配时请人工核对银行回单和垫付单；此提示不限制分配。</el-alert>
         <FormField label="说明" label-width="50px"><el-input v-model="repaymentDescription" type="textarea" :rows="2" maxlength="500" placeholder="选填，例如转账回单待核" /></FormField>
       </div>
       <template #footer><el-button @click="repaymentDialogVisible=false">取消</el-button><el-button type="primary" :loading="repaymentSubmitting" data-testid="submit-unallocated-repayment" :disabled="!liveAction(repaymentTx, 'create_unallocated_repayment')" @click="submitRepayment">生成凭证</el-button></template>

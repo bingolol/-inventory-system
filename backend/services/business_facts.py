@@ -13,7 +13,8 @@ from sqlalchemy import func
 
 import models
 from models_facts import BusinessFactRecord
-from enums import EVIDENCE_SOURCE_TYPE_LABELS
+from enums import (EVIDENCE_SOURCE_TYPE_LABELS, LABOR_ENGAGEMENT_CONFIRMED_VALUES,
+                   LaborEngagement, ProjectCostEntryType)
 from errors import BusinessError, ErrorCode
 from schemas.business_fact import FACT_VALUES
 from utils import Q2, end_of_day
@@ -157,7 +158,8 @@ def resolve_fact(fact_kind, derived, record):
         'source_label': SOURCE_TYPES[record.source_type], 'source_detail': record.source_detail,
         'basis': derived['basis'] if derived else None,
         'updated_at': record.updated_at.isoformat() if record.updated_at else None,
-        'confirmed': bool(record.confirmed), 'conflict': False,
+        'confirmed': (is_confirmed_labor_fact(record) if fact_kind == 'labor_engagement'
+                      else bool(record.confirmed)), 'conflict': False,
         'recorded': _recorded_detail(record), 'derived': derived,
     }
     if derived is not None and not _compatible(fact_kind, record.value, derived['value']):
@@ -241,8 +243,11 @@ def list_business_facts(db, account_id, as_of):
         raise BusinessError(code=ErrorCode.FACT_QUERY_FAILED)
 
 
-def validate_fact_input(db, account_id, *, subject_type, subject_id, fact_kind, value, source_type, source_detail):
+def validate_fact_input(db, account_id, *, subject_type, subject_id, fact_kind, value, source_type, source_detail, confirmed):
     """唯一人工事实输入校验，返回实际对象与已校验的字面值、依据。"""
+    if type(confirmed) is not bool:
+        raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID,
+                            data={'details': '必须明确是否已经核对确认，不替用户确认'})
     if subject_type not in SUBJECT_TYPES or fact_kind not in FACT_KINDS:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象类型或事实类型不在允许范围'})
     expected_subject = FACT_SUBJECT_TYPES[fact_kind]
@@ -262,6 +267,15 @@ def validate_fact_input(db, account_id, *, subject_type, subject_id, fact_kind, 
     subject, _ = _subject(db, account_id, subject_type, subject_id)
     if subject is None:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象不属于当前账本或不存在'})
+    if fact_kind == 'labor_engagement':
+        if subject.entry_type != ProjectCostEntryType.LABOR:
+            raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '用工性质只能记录在人工归集行'})
+        project = db.query(models.Project.id).filter(
+            models.Project.id == subject.project_id, models.Project.account_id == account_id).first()
+        if project is None:
+            raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '原人工归集行项目归属不明'})
+        if confirmed and value == LaborEngagement.PENDING:
+            raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '待核用工性质不能标为已确认'})
     return subject, value, source_detail
 
 
@@ -271,11 +285,21 @@ def recorded_fact(db, account_id, subject_type, subject_id, fact_kind):
                                                  subject_id=subject_id, fact_kind=fact_kind).one_or_none()
 
 
+def is_confirmed_labor_fact(record) -> bool:
+    """只认可实际记录、明确已确认、正式性质及已有依据；缺记录不是一个已确认值。"""
+    return (record is not None and record.confirmed is True
+            and record.value in LABOR_ENGAGEMENT_CONFIRMED_VALUES
+            and record.source_type in SOURCE_TYPES
+            and isinstance(record.source_detail, str)
+            and bool(record.source_detail.strip()))
+
+
 def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind, value,
-                source_type, source_detail, confirmed=True):
+                source_type, source_detail, confirmed):
     """写入或更正人工记录；同一事实只保留一个当前记录。"""
     _, value, source_detail = validate_fact_input(db, account_id, subject_type=subject_type, subject_id=subject_id,
-                                   fact_kind=fact_kind, value=value, source_type=source_type, source_detail=source_detail)
+                                   fact_kind=fact_kind, value=value, source_type=source_type,
+                                   source_detail=source_detail, confirmed=confirmed)
     row = recorded_fact(db, account_id, subject_type, subject_id, fact_kind)
     if row is None:
         row = BusinessFactRecord(account_id=account_id, subject_type=subject_type, subject_id=subject_id,
@@ -301,7 +325,7 @@ def fact_item(db, account_id, row, as_of):
 
 
 def recorded_value(db, account_id, subject_type, subject_id, fact_kind):
-    """当前人工记录的原始值；无记录返回 None（不推导、不猜）。
+    """当前人工记录原文；无记录返回 None（不推导、不猜），不可作为已确认判据。
 
     与 record_fact 同一唯一约束键（账本+对象+事实类型），读侧不另写第二套查询口径。
     """

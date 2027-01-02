@@ -3,20 +3,50 @@ import itertools
 
 import pytest
 
+import models
+from enums import PurchasePurpose, TaxpayerType, UrbanTaxRateTier
 from errors import BusinessError, ErrorCode
-from factories import api_create_opening_stock
+from factories import api_create_customer, api_create_opening_stock, api_create_product, api_create_supplier
 from helpers import get_account_id, get_entity_id, make_headers
-from mcp_server import tools
+from mcp_server import account_context, tools
 from models import Invoice, InvoiceIntake
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from test_support.auth import test_auth_headers as authenticated_test_headers
 
 _SEQ = itertools.count(1)
 
 
+@pytest.fixture(autouse=True)
+def _real_invoice_sources(client, db, monkeypatch):
+    """真实合成宿主登录与同账已存在往来方；不代替任何业务授权校验。"""
+    aid = get_account_id()
+    auth = authenticated_test_headers(account_id=aid, db=db)
+    headers = {**make_headers(account_id=aid), **auth}
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", auth["Authorization"].removeprefix("Bearer "))
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+    # 原测试每例重建物理账套；旧选择的数字ID即使相同也不继承账套代际。
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    customer, _ = api_create_customer(client, headers, name="契约交易方")
+    supplier, _ = api_create_supplier(client, headers, name="契约交易方")
+    db.expire_all()
+    assert db.query(models.Customer).filter_by(account_id=aid, id=customer, name="契约交易方").one()
+    assert db.query(models.Supplier).filter_by(account_id=aid, id=supplier, name="契约交易方").one()
+    db.rollback()
+
+
 def _set_account():
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                              "instance_id": identity["instance_id"]})
+    aid = get_account_id()
+    context = tools.get_connection_context({})
+    assert context["current_account"] is None
+    selected = next(book for book in context["accounts"] if book["id"] == aid)
+    result = tools.set_current_account({
+        "account_id": aid, "instance_id": context["identity"]["instance_id"],
+        "ledger_uid": selected["ledger_uid"],
+    })
+    assert result["current_account"]["id"] == aid
+    assert result["current_account"]["ledger_uid"] == selected["ledger_uid"]
 
 
 def _product(client):
@@ -47,6 +77,8 @@ def _body(product_id, direction, **overrides):
         "sale_order_action": "auto_create" if direction == "out" else None,
         "purchase_order_action": "auto_create" if direction == "in" else None,
     }
+    if direction == "in":
+        body["purpose"] = PurchasePurpose.RESALE
     body.update(overrides)
     return body
 
@@ -62,6 +94,8 @@ def _mcp_body(product_id, direction, **overrides):
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": 1000, "tax_rate": 0.01}],
     }
+    if direction == "in":
+        body["purpose"] = PurchasePurpose.RESALE
     body.update(overrides)
     return body
 
@@ -201,8 +235,6 @@ def test_mcp_post_failure_leaves_no_intake_draft(client, db, direction):
 
 @pytest.mark.parametrize("direction", ["in", "out"])
 def test_preview_checks_real_product_and_rolls_back(client, db, direction):
-    import models
-
     _set_account()
     missing = _mcp_body(987654321, direction, dry_run=True)
     assert _mcp_error(missing, direction).code == ErrorCode.PRODUCT_NOT_FOUND
@@ -297,3 +329,41 @@ def test_assistant_rejects_unsupported_invoice_line_fields(client, db):
     err = _mcp_error(body, "out")
     assert err.code == ErrorCode.INVOICE_FACE_INVALID and err.data["field"] == "items[0].original_invoice_item_id"
     assert db.query(Invoice).count() == 0
+
+
+def test_missing_and_foreign_product_have_same_error_and_zero_writes(client, db):
+    primary = get_account_id()
+    other = client.post("/api/accounts", headers=make_headers(account_id=primary), json={
+        "name": "合成外账商品", "code": f"PARITY-OTHER-{next(_SEQ)}",
+        "type": "company", "taxpayer_type": TaxpayerType.SMALL_SCALE,
+        "urban_tax_rate_tier": UrbanTaxRateTier.CITY,
+    })
+    assert other.status_code == 200, other.text
+    other_id = other.json()["id"]
+    foreign, _ = api_create_product(client, make_headers(account_id=other_id))
+    assert db.query(models.Product).filter_by(id=foreign, account_id=other_id).one()
+    _set_account()
+
+    tracked = (Invoice, InvoiceIntake, models.InvoiceItem, AccountMove, AccountMoveLine,
+               models.PurchaseOrder, models.PurchaseItem, models.SaleOrder, models.SaleItem,
+               models.StockMove, models.Inventory, models.DocumentSequence)
+
+    def facts():
+        db.rollback()
+        return {model.__tablename__: db.execute(model.__table__.select().order_by(model.id)).all()
+                for model in tracked}
+
+    for direction in ("in", "out"):
+        for product_id in (foreign, 987654321):
+            before = facts()
+            http = client.post("/api/invoices/quick", json=_body(product_id, direction),
+                               headers=make_headers(account_id=primary))
+            assert http.status_code == 404, http.text
+            assert _error(http)["code"] == ErrorCode.PRODUCT_NOT_FOUND.value, http.text
+            assert facts() == before
+            body = _mcp_body(product_id, direction)
+            for preview in (True, False):
+                error = _mcp_error(dict(body, dry_run=preview), direction)
+                assert error.code is ErrorCode.PRODUCT_NOT_FOUND, error.code
+                assert error.data["product_id"] == product_id
+                assert facts() == before

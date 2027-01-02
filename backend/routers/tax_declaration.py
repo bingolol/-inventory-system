@@ -7,21 +7,23 @@ from services.tax_declaration_versions import active_version
 from datetime import date, timedelta
 from typing import List
 from fastapi import APIRouter, Body, Depends, Query
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from database import get_db
 from account_dep import get_account_id, get_operator
 from enums import (
-    DECLARATION_TAX_TYPE_PATTERN, DECLARATION_TAX_TYPE_VALUES,
+    DECLARATION_TAX_TYPE_PATTERN, DECLARATION_TAX_TYPE_VALUES, VAT_PERIOD_DECLARATION_TAX_TYPES,
     PAYMENT_TAX_TYPE_PATTERN,
 )
-from errors import BusinessError, ErrorCode, legal_values_text
+from errors import BusinessError, ErrorCode
 from commands.base import dispatch
-from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge, DeclareIncomeTax
+from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge, DeclareIncomeTax, UpsertVatBusinessInfo
 from commands.tax_payment_registration_commands import (
     ConvertTaxPaymentRegistration, CorrectTaxPaymentRegistration, RegisterTaxPayment,
 )
-from crud.base import log_op, get_account
+from crud.base import get_account
+from crud.vat_business_info import VAT_INFO_FIELDS as _VAT_INFO_FIELDS
 from crud.finance import (
     list_vat_declarations,
     declarations_by_period,
@@ -33,6 +35,8 @@ from utils.period import (
     month_period_to_quarter, parse_period_bounds,
 )
 from models_finance import IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration
+from schemas.tax_declaration_versions import TaxDeclarationVersionListOut
+from schemas.action_receipts import TaxDeclarationWriteReceiptOut
 from schemas.finance import (
     SurchargeDeclarationOut,
     IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
@@ -48,7 +52,18 @@ from services.finance_entry import (
 router = APIRouter()
 
 
-@router.post("/declare", response_model=dict)
+def _declaration_receipt(result):
+    """The command may already be committed: an invalid receipt does not undo the record."""
+    try:
+        return TaxDeclarationWriteReceiptOut.model_validate({"ok": True, "data": result})
+    except ValidationError:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+            "reason_code": "tax_declaration_receipt_invalid",
+            "details": "实际申报回执的原版本编号未核实，请先读取实际历史，不要重复提交。",
+        }) from None
+
+
+@router.post("/declare", response_model=TaxDeclarationWriteReceiptOut)
 def declare_vat(
     body: dict = Body(...),
     force: bool = Query(False, description="覆盖已存在的 VAT 声明"),
@@ -75,10 +90,10 @@ def declare_vat(
         expected_current_id=request.expected_current_id,
         revision_reason=request.revision_reason,
     ), db)
-    return {"ok": True, "data": result}
+    return _declaration_receipt(result)
 
 
-@router.post("/surcharge-declaration", response_model=dict)
+@router.post("/surcharge-declaration", response_model=TaxDeclarationWriteReceiptOut)
 def declare_surcharge(
     body: dict = Body(...),
     account_id: int = Depends(get_account_id),
@@ -104,7 +119,7 @@ def declare_surcharge(
         declared_at=request.declared_at,
         source_evidence=request.source_evidence,
     ), db)
-    return {"ok": True, "data": result}
+    return _declaration_receipt(result)
 
 
 @router.get("/surcharge-declarations", response_model=List[SurchargeDeclarationOut])
@@ -119,7 +134,7 @@ def list_surcharge_declarations(
     return [SurchargeDeclarationOut.model_validate(row) for row in rows]
 
 
-@router.post("/income-tax-declaration", response_model=dict)
+@router.post("/income-tax-declaration", response_model=TaxDeclarationWriteReceiptOut)
 def declare_income_tax(
     body: dict = Body(...),
     force: bool = Query(False, description="覆盖已存在的所得税申报快照"),
@@ -153,10 +168,10 @@ def declare_income_tax(
         notes=request.notes,
         declared_at=request.declared_at,
     ), db)
-    return {"ok": True, "data": result}
+    return _declaration_receipt(result)
 
 
-@router.get("/declaration-versions", response_model=list[dict])
+@router.get("/declaration-versions", response_model=TaxDeclarationVersionListOut)
 def list_declaration_versions(
     period: str = Query(...), tax_type: str = Query(..., pattern=DECLARATION_TAX_TYPE_PATTERN),
     account_id: int = Depends(get_account_id), db: Session = Depends(get_db),
@@ -211,7 +226,7 @@ def _status_row(db: Session, account_id: int, tax_type: str, declaration: dict):
         "taxpayer_type": declaration["taxpayer_type"],
     })
     return (annotate_cycle_status(db, account_id, row, declaration)
-            if tax_type in ("vat", "surcharge") else row)
+            if tax_type in VAT_PERIOD_DECLARATION_TAX_TYPES else row)
 
 
 @router.get("/declaration-status", response_model=List[TaxDeclarationStatusOut])
@@ -466,13 +481,6 @@ def convert_payment_registration(
 
 # ── 业务信息表（公告 2026 年第 24 号，2027-01-01 起）──
 
-_VAT_INFO_FIELDS = (
-    "filing_item", "filing_frequency", "declaration_type", "consolidation",
-    "taxpayer_qualification", "business_types", "special_taxpayer_types",
-    "policy_types", "notes",
-)
-
-
 def _business_info_payload(record) -> dict:
     """把 ORM 行转成响应体，并标出未采集字段。"""
     missing = [name for name in _VAT_INFO_FIELDS if getattr(record, name, None) is None]
@@ -524,59 +532,9 @@ def upsert_business_info(
     db: Session = Depends(get_db),
 ):
     """录入/更新业务信息表。只写传入字段，未传的保持原值（不覆盖成默认）。"""
-    from crud.vat_business_info import upsert_business_info as _upsert
-    from enums import (
-        VAT_INFO_BUSINESS_TYPE_VALUES, VAT_INFO_CONSOLIDATION_VALUES,
-        VAT_INFO_DECLARATION_TYPE_VALUES, VAT_INFO_FILING_FREQUENCY_VALUES,
-        VAT_INFO_FILING_ITEM_VALUES, VAT_INFO_POLICY_TYPE_VALUES,
-        VAT_INFO_SPECIAL_TAXPAYER_VALUES,
-    )
-
-    # 枚举校验：取值必须来自 enums.py（G-33/G-34：不散写、不手拼清单）
-    scalar_rules = {
-        "filing_item": VAT_INFO_FILING_ITEM_VALUES,
-        "filing_frequency": VAT_INFO_FILING_FREQUENCY_VALUES,
-        "declaration_type": VAT_INFO_DECLARATION_TYPE_VALUES,
-        "consolidation": VAT_INFO_CONSOLIDATION_VALUES,
-    }
-    for field, allowed in scalar_rules.items():
-        value = body.get(field)
-        if value is not None and value not in allowed:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
-                "details": f"{field} 取值非法：{value!r}；"
-                           f"合法值：{legal_values_text(allowed)}"})
-
-    list_rules = {
-        "business_types": VAT_INFO_BUSINESS_TYPE_VALUES,
-        "special_taxpayer_types": VAT_INFO_SPECIAL_TAXPAYER_VALUES,
-        "policy_types": VAT_INFO_POLICY_TYPE_VALUES,
-    }
-    for field, allowed in list_rules.items():
-        value = body.get(field)
-        if value is None:
-            continue
-        if not isinstance(value, list):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
-                "details": f"{field} 必须是数组"})
-        illegal = [v for v in value if v not in allowed]
-        if illegal:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
-                "details": f"{field} 含非法取值：{illegal}；"
-                           f"合法值：{legal_values_text(allowed)}"})
-
-    payload = {k: v for k, v in body.items() if k in _VAT_INFO_FIELDS}
-    if "taxpayer_qualification" in body:
-        payload["taxpayer_qualification"] = body["taxpayer_qualification"]
-        payload["taxpayer_qualification_source"] = "manual"
-    if "taxpayer_qualification_effective_from" in body:
-        raw = body["taxpayer_qualification_effective_from"]
-        payload["taxpayer_qualification_effective_from"] = (
-            date.fromisoformat(raw) if raw else None)
-
-    record = _upsert(db, account_id, period, payload)
-    log_op(db, account_id, "upsert", "vat_business_info", record.id,
-           f"业务信息表录入: 属期={period}", operator=operator)
-    db.commit()
+    record = dispatch(UpsertVatBusinessInfo(
+        account_id=account_id, operator=operator, period=period, body=body,
+    ), db)
     return {"ok": True, "data": _business_info_payload(record)}
 
 

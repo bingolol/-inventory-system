@@ -17,6 +17,7 @@
 """
 
 from __future__ import annotations
+from services.project_transfer_facts import get_unclosed_project_entries, posted_entry_transfer_ids
 
 from datetime import datetime
 from decimal import Decimal
@@ -34,8 +35,7 @@ from commands.project_commands import (
     ConfirmProjectLaborEngagement, CreateProject, CreateProjectCostEntry, CreateProjectIssue,
 )
 from commands.project_transfer_commands import (
-    ReverseProjectCostTransfer, TransferProjectCost, get_unclosed_project_entries,
-    posted_entry_transfer_ids,
+    ReverseProjectCostTransfer, TransferProjectCost,
 )
 from database import get_db
 from domain.ledger_sign import signed_by_side
@@ -49,7 +49,7 @@ from routers._commands import dispatch_endpoint
 from schemas.project import (
     ProjectCostEntryCreate, ProjectCostTransferCreate, ProjectCostTransferReverse,
     ProjectUpdate,
-    ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm,
+    ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm, CollectableAdvancesOut,
 )
 from source_ref import SourceRef
 from utils import Q2, _d
@@ -84,8 +84,8 @@ def confirm_project_labor(
 ):
     """确认待核人工行的最终用工性质：只写业务事实与解锁结转，不改任何凭证。
 
-    只收正式性质（一次性劳务/长期雇佣）且判定依据必填；同值重复确认返回原结果，
-    已确认性质的改判走业务事实更正入口。
+    只收正式性质（一次性劳务/长期雇佣）且判定依据必填；同一已确认性质及原依据重试返回原结果，
+    已确认性质或依据的改动走业务事实更正入口。
     """
     return dispatch(ConfirmProjectLaborEngagement(
         account_id=account_id, operator=operator, entry_id=entry_id, data=data), db)
@@ -279,7 +279,7 @@ def list_projects(
     }
 
 
-@router.get('/collectable-advances')
+@router.get('/collectable-advances', response_model=CollectableAdvancesOut)
 def list_collectable_advances(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),

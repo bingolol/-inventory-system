@@ -85,8 +85,8 @@ def _assert_cause_pair(move: models.StockMove) -> None:
 def _seed_sale_outbound(eng, pid: int) -> None:
     """建一条采购入库 + 一条销售出库，给 reverse() 备好冲红基准与库存缓存行。"""
     eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9001,
-                move_date=_dt(1))
-    eng.outbound(ACCOUNT_ID, pid, 4, "sale_order", SALE_ORDER_ID, move_date=_dt(2))
+                operator="fixture-stock", move_date=_dt(1))
+    eng.outbound(ACCOUNT_ID, pid, 4, "sale_order", SALE_ORDER_ID, operator="fixture-stock", move_date=_dt(2))
 
 
 @pytest.fixture
@@ -110,7 +110,7 @@ def seeded(db):
 def test_传起因来源时两列等于传入值(seeded):
     db, pid, _other, eng = seeded
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID,
+                operator="fixture-stock", source_id_override=RETURN_ID,
                 cause_source_type=CAUSE_TYPE,
                 cause_source_id=CAUSE_ID,
                 move_date=_dt(3))
@@ -128,7 +128,7 @@ def test_传起因来源不扰动冲红基准查找与成本(seeded):
     """新参数只进新列：冲红基准仍按 (source_type, source_id) 找到原始流水，成本口径不变。"""
     db, pid, _other, eng = seeded
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID,
+                operator="fixture-stock", source_id_override=RETURN_ID,
                 cause_source_type=CAUSE_TYPE,
                 cause_source_id=CAUSE_ID,
                 move_date=_dt(3))
@@ -147,7 +147,7 @@ def test_传起因来源不扰动冲红基准查找与成本(seeded):
 def test_不传起因来源时两列为空_部分退货形状(seeded):
     db, _other, pid, eng = seeded
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID, move_date=_dt(3))
+                operator="fixture-stock", source_id_override=RETURN_ID, move_date=_dt(3))
     db.flush()
 
     rev = _reversal(db, pid)
@@ -161,7 +161,7 @@ def test_不传起因来源时两列为空_整单取消形状(seeded):
     """整单取消不传 source_id_override：ref_source_id 保持 None，source_id 仍是原单 ID。"""
     db, _other, pid, eng = seeded
     eng.reverse(ACCOUNT_ID, pid, 4, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                move_date=_dt(3))
+                operator="fixture-stock", move_date=_dt(3))
     db.flush()
 
     rev = _reversal(db, pid)
@@ -179,12 +179,12 @@ def test_传与不传时现有字段逐字段一致(seeded):
     """两个商品走同一 source_id 与同一 override：只有起因两列不同，其余逐字段相同。"""
     db, pid_with, pid_without, eng = seeded
     eng.reverse(ACCOUNT_ID, pid_with, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID,
+                operator="fixture-stock", source_id_override=RETURN_ID,
                 cause_source_type=CAUSE_TYPE,
                 cause_source_id=CAUSE_ID,
                 move_date=_dt(3))
     eng.reverse(ACCOUNT_ID, pid_without, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID,
+                operator="fixture-stock", source_id_override=RETURN_ID,
                 move_date=_dt(3))
     db.flush()
 
@@ -212,12 +212,12 @@ def test_起因来源两列必须同在或同不在(seeded):
     """
     db, pid_with, pid_without, eng = seeded
     eng.reverse(ACCOUNT_ID, pid_with, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID,
+                operator="fixture-stock", source_id_override=RETURN_ID,
                 cause_source_type=CAUSE_TYPE,
                 cause_source_id=CAUSE_ID,
                 move_date=_dt(3))
     eng.reverse(ACCOUNT_ID, pid_without, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID,
+                operator="fixture-stock", source_id_override=RETURN_ID,
                 move_date=_dt(3))
     db.flush()
 
@@ -241,7 +241,7 @@ def test_单边传入起因来源被拒绝(seeded, half_kwargs, provided, missin
     db, pid, _other, eng = seeded
     with pytest.raises(BusinessError) as exc:
         eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                    source_id_override=RETURN_ID, move_date=_dt(3), **half_kwargs)
+                    operator="fixture-stock", source_id_override=RETURN_ID, move_date=_dt(3), **half_kwargs)
 
     assert exc.value.code == ErrorCode.VALIDATION_ERROR, exc.value.data
     assert exc.value.data["provided"] == provided
@@ -259,7 +259,7 @@ def test_单边传入时不留半成品(seeded):
     for half_kwargs in ({"cause_source_type": CAUSE_TYPE}, {"cause_source_id": CAUSE_ID}):
         with pytest.raises(BusinessError):
             eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                        source_id_override=RETURN_ID, move_date=_dt(3), **half_kwargs)
+                        operator="fixture-stock", source_id_override=RETURN_ID, move_date=_dt(3), **half_kwargs)
     db.flush()
 
     assert db.query(models.StockMove).count() == moves_before, "被拒绝的调用留下了冲红流水"
@@ -270,11 +270,11 @@ def test_成对传入与都不传都不抛(seeded):
     """校验只拦单边：两种合法形状必须照常写入。"""
     db, pid_with, pid_without, eng = seeded
     eng.reverse(ACCOUNT_ID, pid_with, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID,
+                operator="fixture-stock", source_id_override=RETURN_ID,
                 cause_source_type=CAUSE_TYPE, cause_source_id=CAUSE_ID,
                 move_date=_dt(3))
     eng.reverse(ACCOUNT_ID, pid_without, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=RETURN_ID, move_date=_dt(3))
+                operator="fixture-stock", source_id_override=RETURN_ID, move_date=_dt(3))
     db.flush()
 
     assert _reversal(db, pid_with).cause_source_id == CAUSE_ID

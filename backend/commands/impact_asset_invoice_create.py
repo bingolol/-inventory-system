@@ -1,10 +1,12 @@
 """Joint blue invoice and asset purchase, exact actual invoice/PDF/asset/journal sources."""
 from dataclasses import replace
 from decimal import Decimal
+from types import SimpleNamespace
 
+from enums import AccountMoveState
 import models
 from account_codes import FIXED_ASSETS
-from commands.impact_bank import _day, observe_bank_posting
+from commands.impact_journal import journal_day as _day, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -19,11 +21,22 @@ SOURCE=EntityType.FIXED_ASSET_PURCHASE.value
 
 
 def _resolve(cmd,db,scope):
-    from commands.orders._invoice import prepare_asset_invoice,asset_invoice_journal_source
-    from commands.orders._invoice_impact import invoice_insert_permits
-    from engine_journal import JournalEngine
+    from services.asset_invoice_facts import prepare_asset_invoice,asset_invoice_journal_source
+    from commands.orders._invoice_impact import invoice_insert_permits, _valid_cert_date
+    from services.journal_layout import JournalLayoutBuilder
     prepared=prepare_asset_invoice(cmd,db)
     issue=prepared["issue_date"]; day=_day(prepared["business_date"])
+    # Use the exact certification facts the handler will persist, including
+    # those derived from confirmed intake data rather than raw command fields.
+    certification_day = _valid_cert_date(SimpleNamespace(
+        direction=cmd.direction, invoice_type=cmd.invoice_type, issue_date_l1=issue,
+        **prepared["certification"],
+    ))
+    dates = {issue, day}
+    if certification_day is not None:
+        dates.add(certification_day)
+    # The command declares the full resolved plan dates to the common
+    # dispatcher gate, including this independently derived certification day.
     invoice=list(invoice_insert_permits(cmd,db,scope,day=issue))
     for index,permit in enumerate(invoice):
         if permit.name=="invoice_link":
@@ -41,10 +54,10 @@ def _resolve(cmd,db,scope):
         WritePermit("asset_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=("asset",),
             expected_attrs=(("entity_type",ASSET),("action","create")),min_count=1,max_count=1)]
     payload=asset_invoice_journal_source(cmd,prepared)
-    layout=JournalEngine(db).asset_purchase_layout(payload,FIXED_ASSETS)
+    layout=JournalLayoutBuilder(db).asset_purchase_layout(payload,FIXED_ASSETS)
     permits.extend(journal_plan(db,scope,day,EntityType.FIXED_ASSET_PURCHASE,payload,source_type=SOURCE,
         source_slot="asset",partner_slots={EntityType.FIXED_ASSET.value:"asset"},built_layout=layout))
-    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({issue,day}),tuple(permits),
+    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset(dates),tuple(permits),
                       frozenset({"asset",EntityType.INVOICE.value,"voucher"}))
 
 
@@ -56,7 +69,7 @@ def _actual(db,scope,asset_id,invoice_id=None):
         related_order_id=asset_id,is_red_invoice=False)
     invoices=query.all()
     moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=SOURCE,source_id=asset_id,
-        state="posted",is_reversal=False).all()
+        state=AccountMoveState.POSTED,is_reversal=False).all()
     if asset is None or len(invoices)!=1 or len(moves)!=1 or (invoice_id is not None and invoices[0].id!=invoice_id):
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"联合资产发票、实际卡片及原购置凭证来源不唯一或归属不一致"})
     return asset,invoices[0],moves[0]
@@ -82,7 +95,7 @@ def _observe(db,records,scope):
                         and r.get("after",{}).get("entity_type") in (EntityType.FIXED_ASSET.value,ASSET))
     common=tuple(r for r in records if r not in invoices and r not in asset_records)
     iw,ie=observe_invoice_effects(db,invoices,scope)
-    writes,failures=observe_bank_posting(db,common,scope,source_models={SOURCE:(models.FixedAsset,ASSET)},
+    writes,failures=observe_journal_posting(db,common,scope,source_models={SOURCE:(models.FixedAsset,ASSET)},
         audit_targets={"fixed_asset":ASSET},partner_models={"fixed_asset":(models.FixedAsset,ASSET),
                                                             "supplier":(models.Supplier,"suppliers")})
     writes,failures=list(writes)+list(iw),list(failures)+list(ie)

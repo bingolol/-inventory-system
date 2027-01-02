@@ -209,7 +209,8 @@ class Test业务入口拦截:
 
     def test_invoice_commands引用enforce_rules(self):
         """CreateInvoiceHandler / ReverseInvoiceHandler 应调用 enforce_rules"""
-        from commands.orders._invoice import CreateInvoiceHandler, ReverseInvoiceHandler
+        from commands.orders._invoice import CreateInvoiceHandler
+        from commands.orders._invoice_reversal import ReverseInvoiceHandler
         import inspect
 
         create_src = inspect.getsource(CreateInvoiceHandler.handle)

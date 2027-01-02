@@ -1,19 +1,25 @@
 """红字发票行级校验：逐行金额、原蓝票行关联、累计红冲上限、待核状态。"""
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
+from hashlib import sha256
+import json
 from typing import Optional
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 import models
 from domain.line_tax import LineTax, summarize_lines
 from errors import BusinessError, ErrorCode
-from services.accounting_periods import is_period_closed, period_label
+from services.accounting_periods import get_ledger, is_period_closed, period_label
 from utils import Q2
 from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE
 from operation_result import EntityType
-from enums import (CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType, RED_INVOICE_CHANGE_TYPES)
+from enums import (AccountMoveState, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType, InvoiceDirection, RED_INVOICE_CHANGE_TYPES)
 
+
+CERTIFIED_INPUT_REVIEW_REASON = "原进项发票已认证/抵扣，红冲前需核对税务状态"
 
 RED_LINE_EXEMPT_ORDER_TYPES = (EntityType.FIXED_ASSET.value, EntityType.EXPENSE.value)
 
@@ -23,6 +29,24 @@ def _d(value) -> Decimal:
         return Decimal("0")
     return value if isinstance(value, Decimal) else Decimal(str(value))
 
+
+def sale_original_cost(db, account_id, order, item):
+    move = db.query(models.StockMove).filter(
+        models.StockMove.account_id == account_id,
+        models.StockMove.source_type == EntityType.SALE_ORDER.value,
+        models.StockMove.source_id == order.id,
+        models.StockMove.product_id == item.product_id,
+        models.StockMove.quantity_l1 < 0,
+    ).order_by(models.StockMove.id).first()
+    if move:
+        return abs(_d(move.total_cost_l2))
+    order_item = next((it for it in order.items if it.product_id == item.product_id), None)
+    if order_item and order_item.unit_cost_l2 is not None:
+        return (abs(_d(order_item.unit_cost_l2)) * abs(_d(order_item.quantity_l1))).quantize(Q2, rounding=ROUND_HALF_UP)
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": f"找不到原销售锁定成本: 商品 {item.product_id}"},
+    )
 
 def _q(value) -> Decimal:
     return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
@@ -52,6 +76,125 @@ def related_order(db: Session, account_id: int, invoice):
     return None
 
 
+def require_red_invoice_order_link(original_invoice, order_type, order_id):
+    """A red invoice may omit its redundant business link, never select a different original.
+
+    The reference is optional evidence; the actual original blue invoice remains
+    the sole authority for the business document that a red invoice can affect.
+    """
+    if original_invoice.is_red_invoice is not False:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "红字发票必须指向实际原蓝票，不能以另一张红票为原件。"})
+    if order_type is None and order_id is None:
+        return
+    if (not order_type or type(order_id) is not int or order_id <= 0
+            or (order_type, order_id) != (original_invoice.related_order_type, original_invoice.related_order_id)):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "红字发票附带的业务关联必须与实际原蓝票的原单类型及编号完全一致；不能关联其他单据。",
+            "original_invoice_id": original_invoice.id,
+        })
+
+
+@dataclass(frozen=True)
+class PostedOrderAllowance:
+    invoice_id: int
+    invoice_no: str
+    booked_date: date
+    amount: Decimal | None
+
+
+def _posted_control_amount(db, ledger_id, *, source_type, source_id, move_type, day,
+                           control, partner_id, partner_type, debit, amount, as_of):
+    from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+
+    if day is None or amount is None or amount <= 0 or partner_id is None:
+        return None
+    moves = db.query(AccountMove).filter_by(
+        ledger_id=ledger_id, source_type=source_type, source_id=source_id,
+        state=AccountMoveState.POSTED, is_reversal=False,
+    ).all()
+    if len(moves) != 1 or moves[0].move_type != move_type or moves[0].date_l1 != day:
+        return None
+    reversal = db.query(AccountMove.id).filter_by(
+        reversed_entry_id=moves[0].id, is_reversal=True, state=AccountMoveState.POSTED,
+    )
+    if as_of is not None:
+        reversal = reversal.filter(or_(AccountMove.date_l1.is_(None), AccountMove.date_l1 <= as_of))
+    lines = db.query(AccountMoveLine, LedgerAccount).join(
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+    ).filter(AccountMoveLine.move_id == moves[0].id, LedgerAccount.code == control).all()
+    if len(lines) != 1 or reversal.first():
+        return None
+    line, subject = lines[0]
+    actual, opposite = (line.debit_l2, line.credit_l2) if debit else (line.credit_l2, line.debit_l2)
+    if (subject.ledger_id != ledger_id or line.partner_id != partner_id
+            or line.partner_type != partner_type or opposite != 0 or actual != amount):
+        return None
+    return actual
+
+
+def posted_order_allowances(db: Session, account_id: int, order, *, purchase: bool,
+                            as_of: date | None = None) -> tuple[PostedOrderAllowance, ...]:
+    """Posted zero-quantity red adjustments belonging to this actual original order.
+
+    A booked red allowance has no return allocation or stock reversal. The
+    actual original blue relation and unique same-ledger order and adjustment
+    control lines certify its amount; a booked but inconsistent source remains visible
+    with an unknown amount. Draft red invoices are not financial adjustments.
+    """
+    from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE
+
+    if order.account_id != account_id:
+        raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={
+            "field": "original_order", "field_label": "原订单所属账套",
+        })
+    order_kind = EntityType.PURCHASE_ORDER.value if purchase else EntityType.SALE_ORDER.value
+    return_kind = EntityType.PURCHASE_RETURN.value if purchase else EntityType.SALE_RETURN.value
+    direction = InvoiceDirection.IN if purchase else InvoiceDirection.OUT
+    control = ACCOUNTS_PAYABLE if purchase else ACCOUNTS_RECEIVABLE
+    partner_id = order.supplier_id if purchase else order.customer_id
+    partner_type = EntityType.SUPPLIER.value if purchase else EntityType.CUSTOMER.value
+    invoice = models.Invoice
+    blue_ids = {identity for (identity,) in db.query(invoice.id).filter_by(
+        account_id=account_id, related_order_type=order_kind, related_order_id=order.id,
+        direction=direction, is_red_invoice=False)}
+    query = db.query(invoice).filter(
+        invoice.account_id == account_id, invoice.direction == direction,
+        invoice.is_red_invoice.is_(True), invoice.change_type_l1 == InvoiceChangeType.ALLOWANCE,
+        invoice.booked_date_l1.isnot(None),
+        or_(invoice.related_original_invoice_id.in_(blue_ids),
+            and_(invoice.related_order_type == order_kind, invoice.related_order_id == order.id)),
+    )
+    if as_of is not None:
+        query = query.filter(invoice.booked_date_l1 <= as_of)
+    reds = query.order_by(invoice.id).all()
+    if not reds:
+        return ()
+    ledger = get_ledger(db, account_id)
+    original_day = _as_date(order.purchase_date_l1 if purchase else order.sale_date_l1)
+    original_amount = None
+    if ledger is not None:
+        original_amount = _posted_control_amount(db, ledger.id, source_type=order_kind,
+            source_id=order.id, move_type=order_kind, day=original_day, control=control,
+            partner_id=partner_id, partner_type=partner_type, debit=not purchase,
+            amount=order.total_price_l1, as_of=as_of)
+    results = []
+    for red in reds:
+        amount = None
+        relation = (red.related_order_type, red.related_order_id)
+        if (original_amount is not None and original_day <= red.booked_date_l1
+                and red.related_original_invoice_id in blue_ids
+                and relation in ((None, None), (order_kind, order.id))
+                and red.amount_with_tax_l1 is not None and red.amount_with_tax_l1 < 0
+                and red.items and all(row.quantity_l1 == 0 for row in red.items)):
+            amount = _posted_control_amount(db, ledger.id, source_type=EntityType.INVOICE.value,
+                source_id=red.id, move_type=return_kind, day=red.booked_date_l1, control=control,
+                partner_id=partner_id, partner_type=partner_type, debit=purchase,
+                amount=-red.amount_with_tax_l1, as_of=as_of)
+        results.append(PostedOrderAllowance(red.id, red.invoice_no, red.booked_date_l1, amount))
+    return tuple(results)
+
+
 def prior_red_totals(db: Session, account_id: int, original_invoice_id: int,
                      original_item_id: int, exclude_invoice_id: Optional[int] = None) -> dict:
     query = db.query(models.InvoiceItem).join(
@@ -73,13 +216,30 @@ def prior_red_totals(db: Session, account_id: int, original_invoice_id: int,
     }
 
 
-def item_red_summary(db: Session, item) -> dict:
-    reds = db.query(models.InvoiceItem).join(
+def _invalid_red_summary_source():
+    raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+        "details": "红字发票原件与本账原蓝票或原票行不一致，请先核对原始关联。"})
+
+
+def item_red_summary(db: Session, item, *, invoice) -> dict:
+    if item.invoice_id != invoice.id or invoice.is_red_invoice:
+        _invalid_red_summary_source()
+    linked = db.query(
+        models.InvoiceItem, models.Invoice.account_id,
+        models.Invoice.related_original_invoice_id, models.Invoice.is_red_invoice,
+    ).join(
         models.Invoice, models.InvoiceItem.invoice_id == models.Invoice.id
     ).filter(
         models.InvoiceItem.original_invoice_item_id == item.id,
         models.Invoice.booked_date_l1.isnot(None),
     ).all()
+    # A legacy dangling/cross-book relation must not influence this book's
+    # remaining amounts. Reject rather than silently omit it and allow a second
+    # adjustment against an uncertain original.
+    if any(account != invoice.account_id or original != invoice.id or not is_red
+           for _, account, original, is_red in linked):
+        _invalid_red_summary_source()
+    reds = [row for row, _, _, _ in linked]
     applied_qty = sum((abs(_d(row.quantity_l1)) for row in reds), Decimal("0"))
     applied_net = sum((abs(_d(row.total_price_l1)) for row in reds), Decimal("0"))
     applied_tax = sum((abs(_d(row.tax_amount_l1)) for row in reds), Decimal("0"))
@@ -116,9 +276,30 @@ def invoice_red_summary(db: Session, invoice) -> dict:
     is_red = invoice.is_red_invoice
     if is_red:
         original_no = None
+        original = None
         if invoice.related_original_invoice_id:
-            original = db.get(models.Invoice, invoice.related_original_invoice_id)
-            original_no = original.invoice_no if original else None
+            original = db.query(models.Invoice).filter_by(
+                id=invoice.related_original_invoice_id,
+                account_id=invoice.account_id,
+                is_red_invoice=False,
+            ).first()
+            if original is None:
+                _invalid_red_summary_source()
+            original_no = original.invoice_no
+        # The row reference must agree with the same real blue invoice as
+        # the header. A legacy red with no row links remains a whole-invoice
+        # historical record; never infer missing line identities.
+        line_ids = {row.original_invoice_item_id for row in invoice.items
+                    if row.original_invoice_item_id is not None}
+        if line_ids:
+            if original is None:
+                _invalid_red_summary_source()
+            owned_ids = {row[0] for row in db.query(models.InvoiceItem.id).filter(
+                models.InvoiceItem.id.in_(line_ids),
+                models.InvoiceItem.invoice_id == original.id,
+            ).all()}
+            if owned_ids != line_ids:
+                _invalid_red_summary_source()
         return {
             "red_status": "effective" if invoice.booked_date_l1 else "draft",
             "original_invoice_id": invoice.related_original_invoice_id,
@@ -335,7 +516,7 @@ def prepare_red_invoice(
 
     if original_invoice.related_order_type in RED_LINE_EXEMPT_ORDER_TYPES:
         if original_invoice.direction == "in" and original_invoice.certification_status_l3 == "certified":
-            pending_reasons.append("原进项发票已认证/抵扣，红冲前需核对税务状态")
+            pending_reasons.append(CERTIFIED_INPUT_REVIEW_REASON)
         if _has_declared_vat(db, account_id, original_invoice.issue_date_l1):
             pending_reasons.append("原发票所属期间已有增值税申报，红冲前需核对申报状态")
         reason = _original_period_pending_reason(db, account_id, original_date, change_type)
@@ -361,7 +542,7 @@ def prepare_red_invoice(
             pending_reasons.append(
                 "原蓝票/原订单有多行，红字票没有行明细，无法逐行关联原票行")
         if original_invoice.direction == "in" and original_invoice.certification_status_l3 == "certified":
-            pending_reasons.append("原进项发票已认证/抵扣，红冲前需核对税务状态")
+            pending_reasons.append(CERTIFIED_INPUT_REVIEW_REASON)
         if _has_declared_vat(db, account_id, original_invoice.issue_date_l1):
             pending_reasons.append("原发票所属期间已有增值税申报，红冲前需核对申报状态")
         reason = _original_period_pending_reason(db, account_id, original_date, change_type)
@@ -487,7 +668,7 @@ def prepare_red_invoice(
         )
 
     if original_invoice.direction == "in" and original_invoice.certification_status_l3 == "certified":
-        pending_reasons.append("原进项发票已认证/抵扣，红冲前需核对税务状态")
+        pending_reasons.append(CERTIFIED_INPUT_REVIEW_REASON)
     if _has_declared_vat(db, account_id, original_invoice.issue_date_l1):
         pending_reasons.append("原发票所属期间已有增值税申报，红冲前需核对申报状态")
     reason = _original_period_pending_reason(db, account_id, original_date, change_type)
@@ -513,3 +694,158 @@ def prepare_red_invoice(
         "review_reason": "；".join(pending_reasons),
         "normalized_lines": normalized,
     }
+
+
+def _review_block(red, reason):
+    return BusinessError(ErrorCode.RED_INVOICE_REVIEW_REQUIRED, data={
+        "invoice_no": red.invoice_no, "reason": reason})
+
+
+def _review_original(db, account_id, red):
+    original = db.query(models.Invoice).filter_by(
+        account_id=account_id, id=red.related_original_invoice_id,
+        is_red_invoice=False).one_or_none()
+    if (not red.is_red_invoice or red.account_id != account_id or original is None
+            or red.direction != InvoiceDirection.IN or original.direction != InvoiceDirection.IN
+            or original.certification_status_l3 != "certified" or original.invoice_type != "special"
+            or red.invoice_type != original.invoice_type):
+        raise _review_block(red, "仅实际同账已认证进项专票及它的已登记红票可作本税务复核")
+    require_red_invoice_order_link(original, red.related_order_type, red.related_order_id)
+    return original
+
+
+def _review_fingerprint(original, red):
+    """Bind the audit to immutable, exact ticket facts, not a client status flag."""
+    def facts(invoice):
+        fields = ("id", "account_id", "invoice_no", "invoice_code", "direction", "invoice_type",
+                  "related_original_invoice_id", "related_order_type", "related_order_id",
+                  "certification_status_l3", "certification_date_l3", "issue_date_l1",
+                  "change_type_l1", "change_date_l1", "original_business_date_l1",
+                  "amount_without_tax_l1", "tax_amount_l1", "amount_with_tax_l1")
+        line_fields = ("id", "product_id", "original_invoice_item_id", "quantity_l1",
+                       "unit_price_l1", "tax_rate_l1", "total_price_l1", "tax_amount_l1",
+                       "amount_with_tax_l1")
+        return {**{k: getattr(invoice, k) for k in fields},
+                "lines": [{k: getattr(line, k) for k in line_fields}
+                          for line in sorted(invoice.items, key=lambda line: line.id)]}
+    payload = json.dumps({"original": facts(original), "red": facts(red)},
+                         sort_keys=True, ensure_ascii=False, default=str)
+    return sha256(payload.encode("utf-8")).hexdigest()
+
+
+def require_certified_review_facts(db, account_id, red):
+    """Read-only proof: only the sole certification review reason is removable.
+
+    Use the same persisted line, source and allocation facts as posting. No
+    supplied replacement rows, status flag, or asserted amount is authority.
+    """
+    from policy.business_date import as_business_date, require_business_date_reached
+    from services.purchase_effective_basis import effective_purchase_basis
+    from services.return_allocation import prepare_return
+    from enums import OrderStatus
+    original = _review_original(db, account_id, red)
+    order = related_order(db, account_id, original)
+    if (red.booked_date_l1 is not None or red.is_reversed or original.is_reversed
+            or original.related_order_type != EntityType.PURCHASE_ORDER.value or order is None
+            or order.status != OrderStatus.COMPLETED):
+        raise _review_block(red, "未入账红票必须有真实已过账原采购及未冲尽原蓝票")
+    if red.change_type_l1 not in (InvoiceChangeType.RETURN, InvoiceChangeType.CORRECTION):
+        raise _review_block(red, "认证进项折让的实际累计税额尚待核，不能由人工状态复核解除")
+    if not red.items or not original.items:
+        raise _review_block(red, "必须保留真实逐行红票和原票行，不能仅以整票金额确认")
+    if any(value is None for value in (original.issue_date_l1, original.certification_date_l3,
+            red.issue_date_l1, order.purchase_date_l1, red.original_business_date_l1,
+            red.change_date_l1, red.amount_without_tax_l1, red.tax_amount_l1, red.amount_with_tax_l1)):
+        raise _review_block(red, "原票、认证、原业务、实际变更日期或票面金额缺证")
+    day = as_business_date(red.issue_date_l1)
+    order_day = as_business_date(order.purchase_date_l1)
+    change_day = as_business_date(red.change_date_l1)
+    require_business_date_reached(day)
+    if (as_business_date(original.issue_date_l1) > day
+            or as_business_date(original.certification_date_l3) > day
+            or as_business_date(red.original_business_date_l1) != order_day
+            or not order_day <= change_day <= day):
+        raise _review_block(red, "原业务、实际红票、变更和认证日期不一致")
+    if is_period_closed(db, account_id, day):
+        raise BusinessError(ErrorCode.PERIOD_CLOSED, data={"period": period_label(day), "action": "复核红票"})
+    if _has_declared_vat(db, account_id, original.certification_date_l3) or _has_declared_vat(db, account_id, day):
+        raise _review_block(red, "实际认证或红票所属期已有增值税申报，须正式核对申报版本")
+    original_rows = {line.id: line for line in original.items}
+    rows = []
+    for line in red.items:
+        source = original_rows.get(line.original_invoice_item_id)
+        if (source is None or source.product_id != line.product_id
+                or any(getattr(row, field) is None for row in (source, line)
+                       for field in ("quantity_l1", "unit_price_l1", "tax_rate_l1",
+                                     "total_price_l1", "tax_amount_l1", "amount_with_tax_l1"))
+                or source.quantity_l1 <= 0 or line.quantity_l1 < 0):
+            raise _review_block(red, "实际原红票行、数量、价税字段必须完整且同商品")
+        rows.append({"original_invoice_item_id": source.id, "product_id": line.product_id,
+                     "quantity": line.quantity_l1, "unit_price": line.unit_price_l1,
+                     "tax_rate": line.tax_rate_l1, "amount_without_tax": line.total_price_l1,
+                     "tax_amount": line.tax_amount_l1, "amount_with_tax": line.amount_with_tax_l1})
+    prepared = prepare_red_invoice(db, account_id=account_id, original_invoice=original,
+        items=rows, header_net=red.amount_without_tax_l1, header_tax=red.tax_amount_l1,
+        header_gross=red.amount_with_tax_l1, change_type=red.change_type_l1,
+        change_date=red.change_date_l1, original_business_date=red.original_business_date_l1,
+        exclude_invoice_id=red.id)
+    if (prepared["review_reason"] != CERTIFIED_INPUT_REVIEW_REASON
+            or prepared["review_status"] != "pending"):
+        raise _review_block(red, prepared["review_reason"] or "尚有实际税务复核范围以外的待核事实")
+    effective = effective_purchase_basis(db, account_id, order, as_of=day)
+    if (not effective["vat"] or effective["tax_invoice"].id != original.id):
+        raise _review_block(red, "实际有效进项税凭证与此原认证发票不一致")
+    order_items = {item.product_id: item for item in order.items}
+    for line in red.items:
+        item = order_items.get(line.product_id)
+        actual = effective["lines"].get(line.product_id)
+        if item is None or actual is None:
+            raise _review_block(red, "实际红票商品没有同账原采购价税来源")
+        if line.quantity_l1 <= 0:
+            raise _review_block(red, "必须有实际退货/更正正数量")
+        allocation = prepare_return(db, account_id=account_id,
+            order_type=EntityType.PURCHASE_ORDER.value, order_id=order.id,
+            product_id=line.product_id, return_type=EntityType.INVOICE.value,
+            return_date=day, quantity=line.quantity_l1, original_quantity=item.quantity_l1,
+            original_cost=actual["cost"], original_tax=actual["tax"])
+        if (allocation.current_cost != abs(line.total_price_l1)
+                or allocation.current_tax != abs(line.tax_amount_l1)
+                or allocation.current_cost + allocation.current_tax != abs(line.amount_with_tax_l1)):
+            raise _review_block(red, "实际累计退货成本、进项税额和红票逐行价税不一致")
+    return original
+
+
+def certified_review_evidence(db, scope, red):
+    """An approved status alone is never a tax review receipt."""
+    original = _review_original(db, scope.account_id, red)
+    fingerprint = _review_fingerprint(original, red)
+    rows = db.query(models.OperationLog).filter_by(account_id=scope.account_id,
+        entity_type=EntityType.INVOICE.value, entity_id=red.id, operation="update").all()
+    proofs = [row.business_source for row in rows if isinstance(row.business_source, dict)
+              and row.business_source.get("kind") == "certified_red_review"]
+    if len(proofs) != 1:
+        raise _review_block(red, "未找到唯一实际人工税务复核记录")
+    proof = proofs[0]
+    if (red.review_status_l1 != "confirmed" or not red.review_reason_l1
+            or not proof.get("reviewer_user_id") or proof.get("ledger_uid") != scope.ledger_uid
+            or proof.get("basis") != red.review_reason_l1
+            or proof.get("original_invoice_id") != original.id or proof.get("red_invoice_id") != red.id
+            or proof.get("fingerprint") != fingerprint):
+        raise _review_block(red, "人工税务复核依据与当前原红票实际事实不一致")
+    return proof
+
+
+def prepare_certified_review(db, scope, red, reason):
+    if scope.session_kind != "browser" or not scope.authenticated_user_id:
+        raise _review_block(red, "必须由实际登录的用户在前台人工复核")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+        raise _review_block(red, "必须填写非空实际核对认证及税务状态依据")
+    if red.review_status_l1 != "pending":
+        raise _review_block(red, "仅仍待核的实际原红票可以新作税务复核")
+    if red.review_reason_l1 != CERTIFIED_INPUT_REVIEW_REASON:
+        raise _review_block(red, "原红票仍有其他待核原因，必须按原业务核对，不能以税务复核解除")
+    original = require_certified_review_facts(db, scope.account_id, red)
+    return {"kind": "certified_red_review", "basis": reason.strip(),
+            "original_invoice_id": original.id, "red_invoice_id": red.id,
+            "ledger_uid": scope.ledger_uid, "reviewer_user_id": scope.authenticated_user_id,
+            "fingerprint": _review_fingerprint(original, red)}

@@ -1,5 +1,5 @@
 """通过公开报表入口验证期间与分类明细。"""
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from test_support.ledger_binding import discovered_test_selection
@@ -108,18 +108,48 @@ def test_confirmed_inventory_classes_and_bank_interest_are_not_fixed_zero(client
     assert income[19]['period_move_ids']
 
 
-def test_report_without_accounting_ledger_has_missing_values_not_zero(client):
-    account = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构待初始化公司', 'code': 'REPORT-NO-LEDGER'}, headers=headers())
-    assert account.status_code == 200, account.text
+def test_report_without_accounting_ledger_has_missing_values_not_zero(client, db):
+    from crud.base import create_account
+    from finance_integration import get_existing_ledger
+
+    # Only the separate synthetic history fixture may represent a legacy
+    # account without GL. The real CreateAccount command now initializes GL.
+    legacy = create_account(db, name='虚构历史未初始化公司', type='company',
+        code='REPORT-NO-LEDGER', taxpayer_type='small_scale', urban_tax_rate_tier='city',
+        initial_effective_date=date(2026, 1, 1))
+    db.commit()
+    aid = legacy.id
+    assert get_existing_ledger(db, aid) is None
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
         params={'report_type': 'quarterly', 'date': '2026-09-30'},
-        headers=make_headers(operator='user', account_id=account.json()['id']))
+        headers=make_headers(operator='user', account_id=aid))
     assert response.status_code == 200, response.text
     data = response.json()
     assert data['precheck']['ready'] is False
     assert any(issue['code'] == 'ledger_missing' for issue in data['precheck']['issues'])
     assert data['balance_sheet'][0]['end_amount'] is None
     assert data['income_statement'][0]['period_amount'] is None
+    db.expire_all()
+    assert get_existing_ledger(db, aid) is None  # read cannot secretly initialize GL
+
+
+def test_fresh_initialized_account_has_known_zero_reports(client, db):
+    from finance_integration import get_existing_ledger
+
+    created = client.post('/api/accounts', json={"type": "company", "taxpayer_type": "small_scale",
+        "urban_tax_rate_tier": "city", "name": "虚构新建公司", "code": "REPORT-EMPTY-LEDGER",
+        "initial_effective_date": "2026-01-01"}, headers=headers())
+    assert created.status_code == 200, created.text
+    aid = created.json()['id']
+    assert get_existing_ledger(db, aid) is not None
+    response = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'},
+        headers=make_headers(operator='user', account_id=aid))
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert not any(issue['code'] == 'ledger_missing' for issue in report['precheck']['issues'])
+    assert report['balance_sheet'][0]['end_amount'] == 0
+    assert report['income_statement'][0]['period_amount'] == 0
 
 
 def test_opening_inventory_without_breakdown_is_pending_instead_of_guessed_goods(client):
@@ -177,8 +207,21 @@ def test_year_opening_includes_opening_journal_but_not_first_day_business_or_dup
     assert data['precheck']['ready'] is True, data['precheck']
 
 
-def test_assistant_reads_same_report_and_pending_issues_as_software(client):
-    from mcp_server import tools
+def test_assistant_reads_same_report_and_pending_issues_as_software(client, db, monkeypatch):
+    from collections import defaultdict
+    from instance_identity import get_runtime_identity
+    from mcp_server import account_context, tools
+    from routers import auth
+    from test_support.auth import ensure_test_admin, login_test_mcp_host
+
+    # Restore process environment and actual selection on exit, not an auth bypass.
+    monkeypatch.delenv("INVENTORY_MCP_ACCESS_TOKEN", raising=False)
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    monkeypatch.setattr(auth, "_login_attempts", defaultdict(list))
+    ensure_test_admin(db, account_id=get_account_id())
+    login_test_mcp_host(client, get_runtime_identity()["instance_id"])
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     args = {'report_type': 'quarterly', 'date': '2026-09-30'}

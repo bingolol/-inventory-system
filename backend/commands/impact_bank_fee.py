@@ -6,13 +6,13 @@ from domain.pre_commit_scope import IMPACT_FRAME_KEY
 from errors import BusinessError, ErrorCode
 from models_bank import BankReconciliation
 from services.bank_fee_source import actual_fee_source, require_unposted_fee, fee_receipt, KIND
+from commands.bank_reconciliation_observations import fee_parent_sources
 
 CHILD="PostReconciliationFee"
 
 
 def _parent_plan(cmd,db,scope):
-    from commands.bank_reconcile import _fee_parent_sources
-    rec, pending, _existing = _fee_parent_sources(cmd,db)
+    rec, pending, _existing = fee_parent_sources(cmd,db)
     ref=RowRef("bank_reconciliations",rec.id);slots=frozenset({"reconciliation"})
     if not pending:
         return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),(),slots,

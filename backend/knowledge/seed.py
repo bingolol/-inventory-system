@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from enums import KnowledgeRuleStatus
 from knowledge.coverage import build_coverage, validate_coverage
 from knowledge.resolver import load_records
 from knowledge.spec import Catalog, CatalogError, GapSpec, RuleSpec
@@ -206,7 +207,7 @@ def check_catalog(db, catalog: Catalog) -> list[str]:
                                           check_supersedes=not missing_previous))
     expected_keys = {spec.key for spec in catalog.rules}
     for row in rules:
-        if row.status == 'active' and (row.rule_id, row.version) not in expected_keys:
+        if row.status == KnowledgeRuleStatus.ACTIVE and (row.rule_id, row.version) not in expected_keys:
             problems.append(f'数据库多出 active 规则版本 {row.rule_id} v{row.version}')
     gap_rows = db.query(KnowledgeRuleGap).all()
     gap_map = {(gap.target_type, gap.target_key, gap.scope_key): gap for gap in gap_rows}
@@ -268,11 +269,11 @@ def apply_catalog(db, catalog: Catalog) -> dict:
             KnowledgeRuleLink.rule_version_id == row.id).all()
         problems = _diff(row, spec, existing_sources, existing_links,
                          _resolve_supersedes(db, spec))
-        if problems and row.status in ('active', 'superseded', 'retired'):
+        if problems and row.status in (KnowledgeRuleStatus.ACTIVE, KnowledgeRuleStatus.SUPERSEDED, KnowledgeRuleStatus.RETIRED):
             closable = {'status 不一致', 'effective_to 不一致'}
             # 关闭 active 版本还多一项约定要求的摘卡差异（见下方分支注释）。
             closable_with_card_removal = closable | {'learning_card 不一致'}
-            if (row.status == 'active' and spec.status == 'active'
+            if (row.status == KnowledgeRuleStatus.ACTIVE and spec.status == KnowledgeRuleStatus.ACTIVE
                     and set(problems) == {'来源不一致'}
                     and _only_url_source_change(existing_sources, spec.sources)):
                 _replace_sources_links(db, row, spec)
@@ -287,7 +288,7 @@ def apply_catalog(db, catalog: Catalog) -> dict:
                 row.updated_at = datetime.now()
                 counts['updated'] += 1
                 continue
-            if row.status == 'active' and spec.status in ('superseded', 'retired'):
+            if row.status == KnowledgeRuleStatus.ACTIVE and spec.status in (KnowledgeRuleStatus.SUPERSEDED, KnowledgeRuleStatus.RETIRED):
                 if set(problems) <= closable or (
                         # 关闭 active 版本时，「学习卡只挂 active 版本」的约定
                         # （tests/unit/test_knowledge_rules_37.py）要求把该版本的学习卡

@@ -43,6 +43,14 @@ def bootstrap_db(db):
 
 
 @pytest.fixture(scope="module")
+def signed_transaction_ledger(db, bootstrap_db):
+    """命令事务测试使用真实测试登录，不以 operator 字符串冒充授权。"""
+    from test_support.command_session import signed_in
+    with signed_in(db, 1):
+        yield db
+
+
+@pytest.fixture(scope="module")
 def client(db):
     from main import app
     app.dependency_overrides[get_db] = lambda: db

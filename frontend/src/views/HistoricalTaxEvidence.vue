@@ -66,22 +66,25 @@
 
 <script setup>
 import FlowGuidance from '../components/FlowGuidance.vue'
-import { nextTick, reactive, ref } from 'vue'
+import { nextTick, reactive, ref, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import taxEvidenceApi from '../api/historicalTaxEvidence'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
-import { useAccountStore } from '../stores/account'
+import { createLedgerScope } from '../utils/ledgerScope'
+import { readHistoricalTaxEvidencePage } from '../utils/taxReadFacts'
 import { formatDate, formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 
-const store = useAccountStore()
+const authority=createLedgerScope()
 const rows = ref([])
 const editing = ref(false), saving = ref(false), loading = ref(false), error = ref(''), formError = ref('')
 const formRef = ref(null)
-let generation = 0
+let generation = 0, alive=true, draftScope=null, listedScope=null
+onBeforeUnmount(()=>{alive=false;generation++})
+const same=scope=>alive&&authority.same(scope)
 const paymentNatureLabels = { tax: '正税', late_fee: '滞纳金', other: '其他', unknown: '待核' }
 const blank = () => ({ record_type: 'payment', tax_name: '', payment_nature: 'unknown', period_start: '', period_end: '', amount: '', reported_date: '', payer_date: '', payer_name: '', payer_basis: '', source_reference: '', source_position: '', verification_status: 'pending', notes: '', supersedes_id: null })
 const form = reactive(blank())
@@ -112,6 +115,9 @@ const rules = {
 const { page, pageSize, total, onCurrentChange, onSizeChange, resetPage, setTotal } = usePagination({ defaultPageSize: 50, onPageChange: load })
 
 function newRecord() {
+  const scope=authority.capture()
+  if(!scope.verified||!scope.writable)return
+  draftScope=scope
   Object.assign(form, blank())
   formError.value = ''
   editing.value = true
@@ -119,11 +125,14 @@ function newRecord() {
 }
 
 function cancelEdit() {
+  draftScope=null
   editing.value = false
   formError.value = ''
 }
 
 function correct(row) {
+  if(!same(listedScope)||!listedScope.writable||!rows.value.includes(row))return
+  draftScope=listedScope
   const next = blank()
   for (const key of Object.keys(next)) if (key in row && key !== 'supersedes_id') next[key] = row[key] ?? ''
   Object.assign(form, next, { notes: '', supersedes_id: row.id })
@@ -133,29 +142,35 @@ function correct(row) {
 }
 
 async function load() {
-  const account = store.currentAccountId, run = ++generation
-  rows.value = []; setTotal(0); error.value = ''; loading.value = true
-  if (!account) { loading.value = false; return }
+  const scope=authority.capture(),run=++generation,limit=pageSize.value,skip=(page.value-1)*limit
+  rows.value = []; setTotal(0); listedScope=null; error.value = ''; loading.value = true
+  if(!scope.verified){error.value='证据记录读取失败：账套身份待核。';loading.value=false;return}
   try {
-    const result = await taxEvidenceApi.getHistoricalTaxEvidence({ skip: (page.value - 1) * pageSize.value, limit: pageSize.value }, { _boundAccountId: account })
-    if (run === generation && account === store.currentAccountId) { rows.value = result.items; setTotal(result.total) }
+    const result=await taxEvidenceApi.getHistoricalTaxEvidence({skip,limit},scope.api)
+    if(run===generation&&same(scope)){
+      const page=readHistoricalTaxEvidencePage(result,scope.api._boundAccountId,skip,limit)
+      rows.value=page.items;setTotal(page.total);listedScope=scope
+    }
   } catch (e) {
-    handleError(e, { defaultMsg: '证据记录读取失败，请检查连接后重试。', feedback: 'silent' })
-    if (run === generation && account === store.currentAccountId) error.value = '证据记录读取失败，请检查连接后重试。'
-  } finally { if (run === generation) loading.value = false }
+    if(run===generation&&same(scope)){
+      handleError(e,{defaultMsg:'证据记录读取失败，请检查连接后重试。',feedback:'silent'})
+      error.value='证据记录读取失败，请检查连接后重试。'
+    }
+  } finally { if(run===generation&&same(scope))loading.value=false }
 }
 
 async function save() {
   formError.value = ''
-  const account = store.currentAccountId
-  if (!account) { formError.value = '请先选择账本'; return }
+  const scope=draftScope
+  if(!same(scope)||!scope.writable){formError.value='请先核实本账套和授权';return}
+  const payload={...form}
   try { await formRef.value.validate() } catch { return }
-  const payload = { ...form }
+  if(!same(scope)||draftScope!==scope||JSON.stringify(form)!==JSON.stringify(payload))return
   for (const key of ['period_start', 'period_end', 'amount', 'reported_date', 'payer_date', 'payer_name']) if (payload[key] === '') payload[key] = null
   saving.value = true
   try {
-    await taxEvidenceApi.recordHistoricalTaxEvidence(payload, { _boundAccountId: account })
-    if (account === store.currentAccountId) {
+    await taxEvidenceApi.recordHistoricalTaxEvidence(payload,scope.api)
+    if (same(scope)) {
       editing.value = false
       ElMessage.success('证据已保存')
       resetPage()
@@ -163,11 +178,12 @@ async function save() {
     }
   } catch (e) {
     const info = handleError(e, { defaultMsg: '保存失败，请核对资料后重试。', feedback: 'silent' })
-    if (account === store.currentAccountId) formError.value = info.data?.details || info.message || '保存失败，请核对资料后重试。'
+    if (same(scope)) formError.value = info.data?.details || info.message || '保存失败，请核对资料后重试。'
   } finally { saving.value = false }
 }
 
 useAccountAwareData(() => {
+  draftScope=null;listedScope=null
   editing.value = false
   Object.assign(form, blank())
   resetPage()

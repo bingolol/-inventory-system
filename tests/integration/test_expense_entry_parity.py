@@ -13,6 +13,8 @@
 判据来源：`docs/架构/单一真相源原则.md` §2.9（缺值抛 TRUTH_SOURCE_FIELD_MISSING，
 0 是金额值不是空值）、`services/accounting_periods.is_period_closed`（月结唯一入口）。
 """
+import asyncio
+import json
 from decimal import Decimal
 
 import itertools
@@ -20,20 +22,47 @@ import uuid
 
 import pytest
 
+import database
 import models
 from errors import BusinessError, ErrorCode
 from helpers import get_account_id, make_headers, field
 from models import Expense
 from models_finance import AccountMove, AccountMoveLine
-from mcp_server import tools
+from mcp_server import account_context, server, tools
+from test_support.auth import ensure_test_user, issue_test_token
 
 ACCOUNT_DATE = "2026-09-10"
 
 
-def _set_account():
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                              "instance_id": identity["instance_id"]})
+def _set_account(db, monkeypatch):
+    """仅明确调用 MCP 的测试签入真实合成成员，并使用发现的实际永久 UID。"""
+    aid = get_account_id()
+    user = ensure_test_user(db, account_id=aid, username="expense-parity-member", role="user")
+    assert user.account_id == aid and user.role == "user"
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", issue_test_token(db, user))
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    context = tools.get_connection_context({})
+    assert context["current_account"] is None
+    book, = context["accounts"]
+    assert book["id"] == aid and len(book["ledger_uid"]) == 32
+    selected = tools.set_current_account({
+        "account_id": aid, "instance_id": context["identity"]["instance_id"], "ledger_uid": book["ledger_uid"],
+    })
+    assert selected["ok"] and selected["current_account"] == book
+    return book
+
+
+def _all_table_snapshot(db, *, include_auth_audit=True):
+    db.expire_all()
+    return tuple(
+        (table.name, tuple(tuple(row) for row in db.execute(
+            table.select().order_by(*table.primary_key.columns))))
+        for table in database.Base.metadata.sorted_tables
+        if include_auth_audit or table.name != "auth_audit_logs"
+    )
 
 
 def _http_body(**overrides):
@@ -149,8 +178,8 @@ class Test缺失必填项两个入口一致拒绝:
         assert _expense_count(client) == expenses_before
 
     @pytest.mark.parametrize("field", ["expense_date", "category", "payment_method"])
-    def test_mcp_拒绝缺必填项(self, client, db, field):
-        _set_account()
+    def test_mcp_拒绝缺必填项(self, client, db, field, monkeypatch):
+        _set_account(db, monkeypatch)
         body = _mcp_body()
         body.pop(field)
         expenses_before = _expense_count(client)
@@ -160,13 +189,13 @@ class Test缺失必填项两个入口一致拒绝:
 
     @pytest.mark.parametrize("field", ["expense_date", "category", "payment_method",
                                        "amount", "functional_category"])
-    def test_两个入口对同一缺项给同一个错误码(self, client, db, field):
+    def test_两个入口对同一缺项给同一个错误码(self, client, db, field, monkeypatch):
         """同一笔缺项业务，HTTP 与 MCP 必须报同一个码——这是「两个入口同一结果」的核心判据。"""
         http_body = _http_body()
         http_body.pop(field)
         response = client.post("/api/expenses", headers=make_headers(), json=http_body)
 
-        _set_account()
+        _set_account(db, monkeypatch)
         mcp_body = _mcp_body()
         mcp_body.pop(field)
         mcp_error = _mcp_error(mcp_body)
@@ -174,9 +203,9 @@ class Test缺失必填项两个入口一致拒绝:
         assert _error_code(response) == mcp_error.code.value, \
             (field, _error_code(response), mcp_error.code)
 
-    def test_mcp_缺业务日期不按今天补(self, client, db):
+    def test_mcp_缺业务日期不按今天补(self, client, db, monkeypatch):
         """缺日期必须问，不许用今天：错误里要指出缺的是业务日期。"""
-        _set_account()
+        _set_account(db, monkeypatch)
         error = _mcp_error({k: v for k, v in _mcp_body().items() if k != "expense_date"})
         text = f"{error.message}{error.data}"
         assert "日期" in text, text
@@ -198,8 +227,8 @@ class Test零金额与缺失可区分:
         assert "金额必须大于 0" in error["data"]["details"], error
         assert _expense_count(client) == expenses_before
 
-    def test_mcp_显式零金额与缺失报不同错误(self, client, db):
-        _set_account()
+    def test_mcp_显式零金额与缺失报不同错误(self, client, db, monkeypatch):
+        _set_account(db, monkeypatch)
         missing = _mcp_error({k: v for k, v in _mcp_body().items() if k != "amount"})
         zero = _mcp_error(_mcp_body(amount=0))
         assert missing.code != zero.code, (missing.code, zero.code)
@@ -208,7 +237,7 @@ class Test零金额与缺失可区分:
 class Test已月结期间两个入口一致拒绝:
     """月结判断只有一个入口：services.accounting_periods.is_period_closed。"""
 
-    def test_两个入口都给一致的业务拒绝(self, client, db):
+    def test_两个入口都给一致的业务拒绝(self, client, db, monkeypatch):
         # 先录一笔，月结才会真的生成损益结转凭证（空账本月结不产生任何标记）
         first = client.post("/api/expenses", headers=make_headers(),
                             json=_http_body(amount="100.00"))
@@ -223,7 +252,7 @@ class Test已月结期间两个入口一致拒绝:
         assert http_response.status_code == 409, http_response.text
         assert _error_code(http_response) == ErrorCode.PERIOD_CLOSED.value, http_response.text
 
-        _set_account()
+        _set_account(db, monkeypatch)
         mcp_error = _mcp_error(_mcp_body())
         assert mcp_error.code == ErrorCode.PERIOD_CLOSED, mcp_error.code
 
@@ -232,7 +261,7 @@ class Test已月结期间两个入口一致拒绝:
 
 
 class Test正常录入两个入口入账一致:
-    def test_正常录入生成同一组凭证行(self, client, db):
+    def test_正常录入生成同一组凭证行(self, client, db, monkeypatch):
         # 两笔描述不同：master 的 60 秒同内容重复闸按描述匹配，同描述会被判重复。
         # 凭证行只由科目与金额决定，描述不同不影响本用例要比的「入账效果一致」。
         http_response = client.post("/api/expenses", headers=make_headers(),
@@ -240,7 +269,7 @@ class Test正常录入两个入口入账一致:
                                                     description="HTTP 入口登记"))
         assert http_response.status_code == 200, http_response.text
 
-        _set_account()
+        _set_account(db, monkeypatch)
         mcp_result = tools.create_expense(_mcp_body(amount=100.00,
                                                     description="MCP 入口登记"))
         assert mcp_result["ok"] is True, mcp_result
@@ -257,8 +286,8 @@ class Test正常录入两个入口入账一致:
         lines_second = _lines_of(db, second.id)
         assert _signature(lines_first) == _signature(lines_second), (lines_first, lines_second)
 
-    def test_审计能识别AI操作(self, client, db):
-        _set_account()
+    def test_审计能识别AI操作(self, client, db, monkeypatch):
+        _set_account(db, monkeypatch)
         tools.create_expense(_mcp_body())
         db.expire_all()
         operators = {row.operator for row in db.query(models.OperationLog).all()}
@@ -301,17 +330,17 @@ class Test执行中失败不留半笔:
 class Testdry_run不得跳过校验:
     """dry_run 通过不能被解释为正式入账一定成功：预演也必须跑完同一套业务校验。"""
 
-    def test_已月结期间dry_run仍被拒(self, client, db):
+    def test_已月结期间dry_run仍被拒(self, client, db, monkeypatch):
         first = client.post("/api/expenses", headers=make_headers(),
                             json=_http_body(amount="100.00"))
         assert first.status_code == 200, first.text
         _close_period(client, "2026-09")
-        _set_account()
+        _set_account(db, monkeypatch)
         error = _mcp_error(_mcp_body(dry_run=True))
         assert error.code == ErrorCode.PERIOD_CLOSED, error.code
 
-    def test_非法分类dry_run仍被拒(self, client, db):
-        _set_account()
+    def test_非法分类dry_run仍被拒(self, client, db, monkeypatch):
+        _set_account(db, monkeypatch)
         error = _mcp_error(_mcp_body(category="随手写的类别", dry_run=True))
         # 实测非法分类由 EXPENSE_CATEGORY_INVALID 拦下（不是兜底的 VALIDATION_ERROR），
         # 与 test_非法分类走精确断言 那条一致
@@ -321,23 +350,23 @@ class Testdry_run不得跳过校验:
 class Test工具不得静默改写调用方入参:
     """工具是适配层：可选的合法入参要么生效、要么明确报错，不许悄悄丢掉。"""
 
-    def test_调用方字典不被工具修改(self, client, db):
-        _set_account()
+    def test_调用方字典不被工具修改(self, client, db, monkeypatch):
+        _set_account(db, monkeypatch)
         payload = _mcp_body(dry_run=True)
         snapshot = dict(payload)
         tools.create_expense(payload)
         assert payload == snapshot, "工具改了调用方传入的 dict"
 
-    def test_可选字段被透传而不是丢弃(self, client, db):
+    def test_可选字段被透传而不是丢弃(self, client, db, monkeypatch):
         """currency 要进模型：外币应明确拒绝，不能因字段被丢弃而静默按 CNY 入账。"""
-        _set_account()
+        _set_account(db, monkeypatch)
         error = _mcp_error(_mcp_body(currency="USD"))
         assert error.code is ErrorCode.VALIDATION_ERROR, error.code
         assert "CNY" in error.message, error.message
 
-    def test_垫付信息缺一不可(self, client, db):
+    def test_垫付信息缺一不可(self, client, db, monkeypatch):
         """给了垫付人但没给垫付日期，仍要按垫付规则拒绝，不能因字段半缺而跳过校验。"""
-        _set_account()
+        _set_account(db, monkeypatch)
         error = _mcp_error(_mcp_body(payment_method="private_advance",
                                      advancer_name="张三"))
         assert error.code is ErrorCode.VALIDATION_ERROR, error.code
@@ -710,9 +739,9 @@ class Test幂等键与重复确认两个入口一致:
        回传提示中的 expense_id 才允许再记一笔，任意其它值不得绕过。
     """
 
-    def test_mcp_同request_id重复提交返回首次结果(self, client, db):
+    def test_mcp_同request_id重复提交返回首次结果(self, client, db, monkeypatch):
         """幂等键只认「同一笔的重提」：同事实重放返回首次结果，改事实则拒。"""
-        _set_account()
+        _set_account(db, monkeypatch)
         request_id = f"parity-{uuid.uuid4().hex}"
         description = f"幂等-{uuid.uuid4().hex[:8]}"
         first = tools.create_expense(_mcp_body(request_id=request_id,
@@ -730,8 +759,8 @@ class Test幂等键与重复确认两个入口一致:
         assert changed.code == ErrorCode.DUPLICATE_ENTRY
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
 
-    def test_mcp_同内容重复409且确认出口才放行(self, client, db):
-        _set_account()
+    def test_mcp_同内容重复409且确认出口才放行(self, client, db, monkeypatch):
+        _set_account(db, monkeypatch)
         description = f"重复确认-{uuid.uuid4().hex[:8]}"
         first = tools.create_expense(_mcp_body(description=description))
         first_id = first["result"]["entity_id"]
@@ -751,7 +780,7 @@ class Test幂等键与重复确认两个入口一致:
         assert db.query(Expense).filter(Expense.description == description).count() == 2
 
     @pytest.mark.parametrize("given", ["paid", "瞎写", None])
-    def test_payment_status不是调用方输入两个入口都按付款方式派生(self, client, db, given):
+    def test_payment_status不是调用方输入两个入口都按付款方式派生(self, client, db, given, monkeypatch):
         """付款状态由付款方式派生：调用方传什么都不影响落库值，两个入口一致。"""
         body = _http_body(description=f"派生-{uuid.uuid4().hex[:8]}")
         if given is None:
@@ -762,7 +791,7 @@ class Test幂等键与重复确认两个入口一致:
         assert response.status_code == 200, response.text
         assert _entity(response)["data"]["payment_status"] == "unpaid", response.text
 
-        _set_account()
+        _set_account(db, monkeypatch)
         mcp = tools.create_expense(_mcp_body(description=f"派生-mcp-{uuid.uuid4().hex[:8]}",
                                              **({} if given is None else {"payment_status": given})))
         assert mcp["result"]["data"]["payment_status"] == "unpaid", mcp
@@ -771,7 +800,7 @@ class Test幂等键与重复确认两个入口一致:
 class Test付款方式与付款状态两个入口一致:
     """付款方式决定贷方科目、付款状态由付款方式派生——两条都是业务事实，不是调用方输入。"""
 
-    def test_非法付款方式两个入口给同一错误码(self, client, db):
+    def test_非法付款方式两个入口给同一错误码(self, client, db, monkeypatch):
         """付款方式决定贷方走 2202 还是 2241：非法值两个入口都必须拒，不能一个 422 一个放行。"""
         body = _http_body(payment_method="瞎写")
         expenses_before = _expense_count(client)
@@ -780,12 +809,12 @@ class Test付款方式与付款状态两个入口一致:
         assert _error_code(http) == ErrorCode.VALIDATION_ERROR.value, http.text
         assert _expense_count(client) == expenses_before
 
-        _set_account()
+        _set_account(db, monkeypatch)
         mcp = _mcp_error(_mcp_body(payment_method="瞎写"))
         assert mcp.code is ErrorCode.VALIDATION_ERROR, mcp.code
         assert _expense_count(client) == expenses_before
 
-    def test_个人垫付派生为已付两个入口一致(self, client, db):
+    def test_个人垫付派生为已付两个入口一致(self, client, db, monkeypatch):
         """垫付即已付：状态由付款方式派生，不靠调用方填。"""
         body = _http_body(payment_method="private_advance", advancer_name="张三",
                           advance_date=ACCOUNT_DATE,
@@ -794,7 +823,7 @@ class Test付款方式与付款状态两个入口一致:
         assert http.status_code == 200, http.text
         assert _entity(http)["data"]["payment_status"] == "paid", http.text
 
-        _set_account()
+        _set_account(db, monkeypatch)
         mcp = tools.create_expense(_mcp_body(
             payment_method="private_advance", advancer_name="李四",
             advance_date=ACCOUNT_DATE,
@@ -888,7 +917,7 @@ class Test月结后重放不被误拒:
     2026-09 的月结状态带给同类后续用例。
     """
 
-    def test_期间月结后重试仍返回首次结果而不是月结拒绝(self, client, db):
+    def test_期间月结后重试仍返回首次结果而不是月结拒绝(self, client, db, monkeypatch):
         """重放必须先于月结校验：重试一笔已成功的写入，不该因为期间后来月结而被拒。
 
         否则客户端网络重试一笔已经记好的费用，会拿到「期间已月结」这种与事实
@@ -915,13 +944,84 @@ class Test月结后重放不被误拒:
         assert _changes(retry).get("replayed") is True, retry.text
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
 
-        _set_account()
+        _set_account(db, monkeypatch)
+        before = _all_table_snapshot(db)
         preview = tools.create_expense(_mcp_body(request_id=request_id, description=description, dry_run=True))
         # 预演识别到原单时回 status=already_recorded 并给出原 expense_id。
         assert preview["status"] == "already_recorded" and preview["expense_id"] == first_id
+        assert _all_table_snapshot(db) == before
         replay = tools.create_expense(_mcp_body(request_id=request_id, description=description))
         assert replay["result"]["entity_id"] == first_id
         assert replay["result"]["changes"]["replayed"] is True
+        assert _all_table_snapshot(db) == before
         with pytest.raises(BusinessError) as blocked:
             tools.create_expense(_mcp_body(request_id=uuid.uuid4().hex, description=description))
         assert blocked.value.code == ErrorCode.PERIOD_CLOSED
+        assert _all_table_snapshot(db) == before
+
+
+def test_actual_mcp_and_http_expense_authorization_and_replay(client, db, monkeypatch):
+    from main import app
+    from test_support.http_client import IsolatedTestClient
+
+    # Warm the actual HTTP fixture's real login before checking physical business state.
+    assert _expense_count(client) == 0
+    book = _set_account(db, monkeypatch)
+    uid = book["ledger_uid"]
+    headers = {**make_headers(account_id=book["id"]), "X-Ledger-UID": uid}
+    request_id = f"authorization-{uuid.uuid4().hex}"
+    description = "合成：真实授权与原次核验"
+    payload = _mcp_body(request_id=request_id, description=description)
+
+    def call(arguments):
+        result = asyncio.run(server.call_tool("create_expense", dict(arguments)))
+        blocks = result if isinstance(result, list) else result.content
+        return bool(getattr(result, "isError", False)), json.loads(blocks[0].text)
+
+    initial = _all_table_snapshot(db)
+    with monkeypatch.context() as anonymous:
+        anonymous.delenv("INVENTORY_MCP_ACCESS_TOKEN")
+        for dry_run in (True, False):
+            rejected, result = call({**payload, "dry_run": dry_run})
+            assert rejected and result["error"]["code"] == "AUTH_REQUIRED"
+            assert "confirm_token" not in result
+            assert _all_table_snapshot(db) == initial
+    with monkeypatch.context() as unselected:
+        unselected.setattr(account_context, "_current_account_id", 0)
+        unselected.setattr(account_context, "_current_ledger_uid", None)
+        unselected.setattr(account_context, "_current_lifecycle_revision", None)
+        for dry_run in (True, False):
+            rejected, result = call({**payload, "dry_run": dry_run})
+            assert rejected and result["error"]["code"] == "ACCOUNT_SELECTION_REQUIRED"
+            assert "confirm_token" not in result
+            assert _all_table_snapshot(db) == initial
+
+    # Real browser channel without login must also refuse; an authorization-denial audit is allowed.
+    before_http = _all_table_snapshot(db, include_auth_audit=False)
+    with IsolatedTestClient(app, token_provider=False) as raw:
+        denied = raw.request("POST", "/api/expenses", headers=headers, bind_ledger=False,
+                             json=_http_body(request_id=request_id, description=description))
+        assert denied.status_code == 401 and _error_code(denied) == "AUTH_REQUIRED", denied.text
+        assert _all_table_snapshot(db, include_auth_audit=False) == before_http
+
+    assert tools.get_connection_context({})["current_account"] == book
+    before_preview = _all_table_snapshot(db)
+    rejected, preview = call({**payload, "dry_run": True})
+    assert not rejected and preview["dry_run"]
+    assert _all_table_snapshot(db) == before_preview
+
+    # One authorized HTTP posting; the actual external MCP entry must replay exactly that receipt.
+    posted = client.post("/api/expenses", headers=headers,
+                         json=_http_body(request_id=request_id, description=description))
+    assert posted.status_code == 200, posted.text
+    expense_id = _entity(posted)["entity_id"]
+    after = _all_table_snapshot(db)
+    rejected, replay = call(payload)
+    assert not rejected and replay["result"]["entity_id"] == expense_id
+    assert replay["result"]["changes"]["replayed"] is True
+    assert _all_table_snapshot(db) == after
+    for dry_run in (True, False):
+        rejected, conflict = call({**payload, "amount": 101, "dry_run": dry_run})
+        assert rejected and conflict["error"]["code"] == "DUPLICATE_ENTRY"
+        assert _all_table_snapshot(db) == after
+    assert db.query(Expense).filter_by(request_id=request_id).count() == 1

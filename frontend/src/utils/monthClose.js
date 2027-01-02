@@ -3,6 +3,7 @@ import { ElMessageBox } from 'element-plus'
 import financeApi from '../api/finance'
 import { parseError } from './errorHandler'
 import { formatMoney } from './format'
+import { decodeFields, DecodeError } from '../composables/readResource'
 
 const CONFIRM_REQUIRED = 'MONTH_END_CONFIRM_REQUIRED'
 
@@ -40,7 +41,7 @@ function projectCostMessage(data) {
  */
 export function monthCloseResultMessage(period, data) {
   const state = data?.closed_state
-  if (state?.closed === true) {
+  if (state?.closed === true&&state.period===period) {
     return { type: 'success', text: `${period} 月结完成（${state.label || '已月结'}）` }
   }
   const label = state?.label || '期间状态未返回'
@@ -48,6 +49,41 @@ export function monthCloseResultMessage(period, data) {
     type: 'warning',
     text: `${period} 月结已执行，但期间未关闭（${label}），请核对预检后再操作`,
   }
+}
+
+// 只识别后端明确要求用户确认的项目成本阻断；其他阻断仍由原规则拒绝。
+// 此判据只允许发送首次 require_confirm=true 请求，并不许可直接关闭期间。
+export function needsProjectCloseConfirmation(preview){
+  return preview?.can_close===false&&Array.isArray(preview.blockers)&&preview.blockers.length>0&&
+    preview.blockers.every(blocker=>blocker.code===CONFIRM_REQUIRED)&&
+    Array.isArray(preview.unclosed_projects?.items)&&preview.unclosed_projects.items.length>0
+}
+
+async function submitMonthClose(period,options,requireConfirm){
+  // financeApi 默认参数也会明确把 true 写进 JSON；只保留一个真实调用站。
+  const args=options||!requireConfirm?[{...options,requireConfirm}]:[]
+  const result=await financeApi.monthClose(period,...args)
+  return decodeCloseReceipt(result,period,options)
+}
+
+function decodeCloseReceipt(result,period,options){
+  const data=decodeFields(result,{status:'string',period:'string',closed_state:'object',period_close:'object',
+    depreciation_count:'number'},{label:'月结原次回执'})
+  const closed=decodeFields(data.closed_state,{period:'string',closed:'boolean',label:'string'},{label:'月结期间状态'})
+  const phase=decodeFields(data.period_close,{period:'string',status:'string'},{label:'月结结转回执'})
+  const nullable=(key,valid)=>{
+    if(!(key in result)||(result[key]!==null&&!valid(result[key])))throw new DecodeError('月结原次字段待核：'+key)
+  }
+  nullable('account_period_id',value=>Number.isInteger(value)&&value>0)
+  nullable('curr_vat',Number.isFinite)
+  nullable('target_income_tax',Number.isFinite)
+  nullable('income_tax_unconfirmed',value=>typeof value==='boolean')
+  nullable('income_tax_note',value=>typeof value==='string')
+  if(data.status!=='ok'||data.period!==period||closed.period!==period||!closed.closed||phase.period!==period||
+    !Number.isInteger(data.depreciation_count)||data.depreciation_count<0||
+    (options?.force&&options.expectedPeriodId!==null&&result.account_period_id!==options.expectedPeriodId))
+    throw new DecodeError('月结回执与实际所选期间或已批准的原期间不匹配；请重读预检，不要重复提交')
+  return result
 }
 
 /**
@@ -59,13 +95,20 @@ export function monthCloseResultMessage(period, data) {
 export async function runMonthClose(period,options=null) {
   const current=()=>!options||options.isCurrent()
   if(!current())return MONTH_CLOSE_CANCELLED
+  // 两个网络阶段只使用首次核对的 scope、原因、原期和原券集合。
+  const requestOptions=options?{...options,...(options.scope?{scope:{...options.scope}}:{}),
+    ...(Array.isArray(options.expectedCloseMoveIds)?{expectedCloseMoveIds:[...options.expectedCloseMoveIds]}:{})}:null
   let result
   try {
-    result=await (options?financeApi.monthClose(period,{...options,requireConfirm:true}):financeApi.monthClose(period))
+    result=await submitMonthClose(period,requestOptions,true)
   } catch (error) {
     if(!current())return MONTH_CLOSE_CANCELLED
     const info = parseError(error)
-    if (info.code !== CONFIRM_REQUIRED || info.data?.require_confirm !== true) throw error
+    if(info.status!==409||info.code!==CONFIRM_REQUIRED||info.action!=='user_confirm'||info.data?.require_confirm!==true||
+      info.data.period!==period||!Array.isArray(info.data.unclosed_projects?.items)||!info.data.unclosed_projects.items.length||
+      !info.data.unclosed_projects.items.every(item=>Number.isInteger(item?.project_id)&&item.project_id>0&&
+        typeof item.project_name==='string'&&item.project_name.trim()&&Number.isInteger(item.entry_count)&&item.entry_count>0))
+      throw error
     try {
       await ElMessageBox.confirm(
         h('div', { style: 'white-space: pre-line; line-height: 1.7' }, projectCostMessage(info.data)),
@@ -80,7 +123,7 @@ export async function runMonthClose(period,options=null) {
       return MONTH_CLOSE_CANCELLED
     }
     if(!current())return MONTH_CLOSE_CANCELLED
-    result=await financeApi.monthClose(period,{...options,requireConfirm:false})
+    result=await submitMonthClose(period,requestOptions,false)
   }
   return result
 }

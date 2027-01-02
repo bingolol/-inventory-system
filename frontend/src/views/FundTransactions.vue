@@ -222,7 +222,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { usePagination } from '../composables/usePagination'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodePage, DecodeError } from '../composables/readResource'
+import { decodePage, decodeFields, DecodeError } from '../composables/readResource'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useEnumsStore } from '../stores/enums'
 import { handleError, isResultUnknown, parseError } from '../utils/errorHandler'
@@ -243,7 +243,7 @@ const authStore = useAuthStore()
 const sourceFocusMode = computed(() => ['payment','receipt'].includes(route.query.tab) ? route.query.tab : null)
 const sourceFocusId = computed(() => {
   const value = Number(route.query.source_id)
-  return sourceFocusMode.value && Number.isInteger(value) && value > 0 ? value : null
+  return sourceFocusMode.value && Number.isSafeInteger(value) && value > 0 ? value : null
 })
 const sourceLedger = () => JSON.stringify([accountStore.instanceId, accountStore.currentAccountId,
   accountStore.currentAccount?.ledger_uid, authStore.username, authStore.sessionRevision])
@@ -258,13 +258,29 @@ const sourceFocusCurrent = computed(() => sourceBinding.value === sourceScope() 
   String(route.query.source_session || '') === String(authStore.sessionRevision ?? ''))
 const sourceFocus = httpReadResource({
   key:sourceScope, label:'关联资金原单',
-  request:()=>{
+  request:async scope=>{
     if (!sourceFocusCurrent.value) throw new DecodeError('原单链接作用域已经变化')
-    return sourceFocusMode.value === 'receipt' ? receiptsApi.getReceipt(sourceFocusId.value) : paymentsApi.getPayment(sourceFocusId.value)
+    if (sourceFocusMode.value === 'receipt') return await receiptsApi.getReceipt(sourceFocusId.value, scope)
+    if (sourceFocusMode.value === 'payment') return await paymentsApi.getPayment(sourceFocusId.value, scope)
+    throw new DecodeError('缺少当前资金原单类型')
   },
   decode:record=>{
-    if (!record || record.id !== sourceFocusId.value || String(record.account_id) !== String(accountStore.currentAccountId)) {
-      throw new DecodeError('返回的资金原单不属于当前核对目标')
+    const receipt = sourceFocusMode.value === 'receipt'
+    const dateField = receipt ? 'receipt_date' : 'payment_date'
+    const typeField = receipt ? 'receipt_type' : 'payment_type'
+    const otherDate = receipt ? 'payment_date' : 'receipt_date'
+    const otherType = receipt ? 'payment_type' : 'receipt_type'
+    decodeFields(record, { id:'number', account_id:'number', description:'string',
+      [dateField]:'string', [typeField]:'string' }, { label:'关联资金原单' })
+    const amount = record.amount
+    const date = record[dateField]
+    // 收付款分别编号；同一个数字ID、同一账套仍不足以证明是正确的资金原件。
+    if (record.id !== sourceFocusId.value || String(record.account_id) !== String(accountStore.currentAccountId) ||
+        otherDate in record || otherType in record || !record[typeField].trim() ||
+        !/^\d{4}-\d{2}-\d{2}T/.test(date) || !Number.isFinite(Date.parse(date)) ||
+        !['number','string'].includes(typeof amount) ||
+        (typeof amount === 'string' && !amount.trim()) || !Number.isFinite(Number(amount))) {
+      throw new DecodeError('返回的资金原单身份、类型、日期或金额与当前核对目标不符')
     }
     return record
   }
@@ -669,6 +685,26 @@ async function createFundRecord(payload,scope) {
   if (mode.value !== 'receipt') return paymentsApi.createPayment(payload,scope)
   try {
     const result = await receiptsApi.createReceipt(payload,scope)
+    const original=result?.data
+    // A transport success is not proof that this receipt is the requested
+    // ledger's original. Preserve the same idempotency key if readback is bad.
+    const cents=value=>{
+      const text=String(value??'')
+      return /^\d+(?:\.\d{1,2})?$/.test(text) ? Math.round(Number(text)*100) : NaN
+    }
+    if(result?.success!==true||result.entity_type!=='receipt'||
+      !Number.isSafeInteger(result.entity_id)||result.entity_id<=0||original?.id!==result.entity_id||
+      String(original?.account_id)!==String(scope?._boundAccountId)||
+      original.receipt_type!==payload.receipt_type||original.related_entity_type!==payload.related_entity_type||
+      original.related_entity_id!==payload.related_entity_id||original.receipt_method!==payload.receipt_method||
+      (original.bank_account_id??null)!==(payload.bank_account_id??null)||
+      String(original.receipt_date??'').slice(0,10)!==String(payload.receipt_date??'').slice(0,10)||
+      !Number.isFinite(cents(payload.amount))||cents(original.amount)!==cents(payload.amount)||
+      original.idempotency_key!==('key:'+String(payload.idempotency_key??'').trim())){
+      if(dialogVisible.value&&dialogAccountId===accountStore.currentAccountId&&
+        payload.idempotency_key===receiptRequestId.value) uncertainReceipt.value=payload
+      throw new Error('收款已提交但原单回执待核，请用原次登记核对，不要重新录入')
+    }
     uncertainReceipt.value = null
     return result
   } catch (error) {

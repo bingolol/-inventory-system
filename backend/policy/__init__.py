@@ -8,11 +8,8 @@
 
 所有税率/门槛/减免规则从 policy/ 导入，禁止业务代码硬编码 Decimal("0.13") 等字面量。
 
-包级名字按需解析（PEP 562，#206）：models.py 第 8 行 `from policy.defaults import ...`
-会先执行本文件，那一刻一个模型类都还没定义。急切 re-export entity_profile 会连带
-policy_engine / declaration_mapper 在这里一起跑，entity_profile 顶层就取不到 Account，
-血缘声明只能退回字符串写法。子模块直接导入（`from policy.vat_facts import ...`）不受
-影响；`from policy import 子模块名`（如 business_date）走标准的子模块回退。
+包级名字按需解析（PEP 562）：避免加载政策子模块时急切加载依赖模型的政策执行层。
+模型只依赖独立的 model_defaults；政策包仍可从子模块或包级入口读取事实与规则。
 """
 from __future__ import annotations
 

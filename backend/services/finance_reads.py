@@ -4,13 +4,13 @@ from models_finance import LedgerAccount
 
 def existing_ledger(db, account_id: int):
     """按永久身份读取已核实的总账，不创建账簿。"""
-    from finance_integration import get_existing_ledger
+    from services.general_ledger_identity import get_existing_ledger
 
     return get_existing_ledger(db, account_id)
 
 
 def existing_ledger_id(db, account_id: int):
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
 
     return get_existing_ledger_id(db, account_id)
 
@@ -49,14 +49,32 @@ def trial_balance(db, account_id: int, date: str):
 def partner_balance_aging(db, account_id: int, partner_id: int, partner_type: str,
                           account_type: str, as_of: str):
     """往来余额与账龄 (balance, aging)。"""
-    from engine_receivable import ReceivableEngine
+    from crud.partners import get_customer, get_supplier
+    from services.receivable_aging import ReceivableAgingReads
+    from errors import BusinessError, ErrorCode
+    from ledger_authority import require_authorized_ledger
 
-    engine = ReceivableEngine(db)
-    balance = engine.get_partner_balance(
+    scope = require_authorized_ledger(db, account_id=account_id)
+    # 先查当前账套的实际往来方；外账 ID 与不存在的 ID 一样不可读。
+    if partner_type == "customer":
+        get_customer(db, scope.account_id, partner_id)
+    elif partner_type == "supplier":
+        get_supplier(db, scope.account_id, partner_id)
+    else:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "往来对象类型不合法"})
+    ledger_id = scope.gl_ledger_id
+    if ledger_id is None:
+        raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
+
+    reader = ReceivableAgingReads(db)
+    balance = reader.get_partner_balance(
         partner_id, partner_type, account_type=account_type, as_of=as_of,
+        ledger_id=ledger_id,
     )
-    aging = engine.get_aging_report(
+    aging = reader.get_aging_report(
         partner_id, partner_type, as_of_date=as_of, account_type=account_type,
+        ledger_id=ledger_id,
     )
     return balance, aging
 
@@ -67,9 +85,9 @@ def ensure_ledger_id(db, account_id: int):
     正常业务只读检查已有永久GL和标准科目，不再隐式建账。
     显式新账套命令或严格离线维护负责初始化。
     """
-    from finance_integration import get_or_create_ledger_id
+    from services.general_ledger_identity import require_complete_ledger_id
 
-    return get_or_create_ledger_id(db, account_id)
+    return require_complete_ledger_id(db, account_id)
 
 
 def return_documents(db, account_id, wanted):

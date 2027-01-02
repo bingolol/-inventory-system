@@ -9,6 +9,7 @@ from decimal import Decimal
 import pytest
 
 from accounting_engine import is_prior_year_period
+from test_support.period_source import explicit_test_period_id
 from engine_tax import TaxAccrualEngine
 from finance_integration import CHART_OF_ACCOUNTS, post_journal
 from models import Account
@@ -103,7 +104,8 @@ class TestPriorYearIncomeTaxAccrual:
         _post_revenue(db, Decimal("10000"))
 
         result = TaxAccrualEngine(db).execute(
-            account_id=1, period="2026-05", is_prior_year=True
+            account_id=1, period="2026-05", is_prior_year=True,
+            account_period_id=explicit_test_period_id(db, 1, "2026-05"),
         )
         db.flush()
 
@@ -136,7 +138,7 @@ class TestPriorYearIncomeTaxAccrual:
         """同一属期利润增加后重跑，应补提差额而不是静默跳过。"""
         _post_revenue(db, Decimal("10000"))
         engine = TaxAccrualEngine(db)
-        engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        engine.execute(account_id=1, period="2026-05", is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, "2026-05"))
         db.flush()
 
         post_journal(db, 1, "opening_balance", {
@@ -150,7 +152,7 @@ class TestPriorYearIncomeTaxAccrual:
         })
         db.flush()
 
-        result = engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        result = engine.execute(account_id=1, period="2026-05", is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, "2026-05"))
         db.flush()
 
         assert Decimal(str(result["target_income_tax"])) == Decimal("1000.00")
@@ -165,7 +167,8 @@ class TestPriorYearIncomeTaxAccrual:
         _post_revenue(db, Decimal("10000"))
 
         result = TaxAccrualEngine(db).execute(
-            account_id=1, period="2026-05", is_prior_year=False
+            account_id=1, period="2026-05", is_prior_year=False,
+            account_period_id=explicit_test_period_id(db, 1, "2026-05"),
         )
         db.flush()
 
@@ -187,7 +190,7 @@ class TestPriorYearIncomeTaxAccrual:
         """跨年冲回：借 222105 贷 6901，再借 6901 贷 3004，6901 仍结平。"""
         _post_revenue(db, Decimal("10000"))
         engine = TaxAccrualEngine(db)
-        engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        engine.execute(account_id=1, period="2026-05", is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, "2026-05"))
         db.flush()
 
         # 利润下降 → 目标税额为 0 → 冲回已计提的 500
@@ -202,7 +205,7 @@ class TestPriorYearIncomeTaxAccrual:
         })
         db.flush()
 
-        result = engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        result = engine.execute(account_id=1, period="2026-05", is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, "2026-05"))
         db.flush()
 
         assert Decimal(str(result["target_income_tax"])) == Decimal("0.00")
@@ -227,7 +230,7 @@ class TestPriorYearIncomeTaxAccrual:
         """冲回后利润恢复，同一差额再次补提必须生成新凭证，不能命中已冲红旧凭证。"""
         _post_revenue(db, Decimal("10000"))
         engine = TaxAccrualEngine(db)
-        engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        engine.execute(account_id=1, period="2026-05", is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, "2026-05"))
         db.flush()
 
         post_journal(db, 1, "opening_balance", {
@@ -238,7 +241,7 @@ class TestPriorYearIncomeTaxAccrual:
             "date": date(2026, 5, 20), "source_model": "test_revenue_down", "source_id": 2,
         })
         db.flush()
-        engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        engine.execute(account_id=1, period="2026-05", is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, "2026-05"))
         db.flush()
 
         post_journal(db, 1, "opening_balance", {
@@ -249,7 +252,7 @@ class TestPriorYearIncomeTaxAccrual:
             "date": date(2026, 5, 25), "source_model": "test_revenue_again", "source_id": 5,
         })
         db.flush()
-        result = engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        result = engine.execute(account_id=1, period="2026-05", is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, "2026-05"))
         db.flush()
 
         assert Decimal(str(result["target_income_tax"])) == Decimal("500.00")

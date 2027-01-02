@@ -220,3 +220,20 @@ def test_intake_expense_exclusions_shared_by_backend_and_frontend():
     assert "intake_excluded_expense_categories" in source
     assert not [value for value in INTAKE_EXCLUDED_EXPENSE_CATEGORIES
                 if value in source]
+
+
+def test_original_invoice_correction_and_date_subsets_do_not_overlap():
+    correction = enums.WHOLE_INVOICE_CORRECTION_CHANGE_TYPES
+    date_required = enums.CHANGE_TYPES_NEEDING_CHANGE_DATE
+    assert correction == (InvoiceChangeType.NORMAL, InvoiceChangeType.CORRECTION)
+    assert date_required == (InvoiceChangeType.RETURN, InvoiceChangeType.ALLOWANCE)
+    assert not set(correction) & set(date_required)
+    assert set(correction) | set(date_required) == set(enums.INVOICE_CHANGE_TYPE_VALUES)
+
+
+def test_vat_period_tax_types_are_not_all_payment_or_knowledge_tax_types():
+    assert enums.VAT_PERIOD_DECLARATION_TAX_TYPES == (enums.PaymentTaxType.VAT, enums.PaymentTaxType.SURCHARGE)
+    assert enums.DECLARATION_TAX_TYPE_VALUES == (*enums.VAT_PERIOD_DECLARATION_TAX_TYPES, enums.PaymentTaxType.INCOME_TAX)
+    assert enums.PaymentTaxType.IIT not in enums.DECLARATION_TAX_TYPE_VALUES
+    assert enums.KnowledgeTaxType.CIT not in enums.DECLARATION_TAX_TYPE_VALUES
+    assert tuple(enums.ALL_ENUMS['declaration_tax_type']) == enums.DECLARATION_TAX_TYPE_VALUES

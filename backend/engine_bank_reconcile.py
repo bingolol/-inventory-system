@@ -1,6 +1,11 @@
 """银行对账引擎 — 匹配、调节、确认"""
 import logging
-from services.reconciliation_inputs import book_rows, digest, freeze_inputs
+from services.reconciliation_inputs import (
+    book_rows, freeze_inputs, plan_revision_matches, plan_statement_matches,
+    reconciliation_lines_snapshot, seed_direction as _seed_direction,
+)
+from services.bank_account_source import require_bank_account
+from services.bank_reconciliation_source import reconciliation_inputs, calculate_reconciliation_balances
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import List, Dict
@@ -8,129 +13,19 @@ from typing import List, Dict
 from sqlalchemy.orm import Session
 
 from utils.price import MONEY_TOLERANCE
-from enums import INVOICE_DIRECTION_VALUES
 from utils.period import period_bounds
 from errors import BusinessError, ErrorCode
 from lineage import writes, derives, reads
 from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
 from models_finance import AccountMoveLine
-from models import OpeningBalanceBankAllocation
 
 logger = logging.getLogger("inventory")
-
-def active_reconciliations(db, account_id, bank_account_id, period):
-    return db.query(BankReconciliation).filter_by(account_id=account_id,
-        bank_account_id=bank_account_id, period=period, superseded_by_id=None).all()
-
-
-def reconciliation_lines_snapshot(lines):
-    return [{"line_id": line.id, "matched_tx_ids": list(line.matched_tx_ids or []),
-             "match_group_id": line.match_group_id, "is_fee": bool(line.is_fee)}
-            for line in sorted(lines, key=lambda row: row.id)]
-
-
-def plan_revision_matches(bank_txns, stmt_lines):
-    """Retain previously established same-source matches only when actual sides still prove them.
-    A correction does not silently overwrite a prior manual or fee-generated match."""
-    tx_by_id = {tx.id: tx for tx in bank_txns}
-    groups = {}
-    for line in stmt_lines:
-        ids = tuple(line.matched_tx_ids or ())
-        if ids:
-            if len(set(ids)) != len(ids) or any(i not in tx_by_id for i in ids):
-                raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原匹配的真实资金来源已不可核，请人工处理，不覆盖原证据"})
-            groups.setdefault(tuple(sorted(ids)), []).append(line)
-    used = set()
-    kept = {}
-    for ids, lines in groups.items():
-        if used.intersection(ids):
-            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原匹配存在重复资金来源"})
-        bank = [Decimal(str(line.amount_l1)) for line in lines]
-        book = [Decimal(str(tx_by_id[i].amount_l1)) * (1 if tx_by_id[i].transaction_type=="inflow" else -1) for i in ids]
-        if len({x>0 for x in bank+book if x})>1 or abs(sum(bank)-sum(book))>MONEY_TOLERANCE:
-            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原匹配方向或金额已不一致，不能重算覆盖"})
-        used.update(ids)
-        for line in lines:
-            kept[line.id]=tuple(line.matched_tx_ids)
-    kept.update(plan_statement_matches([tx for tx in bank_txns if tx.id not in used],
-        [line for line in stmt_lines if line.id not in kept]))
-    return kept
-
-
-def _seed_direction(seed_item: Dict) -> str:
-    """对账项方向必须由调用方显式给出：缺值拒绝，不按流入猜测（G-40，#177）。"""
-    direction = seed_item.get("direction")
-    if direction not in INVOICE_DIRECTION_VALUES:
-        raise BusinessError(
-            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "direction", "field_label": "对账项方向",
-                  "value": direction},
-        )
-    return direction
-
-
-def plan_statement_matches(bank_txns, stmt_lines):
-    """One pure source matcher. Ambiguous candidates remain unrecognized."""
-    from itertools import combinations
-    from collections import Counter
-
-    def day(value):
-        return value.date() if hasattr(value, "hour") else value
-
-    def exact_candidates(sl):
-        amount = Decimal(str(sl.amount_l1))
-        return [tx for tx in bank_txns if (amount >= 0) == (tx.transaction_type == "inflow")
-                and abs(abs(amount) - abs(Decimal(str(tx.amount_l1)))) <= MONEY_TOLERANCE
-                and abs((day(sl.transaction_date_l1) - day(tx.transaction_date_l1)).days) <= 3]
-
-    # A transaction that has multiple plausible originals never auto-matches.
-    candidates = {sl.id: exact_candidates(sl) for sl in stmt_lines}
-    use = Counter(tx.id for rows in candidates.values() for tx in rows)
-    result = {sid: (rows[0].id,) for sid, rows in candidates.items() if len(rows) == 1 and use[rows[0].id] == 1}
-    blocked = {tx.id for rows in candidates.values() for tx in rows}
-    # Do not turn ambiguous exact rows into a guessed combination, or choose
-    # one combination when a source also belongs to another plausible group.
-    combos = {}
-    for sl in stmt_lines:
-        if candidates[sl.id]:
-            continue
-        amount = Decimal(str(sl.amount_l1)); sl_day = day(sl.transaction_date_l1)
-        pool = [tx for tx in bank_txns if tx.id not in blocked
-                and (amount >= 0) == (tx.transaction_type == "inflow")
-                and 0 <= (sl_day - day(tx.transaction_date_l1)).days <= 18
-                and abs(Decimal(str(tx.amount_l1))) <= abs(amount) + MONEY_TOLERANCE]
-        if len(pool) > 10:
-            # Not exhaustively provable inside bounded work; keep as evidence.
-            combos[sl.id] = ()
-            blocked.update(tx.id for tx in pool)
-            continue
-        found = []
-        for size in range(2, len(pool)+1):
-            for group in combinations(pool,size):
-                ds = [day(tx.transaction_date_l1) for tx in group]
-                if (sl_day-max(ds)).days > 3 or (max(ds)-min(ds)).days > 15:
-                    continue
-                if abs(sum(abs(Decimal(str(tx.amount_l1))) for tx in group) - abs(amount)) <= MONEY_TOLERANCE:
-                    found.append(tuple(tx.id for tx in group))
-        combos[sl.id] = tuple(found)
-    counts = Counter(tx_id for groups in combos.values() for group in groups for tx_id in group)
-    for sid, groups in combos.items():
-        if len(groups) == 1 and all(counts[tx_id] == 1 and tx_id not in blocked for tx_id in groups[0]):
-            result[sid] = groups[0]
-    return result
-
 
 class BankReconcileEngine:
 
     def __init__(self, db: Session, account_id: int, bank_account_id: int, period: str, statement_id=None):
         import models, models_bank
-        bank_acct = db.query(models.BankAccount).filter(
-            models.BankAccount.id == bank_account_id,
-            models.BankAccount.account_id == account_id,
-        ).first()
-        if not bank_acct:
-            raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                data={"bank_account_id": bank_account_id})
+        require_bank_account(db, account_id, bank_account_id)
         self.db = db
         self.account_id = account_id
         self.bank_account_id = bank_account_id
@@ -147,48 +42,13 @@ class BankReconcileEngine:
     # ═══════════════════════════════════════════════════
 
     def reconciliation_inputs(self, seed: List[Dict], replaces_id=None, reason=None):
-        from services.bank_statement_source import require_statement
-        mb = self._models_bank
-        statement = require_statement(self.db, self.account_id, self.bank_account_id,
-                                      self.period, self.statement_id)
-        self.statement_id = statement.id
-        cutoff = datetime.combine(self.period_end, datetime.max.time())
-        book_balance = self._read_book_balance(cutoff)
-        seed_fingerprint = digest(seed)
-        existing = active_reconciliations(self.db, self.account_id, self.bank_account_id, self.period)
-        if replaces_id is not None:
-            from services.accounting_periods import is_period_closed
-            # The HTTP route may have loaded the predecessor before BEGIN IMMEDIATE.
-            # Re-read actual committed linkage under the write lock; the identity
-            # map from that earlier read cannot decide a concurrent replay.
-            old = self.db.get(mb.BankReconciliation, replaces_id, populate_existing=True)
-            if (old is None or old.account_id != self.account_id or old.bank_account_id != self.bank_account_id
-                    or old.period != self.period or old.statement_id != statement.id or not (reason or "").strip()):
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"更正必须指定同银行、同月、同原件的原调节表及原因"})
-            if old.superseded_by_id:
-                successor = self.db.get(mb.BankReconciliation, old.superseded_by_id, populate_existing=True)
-                if (len(existing)==1 and successor is not None and existing[0].id==successor.id
-                        and successor.supersedes_id==old.id and successor.correction_reason==reason.strip()
-                        and successor.seed_fingerprint==seed_fingerprint):
-                    return statement, book_balance, seed_fingerprint, successor
-                raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,data={"details":"原调节表已更正；请读取当前版本，不重复或改变原因"})
-            if len(existing)!=1 or existing[0].id!=old.id or old.seed_fingerprint!=seed_fingerprint:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"原调节表或种子事实不唯一，不能覆盖"})
-            if is_period_closed(self.db, self.account_id, self.period_end):
-                raise BusinessError(code=ErrorCode.PERIOD_CLOSED,data={"period":self.period,"action":"更正银行调节表"})
-            return statement, book_balance, seed_fingerprint, None
-        if existing:
-            if len(existing) == 1 and existing[0].statement_id == statement.id:
-                if existing[0].seed_fingerprint != seed_fingerprint:
-                    raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={
-                        "details": "同一银行原件已有调节表，但原次未达项目事实不同或未知，请核对正式更正",
-                    })
-                return statement, book_balance, seed_fingerprint, existing[0]
-            raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={
-                "details": "该银行该月已有不同原件或历史未绑定的调节记录，保留旧记录待核；不能自动替换或重复生成",
-            })
-        return statement, book_balance, seed_fingerprint, None
+        facts = reconciliation_inputs(
+            self.db, self.account_id, self.bank_account_id, self.period,
+            self.statement_id, seed, replaces_id, reason)
+        self.statement_id = facts[0].id
+        return facts
 
+    @reads(BankStatement.closing_balance_l1)
     @writes(BankReconciliation.statement_balance_l1)
     @writes(ReconciliationItem.amount_l2)
     def create_reconciliation(self, seed: List[Dict], replaces_id=None, reason=None, operator=None):
@@ -235,9 +95,8 @@ class BankReconcileEngine:
     @reads(BankStatement.closing_balance_l1)
     @reads(BankStatementLine.amount_l1)
     @reads(BankStatementLine.transaction_date_l1)
-    @writes(BankReconciliation.statement_balance_l1)
     def run_matching(self):
-        m = self._models; mb = self._models_bank
+        mb = self._models_bank
 
         bank_txns = book_rows(self.db, self.account_id, self.bank_account_id, self.period)
 
@@ -261,7 +120,14 @@ class BankReconcileEngine:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": "仅对本次新建且已绑定原件的调节表执行自动匹配；既有表不重复匹配"})
 
-        rec.statement_balance_l1 = stmt.closing_balance_l1
+        # The L1 statement snapshot belongs to the initial creation only.
+        # Matching must not silently repair a different recorded original.
+        if rec.statement_balance_l1 != stmt.closing_balance_l1:
+            raise BusinessError(
+                code=ErrorCode.DATA_INTEGRITY_ERROR,
+                data={"details": "调节表原件期末余额快照与实际绑定原件不一致，不能覆盖原事实。",
+                      "reconciliation_id": rec.id, "statement_id": stmt.id},
+            )
 
         proposed = plan_revision_matches(bank_txns, stmt_lines) if rec.supersedes_id else plan_statement_matches(bank_txns, stmt_lines)
         self._match_group_counter = max((sl.match_group_id or 0 for sl in stmt_lines), default=0)
@@ -346,37 +212,10 @@ class BankReconcileEngine:
              from_fields=[BankReconciliation.statement_balance_l1,
                           ReconciliationItem.amount_l2])
     def _recalc_balances(self, rec):
-        adj_book,adj_stmt,balanced=self.calculate_balances(rec)
+        adj_book,adj_stmt,balanced=calculate_reconciliation_balances(self.db,rec)
         rec.adjusted_book_l4 = adj_book
         rec.adjusted_statement_l4 = adj_stmt
         rec.balanced = balanced
-
-    def calculate_balances(self,rec):
-        """Canonical read-only view of the explicitly owned bank's actual adjusted balances."""
-        mb = self._models_bank
-        items = self.db.query(mb.ReconciliationItem).filter(
-            mb.ReconciliationItem.reconciliation_id == rec.id, mb.ReconciliationItem.resolved == False,
-        ).all()
-        adj_book = self._read_book_balance(datetime.combine(self.period_end, datetime.max.time()))
-        adj_stmt = rec.statement_balance_l1
-        for it in items:
-            amt = it.amount_l2
-            if it.item_type in ("bank_received_not_book",):
-                adj_book += amt
-            elif it.item_type in ("bank_paid_not_book",):
-                adj_book -= amt
-            elif it.item_type in ("book_received_not_bank",):
-                adj_stmt += amt
-            elif it.item_type in ("book_paid_not_bank",):
-                adj_stmt -= amt
-            elif it.item_type == "adjustment":
-                # adjustment: direction="in" 调整statement（对账单少了收入）
-                #             direction="out" 调整book（系统少了支出）
-                if it.direction == "in":
-                    adj_stmt += amt
-                else:
-                    adj_book -= amt
-        return adj_book,adj_stmt,abs(adj_book-adj_stmt)<=MONEY_TOLERANCE
 
     # ═══════════════════════════════════════════════════
     # force_match — 手动强制匹配
@@ -499,19 +338,3 @@ class BankReconcileEngine:
         rec.confirmed_at = datetime.now()
         rec.confirmed_by = operator
         self.db.flush()
-
-    # ═══════════════════════════════════════════════════
-    # generate_entries — 对未达项生成会计凭证
-    # ═══════════════════════════════════════════════════
-
-    # ═══════════════════════════════════════════════════
-    # _read_book_balance
-    # ═══════════════════════════════════════════════════
-
-    @derives(BankReconciliation.book_balance_l4,
-             from_fields=[AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
-                          OpeningBalanceBankAllocation.amount_l1])
-    def _read_book_balance(self, cutoff: datetime) -> Decimal:
-        from services.bank_book_balance import require_bank_book_balance
-        day = cutoff.date() if isinstance(cutoff, datetime) else cutoff
-        return require_bank_book_balance(self.db, self.account_id, self.bank_account_id, day)

@@ -17,7 +17,7 @@
 # 调用者，routers 必须经命令层——"routers 不 import 引擎但 commands 可以"违反
 # 全序传递性，layers 单契约表达不了，forbidden 契约专职拦这一跳。
 #
-# finance_integration/finance_orchestrator 是账簿集成适配层（post_journal/reverse_journal
+# finance_integration 是账簿集成适配层（post_journal/reverse_journal
 # 等写原语与 get_or_create_ledger_id 等编排/读取函数同在一个模块）。写原语必须经命令层，
 # 展示层直调会让命令层上的校验、幂等与审计整条失效（#271）。
 #
@@ -36,7 +36,7 @@
 # 同一行用冒号连接的成员互可 import；管道连接互不可 import。
 # services、migrations 是无 __init__.py 的 namespace 包，grimp 不扫描其内部
 # （下游边不可见），只作为被 import 的目标登记顶级名一份。
-# scripts/ 是 namespace 包（本机运维命令，import services/models），登记在服务层；
+# scripts/ 是运维与业务模拟入口，位于组合根，允许调用命令而非反向依赖；
 # data/ 目录内无 Python 模块，不参与 import 图。
 
 # mcp_credential_store 仅由 services 命名空间引用，图里只有 backend.mcp_credential_store。
@@ -49,12 +49,12 @@ root_packages =
 name = 分层方向：低层不得 import 高层
 type = layers
 layers =
-    backend.main : backend.frontend_static : frontend_static
+    backend.main : backend.frontend_static : frontend_static : backend.scripts
     backend.routers : routers
     backend.commands : backend.handlers : commands : handlers
     backend.knowledge : backend.accounting_guide : backend.truth_source_scanner : knowledge : accounting_guide
-    backend.schemas : backend.crud : backend.reports : backend.rules : backend.policy : services : schemas : crud : reports : backend.accounting_engine : backend.cost_engine : backend.engine_asset_base : backend.engine_bank : backend.engine_bank_reconcile : backend.engine_finance : backend.engine_fixed_asset : backend.engine_income_tax : backend.engine_intangible_asset : backend.engine_inventory : backend.engine_journal : backend.engine_ledger : backend.engine_period_close : backend.engine_receivable : backend.engine_tax : backend.engine_tax_check : backend.finance_integration : backend.finance_orchestrator : rules : policy : accounting_engine : cost_engine : engine_asset_base : engine_bank : engine_bank_reconcile : engine_finance : engine_fixed_asset : engine_income_tax : engine_intangible_asset : engine_inventory : engine_journal : engine_ledger : engine_period_close : engine_receivable : engine_tax : engine_tax_check : finance_integration : finance_orchestrator : backend.scripts
-    backend.models : backend.models_bank : backend.models_attachments : backend.models_facts : backend.models_finance : backend.models_knowledge : backend.models_reporting : backend.models_tax_evidence : backend.models_todos : backend.database : backend.lineage : backend.middleware : backend.domain : backend.utils : backend.enums : backend.errors : backend.events : backend.operation_result : backend.source_ref : backend.uow : backend.account_codes : backend.account_dep : backend.dependencies : backend.workspace : backend.image_utils : backend.ai_gateway : backend.instance_identity : backend.ledger_identity : backend.ledger_authority : backend.workspace_seal : backend.mcp_credential_store :  backend.instance_lock : backend.version : backend.build_version : backend.ui_context : models : models_bank : models_attachments : models_facts : models_finance : models_knowledge : models_reporting : models_tax_evidence : models_todos : database : lineage : middleware : domain : utils : enums : errors : events : operation_result : source_ref : uow : account_codes : account_dep : dependencies : workspace : image_utils : ai_gateway : instance_identity : ledger_identity : ledger_authority : workspace_seal : migrations : backend.signed_ledger_view : signed_ledger_view : backend.posted_document_guards : posted_document_guards
+    backend.schemas : backend.crud : backend.reports : backend.rules : backend.policy : services : schemas : crud : reports : backend.accounting_engine : backend.cost_engine : backend.engine_asset_base : backend.engine_bank : backend.engine_bank_reconcile : backend.engine_finance : backend.engine_fixed_asset : backend.engine_income_tax : backend.engine_intangible_asset : backend.engine_inventory : backend.engine_journal : backend.engine_ledger : backend.engine_period_close : backend.engine_receivable : backend.engine_tax : backend.engine_tax_check : backend.finance_integration : rules : policy : accounting_engine : cost_engine : engine_asset_base : engine_bank : engine_bank_reconcile : engine_finance : engine_fixed_asset : engine_income_tax : engine_intangible_asset : engine_inventory : engine_journal : engine_ledger : engine_period_close : engine_receivable : engine_tax : engine_tax_check : finance_integration
+    backend.model_defaults : model_defaults : backend.models : backend.models_bank : backend.models_attachments : backend.models_facts : backend.models_finance : backend.models_knowledge : backend.models_reporting : backend.models_tax_evidence : backend.models_todos : backend.database : backend.lineage : backend.middleware : backend.domain : backend.utils : backend.enums : backend.errors : backend.events : backend.operation_result : backend.source_ref : backend.uow : backend.account_codes : backend.account_dep : backend.dependencies : backend.workspace : backend.workspace_paths : backend.image_utils : backend.ai_gateway : backend.instance_identity : backend.ledger_identity : backend.ledger_authority : backend.workspace_seal : backend.mcp_credential_store :  backend.instance_lock : backend.version : backend.build_version : backend.ui_context : models : models_bank : models_attachments : models_facts : models_finance : models_knowledge : models_reporting : models_tax_evidence : models_todos : database : lineage : middleware : domain : utils : enums : errors : events : operation_result : source_ref : uow : account_codes : account_dep : dependencies : workspace : workspace_paths : image_utils : ai_gateway : instance_identity : ledger_identity : ledger_authority : workspace_seal : migrations : backend.signed_ledger_view : signed_ledger_view : backend.posted_document_guards : posted_document_guards
 
 [importlinter:contract:forbidden]
 name = 展示层不得依赖引擎内部（routers 必须经命令层，不得直调引擎）

@@ -1,4 +1,6 @@
 """Canonical actual invoice source to order; no name-guessing or direct writes."""
+
+from enums import PaymentMethod, PaymentStatus
 from typing import Any,List
 from decimal import Decimal, InvalidOperation
 import models
@@ -6,24 +8,7 @@ from domain.purchase_purpose import resolve_inventory_account_code
 from schemas.order import PurchaseItemCreate,SaleItemCreate
 from errors import BusinessError,ErrorCode
 from commands.base import dispatch
-
-
-def resolve_invoice_partner(db,account_id,direction,name,confirmed=None,partner_id=None):
-    model=models.Customer if direction=="out" else models.Supplier
-    chosen=confirmed.get("partner_id") if confirmed is not None else partner_id
-    if confirmed is not None and partner_id is not None and chosen!=partner_id:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"已确认业务和本次明确选择的往来方不同"})
-    query=db.query(model).filter_by(account_id=account_id)
-    if chosen:
-        row=query.filter_by(id=chosen).one_or_none()
-        if row is None:raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"明确选择的往来方不属于当前账本"})
-        if confirmed is None and (row.name or "").strip()!=(name or "").strip():
-            raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"所选实际往来方与票面交易对方不同，请核对真实业务关系"})
-        return row
-    matches=query.filter_by(name=(name or "").strip()).limit(2).all() if (name or "").strip() else []
-    if len(matches)!=1:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"发票自动建单须明确选择同账真实往来方；重名或新客户/供应商请先选择或正式建档，不按名称猜"})
-    return matches[0]
+from services.invoice_partner import resolve_invoice_partner
 
 
 def _actual_date(business_date):
@@ -55,7 +40,7 @@ def _auto_generate_sale_order(db:Any,account_id:int,operator:str,invoice:models.
     return dispatch(CreateOrder(account_id=account_id,operator=operator,order_type="sale",customer_id=customer.id,
         items=order_items,business_date=_actual_date(business_date),tax_amount=_child_tax(invoice,confirmed_business),
         has_invoice=True,notes=f"由发票 {invoice.invoice_no} 自动生成",auto_generated_from=invoice.invoice_no,
-        source_invoice_id=invoice.id,deduct_inventory=True,payment_status="unpaid",payment_method="company"),db)
+        source_invoice_id=invoice.id,deduct_inventory=True,payment_status=PaymentStatus.UNPAID,payment_method=PaymentMethod.COMPANY),db)
 
 
 def _auto_generate_purchase_order(db:Any,account_id:int,operator:str,invoice:models.Invoice,items:List[dict],
@@ -71,5 +56,5 @@ def _auto_generate_purchase_order(db:Any,account_id:int,operator:str,invoice:mod
     return dispatch(CreateOrder(account_id=account_id,operator=operator,order_type="purchase",supplier_id=supplier.id,
         items=order_items,business_date=_actual_date(business_date),tax_amount=_child_tax(invoice,confirmed_business),
         inventory_account_code=code,input_tax_deducted=confirmed_business["input_tax_deducted"] if confirmed_business else None,
-        payment_method=payment_method,payment_status="unpaid",has_invoice=True,deduct_inventory=True,
+        payment_method=payment_method,payment_status=PaymentStatus.UNPAID,has_invoice=True,deduct_inventory=True,
         notes=f"由发票 {invoice.invoice_no} 自动生成",auto_generated_from=invoice.invoice_no,source_invoice_id=invoice.id),db)

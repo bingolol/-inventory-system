@@ -16,6 +16,7 @@
 布置数据——每个用例自成一个类，避免利润叠加导致断言失真。
 """
 from datetime import date, datetime
+from test_support.period_source import explicit_test_period_id
 from decimal import Decimal
 
 import pytest
@@ -102,6 +103,7 @@ def _accrue_income_tax(db, amount, account_id=1):
         "date": CLOSE_DT,
         "source_model": EntityType.TAX_INCOME.value,
         "source_id": period_hash(PERIOD, "income"),
+        "account_period_id": explicit_test_period_id(db, account_id, PERIOD),
     })
     db.commit()
 
@@ -141,7 +143,7 @@ class TestEngineGateBlocksAccrual:
 
         from engine_tax import TaxAccrualEngine
         with pytest.raises(BusinessError) as exc:
-            TaxAccrualEngine(db).execute(2, PERIOD, is_prior_year=False)
+            TaxAccrualEngine(db).execute(2, PERIOD, is_prior_year=False, account_period_id=explicit_test_period_id(db, 2, PERIOD))
 
         assert exc.value.code == GATE_CODE
         assert exc.value.action.value == "user_input"
@@ -167,7 +169,7 @@ class TestEngineGateBlocksReversal:
 
         from engine_tax import TaxAccrualEngine
         with pytest.raises(BusinessError) as exc:
-            TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=False)
+            TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, PERIOD))
 
         assert exc.value.code == GATE_CODE
         assert exc.value.data["delta_l2"] == "-500.00"
@@ -186,7 +188,7 @@ class TestEngineGateBlocksPriorYear:
 
         from engine_tax import TaxAccrualEngine
         with pytest.raises(BusinessError) as exc:
-            TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=True)
+            TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=True, account_period_id=explicit_test_period_id(db, 1, PERIOD))
 
         assert exc.value.code == GATE_CODE
         db.expire_all()
@@ -195,24 +197,27 @@ class TestEngineGateBlocksPriorYear:
 
 
 class TestMonthEndGateBeforeDepreciation:
-    """月结第二道闸：待核 + 有税 → 抛错且 batch_depreciate 未被调用（闸在折旧之前）。"""
+    """月结第二道闸：待核 + 有税 → 抛错且实际月结处理器未被调用（闸在折旧之前）。"""
 
     def test_month_end_blocks_before_depreciation(self, db, monkeypatch):
         _make_pending(db)
         _seed_profit(db, "40000", "4000")
         moves_before = _move_count(db)
 
-        from finance_orchestrator import FinanceOrchestrator
+        from commands.month_end import MonthEndCloseHandler
         calls = []
-        original = FinanceOrchestrator.batch_depreciate
+        original = MonthEndCloseHandler.handle
 
-        def spy(self, period):
-            calls.append(period)
-            return original(self, period)
+        def spy(self, cmd, session):
+            calls.append(cmd.period)
+            return original(self, cmd, session)
 
-        monkeypatch.setattr(FinanceOrchestrator, "batch_depreciate", spy)
+        # The actual parent handler owns every accrual/close child now;
+        # observe entry even on a ledger with no depreciable assets.
+        monkeypatch.setattr(MonthEndCloseHandler, "handle", spy)
 
-        with pytest.raises(BusinessError) as exc:
+        from test_support.command_session import signed_in
+        with signed_in(db, 1), pytest.raises(BusinessError) as exc:
             dispatch(MonthEndClose(account_id=1, operator="user", period=PERIOD,
                                    force=False, require_confirm=False), db)
 
@@ -257,7 +262,11 @@ class TestMonthEndPendingZeroDeltaPasses:
 
     def test_zero_delta_month_end_completes_with_unconfirmed_flag(self, client, db):
         _make_pending(db)
-        _seed_profit(db, "4000", "0")           # 利润 4000 → 25% 参考值 1000
+        # Formal close needs actual receivable originals. The same 4,000
+        # revenue comes from a real authorized service invoice, not a bare 1122 row.
+        from tests.integration.test_income_tax_correction_flow import _seed_profit as seed_real_profit
+        sale_id = seed_real_profit(db, client, datetime(2026, 6, 20), revenue="4000")
+        assert sale_id is not None and db.get(models.SaleOrder, sale_id).total_price_l1 == Decimal("4000")
         _accrue_income_tax(db, "1000")          # 已计提 1000 → delta = 0
 
         response = client.post('/api/finance/month-close',
@@ -289,7 +298,7 @@ class TestQualifiedSmallMicroAccrual:
         _seed_profit(db, "40000", "4000")          # 利润 36000 → 36000×25%×20% = 1800
 
         from engine_tax import TaxAccrualEngine
-        result = TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=False)
+        result = TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, PERIOD))
 
         assert result['status'] == 'ok'
         assert result['target_income_tax'] == 1800.0
@@ -308,7 +317,7 @@ class TestDisqualifiedAccrualAt25Percent:
         _seed_profit(db, "40000", "4000")          # 利润 36000 → 25% = 9000
 
         from engine_tax import TaxAccrualEngine
-        result = TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=False)
+        result = TaxAccrualEngine(db).execute(1, PERIOD, is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, PERIOD))
 
         assert result['status'] == 'ok'
         assert result['target_income_tax'] == 9000.0
@@ -326,7 +335,7 @@ class TestDecemberCloseReadsAnnualFacts:
         _seed_profit(db, "40000", "4000", day=datetime(2025, 6, 20))
 
         from engine_tax import TaxAccrualEngine
-        result = TaxAccrualEngine(db).execute(1, "2025-12", is_prior_year=False)
+        result = TaxAccrualEngine(db).execute(1, "2025-12", is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, "2025-12"))
 
         assert result['status'] == 'ok'
         assert result['target_income_tax'] == 1800.0
@@ -467,7 +476,8 @@ class TestExplicitCloseAfterSurchargeGate:
         assert _moves_of_type(db, EntityType.TAX_SURCHARGE.value) == 1
         before = _move_count(db)
         response = client.post('/api/finance/month-close', headers=make_headers('user'), json={'period': PERIOD,'require_confirm':True})
-        assert response.status_code == 422 and response.json()['error']['code'] == GATE_CODE.value, response.text
+        assert response.status_code == 409 and response.json()['error']['code'] == GATE_CODE.value, response.text
+        assert response.json()['error']['data']['delta_l2'] == '7997.00'
         db.expire_all()
         assert _move_count(db) == before
         assert _moves_of_type(db, EntityType.TAX_INCOME_REVERSAL.value) == 0

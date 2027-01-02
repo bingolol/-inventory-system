@@ -55,8 +55,8 @@ def seeded(db):
     db.commit()
     eng = InventoryEngine(db)
     eng.inbound(ACCOUNT_ID, product.id, 10, Decimal("100"), "purchase_order", 9001,
-                move_date=_dt(1))
-    eng.outbound(ACCOUNT_ID, product.id, 4, "sale_order", SALE_ORDER_ID, move_date=_dt(2))
+                operator="fixture-stock", move_date=_dt(1))
+    eng.outbound(ACCOUNT_ID, product.id, 4, "sale_order", SALE_ORDER_ID, operator="fixture-stock", move_date=_dt(2))
     db.flush()
     return db, product.id, eng
 
@@ -69,7 +69,7 @@ def seeded_purchase(db):
     db.commit()
     eng = InventoryEngine(db)
     eng.inbound(ACCOUNT_ID, product.id, 10, Decimal("100"), "purchase_order", PURCHASE_ORDER_ID,
-                move_date=_dt(1))
+                operator="fixture-stock", move_date=_dt(1))
     db.flush()
     return db, product.id, eng
 
@@ -82,12 +82,12 @@ def test_销售退货冲红与整单取消不撞键(seeded):
     """
     db, pid, eng = seeded
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                source_id_override=COLLIDING_ID,
+                operator="fixture-stock", source_id_override=COLLIDING_ID,
                 cause_source_type=EntityType.SALE_RETURN.value,
                 cause_source_id=RETURN_ID,
                 move_date=_dt(3))
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                move_date=_dt(3))
+                operator="fixture-stock", move_date=_dt(3))
     db.flush()
 
     rows = _reversals(db, pid, "sale_order_reversal")
@@ -104,12 +104,12 @@ def test_采购红票冲红与整单取消不撞键(seeded_purchase):
     """同一机制在采购族：红票 id 恰等于采购单 id 时，红票冲红与整单取消必须各写一条。"""
     db, pid, eng = seeded_purchase
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "purchase_order", PURCHASE_ORDER_ID,
-                source_id_override=COLLIDING_RED_INVOICE_ID,
+                operator="fixture-stock", source_id_override=COLLIDING_RED_INVOICE_ID,
                 cause_source_type=EntityType.INVOICE.value,
                 cause_source_id=RED_INVOICE_ID,
                 move_date=_dt(3))
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "purchase_order", PURCHASE_ORDER_ID,
-                move_date=_dt(3))
+                operator="fixture-stock", move_date=_dt(3))
     db.flush()
 
     rows = _reversals(db, pid, "purchase_order_reversal")
@@ -124,7 +124,7 @@ def test_同参数重复冲红仍幂等(seeded):
     db, pid, eng = seeded
     for _ in range(2):
         eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                    source_id_override=COLLIDING_ID,
+                    operator="fixture-stock", source_id_override=COLLIDING_ID,
                     cause_source_type=EntityType.SALE_RETURN.value,
                     cause_source_id=RETURN_ID,
                     move_date=_dt(3))
@@ -140,7 +140,7 @@ def test_同参数重复冲红仍幂等_不传起因来源(seeded):
     db, pid, eng = seeded
     for _ in range(2):
         eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                    move_date=_dt(3))
+                    operator="fixture-stock", move_date=_dt(3))
     db.flush()
 
     rows = _reversals(db, pid, "sale_order_reversal")
@@ -160,7 +160,7 @@ def test_跨账本同商品调用被拒绝(seeded):
 
     with pytest.raises(BusinessError) as exc:
         eng.reverse(OTHER_ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                    source_id_override=COLLIDING_ID,
+                    operator="fixture-stock", source_id_override=COLLIDING_ID,
                     cause_source_type=EntityType.SALE_RETURN.value,
                     cause_source_id=RETURN_ID,
                     move_date=_dt(3))

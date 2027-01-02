@@ -12,11 +12,11 @@ from database import get_db
 from errors import BusinessError, ErrorCode
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
-from utils import Q2
+from utils import Q2, get_or_404
 from utils.price import ROUND_HALF_UP
 import schemas, crud
 from commands.base import dispatch
-from routers._commands import write_transaction
+from routers._commands import write_command_batch
 from commands.orders import (
     DeleteOrder, can_edit_order,
     CancelOrder, RestoreOrder,
@@ -40,13 +40,25 @@ router.include_router(build_no_invoice_attempt_router(
 ))
 
 
+def _sale_master_name(db, order, model, identity, label):
+    """A historical non-null master link must identify an actual same-book row."""
+    try:
+        return get_or_404(db, model, identity, order.account_id).name
+    except BusinessError as error:
+        if error.code not in (ErrorCode.PRODUCT_NOT_FOUND, ErrorCode.CUSTOMER_NOT_FOUND):
+            raise
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+            "details": f"销售单 #{order.id} 原{label}主档归属无法在本账核实，请核对历史关联",
+        }) from None
+
+
 def _build_sale_out(db, order, invoiced: bool = False, remaining_receivable=None):
     items = []
     for item in order.items:
         items.append(schemas.SaleItemOut(
             id=item.id,
             product_id=item.product_id,
-            product_name=item.product.name if item.product else None,
+            product_name=_sale_master_name(db, order, models.Product, item.product_id, "商品"),
             quantity=item.quantity_l1,
             unit_price=item.unit_price_l1,
             gross_unit_price=item.gross_unit_price_l1,
@@ -59,7 +71,8 @@ def _build_sale_out(db, order, invoiced: bool = False, remaining_receivable=None
         can_edit=can_edit_order(db, order),
         order_no=order.order_no,
         customer_id=order.customer_id,
-        customer_name=order.customer.name if order.customer else "散客",
+        customer_name=("散客" if order.customer_id is None else
+                       _sale_master_name(db, order, models.Customer, order.customer_id, "客户")),
         remaining_receivable=remaining_receivable,
         order_type=order.order_type if order.order_type is not None else OrderType.RETAIL,
         total_price=order.total_price_l1,
@@ -198,7 +211,7 @@ def get_sale_for_edit(sale_id: int, account_id: int = Depends(get_account_id), d
 
 @router.put("/{sale_id}")
 def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with write_transaction(db):
+    with write_command_batch(db):
         try:
             order = None
             has_items = data.items is not None
@@ -338,6 +351,7 @@ def confirm_suspended_sale(
         account_id=account_id,
         operator=operator,
         order_id=sale_id,
+        expected_state=OrderStatus.SUSPENDED,
     ), db)
 
     if not order:

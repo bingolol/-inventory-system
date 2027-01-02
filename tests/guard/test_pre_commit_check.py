@@ -46,6 +46,7 @@ def _make_repo(tmp_path: Path) -> Path:
     # pre_commit_check 依赖同目录的 ruff_gate；真实仓库里两个文件一起存在，
     # 合成仓库只复制一个就会 ModuleNotFoundError（不是脚本的错，是现场缺件）。
     shutil.copy2(GATE, repo / "scripts" / "ruff_gate.py")
+    shutil.copy2(SCRIPTS_DIR / "business_dependency_guard.py", repo / "scripts" / "business_dependency_guard.py")
     shutil.copy2(REPO_ROOT / "tests" / "__init__.py", repo / "tests" / "__init__.py")
     shutil.copytree(
         REPO_ROOT / "tests" / "guard",
@@ -341,6 +342,7 @@ def test_run_lint_imports_forces_utf8_and_pythonpath_on_child(monkeypatch):
     PYTHONUTF8=0 不许透传进来（真实仓库提交环境不可控）。"""
     checks = _load()
     monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(("other-checkout/backend", "other-checkout")))
     captured: dict[str, object] = {}
 
     def fake_run(cmd, **kwargs):
@@ -357,6 +359,8 @@ def test_run_lint_imports_forces_utf8_and_pythonpath_on_child(monkeypatch):
     path_parts = env["PYTHONPATH"].split(os.pathsep)
     assert path_parts[0] == str(checks.ROOT)
     assert path_parts[1] == str(checks.BACKEND)
+    assert "other-checkout/backend" not in path_parts
+    assert "other-checkout" not in path_parts
     assert captured["cwd"] == str(checks.ROOT)
 
 
@@ -435,14 +439,66 @@ def test_parse_lint_violations_drops_unclosed_buffer_and_section_headers():
 
 
 def test_real_lint_output_catches_qiaoyou_pairs_with_fixed_parser():
-    """真实仓库输出端到端钉子：修复后的解析必须把 qiaoyou_sim 三对违规全部
-    解析出来（它们是真实存在的分层违规，基线已按棘轮纪律登记）。"""
+    """Formal scripts are now composition roots: keep the live imports and
+    require the actual production config and empty violation ratchet to agree."""
+    import ast
+
     checks = _load()
+    for name in ("helpers", "reset_and_run_all", "run_declarations_and_validate"):
+        source = REPO_ROOT / "backend/scripts/qiaoyou_sim" / (name + ".py")
+        assert any(isinstance(node, ast.ImportFrom) and
+                   (node.module == "commands" or (node.module or "").startswith("commands."))
+                   for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))))
     result = checks._run_lint_imports()
     output = checks._text(result.stdout)
+    assert result.returncode == 0, output + checks._text(result.stderr)
+    assert checks._parse_lint_violations(output) == []
+    baseline, bad = checks._parse_baseline()
+    assert not bad and not baseline
+    ok, detail = checks.check_import_linter(["backend/scripts/qiaoyou_sim/helpers.py"])
+    assert ok, detail
 
-    pairs = {(src, dst) for src, dst, _ in checks._parse_lint_violations(output)}
 
-    assert ("backend.scripts.qiaoyou_sim.helpers", "commands") in pairs
-    assert ("backend.scripts.qiaoyou_sim.reset_and_run_all", "commands") in pairs
-    assert ("backend.scripts.qiaoyou_sim.run_declarations_and_validate", "commands") in pairs
+def test_real_lint_output_rejects_command_importing_script_root(tmp_path, monkeypatch):
+    """Exercise the real linter and parser with the reverse of the now-legal
+    script -> command composition edge, not fabricated console output."""
+    checks = _load()
+    backend = tmp_path / "backend"
+    for package in ("scripts", "commands"):
+        (backend / package).mkdir(parents=True)
+        (backend / package / "__init__.py").write_text("", encoding="utf-8")
+    (backend / "__init__.py").write_text("", encoding="utf-8")
+    helper = backend / "scripts/helper.py"
+    command = backend / "commands/entry.py"
+    helper.write_text("from backend.commands import entry\n", encoding="utf-8")
+    command.write_text("", encoding="utf-8")
+    # Same two real layer members and order from production; the synthetic
+    # fixture is intentionally minimal, not a modification of production rules.
+    config = tmp_path / ".importlinter"
+    members = checks._layer_member_names()
+    assert "backend.scripts" in members and "backend.commands" in members
+    config.write_text(
+        "[importlinter]\nroot_packages =\n    backend\n"
+        "[importlinter:contract:layers]\nname = 分层方向\ntype = layers\n"
+        "layers =\n    backend.scripts\n    backend.commands\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(checks, "ROOT", tmp_path)
+    monkeypatch.setattr(checks, "BACKEND", backend)
+    monkeypatch.setattr(checks, "_IMPORT_LINTER_CONFIG", config)
+    result = checks._run_lint_imports()
+    assert result.returncode == 0, checks._text(result.stdout)
+    assert checks._parse_lint_violations(checks._text(result.stdout)) == []
+    helper.write_text("", encoding="utf-8")
+    command.write_text("from backend.scripts import helper\n", encoding="utf-8")
+    result = checks._run_lint_imports()
+    assert result.returncode != 0
+    violations = checks._parse_lint_violations(checks._text(result.stdout))
+    assert ("backend.commands.entry", "backend.scripts.helper", "1") in violations, checks._text(result.stdout)
+
+
+def test_layer_registration_failure_cannot_be_hidden_by_clean_lint(tmp_path, monkeypatch):
+    checks = _layer_repo(tmp_path, monkeypatch, low_imports_high=False)
+    monkeypatch.setattr(checks, "check_layer_registration", lambda: (False, "未登记的新模块"))
+    ok, _ = checks.check_import_linter(["backend/low/mod.py"])
+    assert not ok

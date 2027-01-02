@@ -1,17 +1,17 @@
 """Confirmed original-bank repayment impact: no second cash event."""
+from enums import AccountMoveState
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, LedgerScope, ObservedWrite,
     Operation, ResultProof, RowRef, WritePermit, WriteRole,
 )
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, journal_day as _day, observe_journal_posting
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
+from services.repayment_facts import resolve_unallocated_bank_source
 
 
 def _resolve_unallocated(cmd, db, scope: LedgerScope):
-    from commands.personal_advance_commands import resolve_unallocated_bank_source
-
-    tx, existing = resolve_unallocated_bank_source(cmd, db)
+    tx, existing = resolve_unallocated_bank_source(db, cmd.account_id, cmd.data.bank_transaction_id)
     day = _day(tx.transaction_date_l1)
     permits = []
     prior = ()
@@ -19,7 +19,7 @@ def _resolve_unallocated(cmd, db, scope: LedgerScope):
         from models_finance import AccountMove
         moves = db.query(AccountMove).filter_by(
             ledger_id=scope.gl_ledger_id, source_type=EntityType.PERSONAL_ADVANCE_REPAY.value,
-            source_id=existing.id, state="posted", is_reversal=False,
+            source_id=existing.id, state=AccountMoveState.POSTED, is_reversal=False,
         ).all()
         if len(moves) != 1:
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
@@ -34,7 +34,7 @@ def _resolve_unallocated(cmd, db, scope: LedgerScope):
             expected_attrs=(("advance_id", None), ("allocation_status", "pending"), ("is_reversed", False)),
             min_count=1, max_count=1,
         ))
-        permits.extend(_bank_journal_permits(
+        permits.extend(journal_layout_permits(
             db, scope, day, financial_type=EntityType.PERSONAL_ADVANCE_REPAYMENT,
             source_type=EntityType.PERSONAL_ADVANCE_REPAY.value, source_slot="repayment",
             source_payload={"amount": tx.amount_l1, "bank_account_id": tx.bank_account_id,
@@ -68,7 +68,7 @@ def _read_unallocated(cmd, db, result, scope: LedgerScope):
              and _day(repayment.repayment_date_l1) == _day(tx.transaction_date_l1))
     moves = db.query(AccountMove).filter_by(
         ledger_id=scope.gl_ledger_id, source_type=EntityType.PERSONAL_ADVANCE_REPAY.value,
-        source_id=rid, is_reversal=False, state="posted",
+        source_id=rid, is_reversal=False, state=AccountMoveState.POSTED,
     ).all()
     if len(moves) != 1:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "偿还认领没有唯一实际原凭证"})
@@ -83,7 +83,7 @@ def _observe_unallocated(db, records, scope: LedgerScope):
     from models import PersonalAdvanceRepayment, BankTransaction
 
     journal_records = tuple(r for r in records if r.get("table") != "personal_advance_repayments")
-    observed, errors = observe_bank_posting(
+    observed, errors = observe_journal_posting(
         db, journal_records, scope,
         source_models={EntityType.PERSONAL_ADVANCE_REPAY.value:
                        (PersonalAdvanceRepayment, "personal_advance_repayments")},

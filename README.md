@@ -34,6 +34,11 @@ doc-type: reference
 - **Python 3.10+**（建议 3.10 / 3.11）
 - **Node.js 18+**（含 npm）
 
+运行前后端响应读键契约（`tests/unit/test_api_response_keys.py`，也包含在
+`quick/full`）前须先执行 `cd frontend && npm ci`，以使用锁定的 Vue/Babel AST
+测试工具。不再以正则猜读键；缺 Node 或锁定依赖时该门禁明确失败并提示安装，
+不会跳过。其他单独后端业务用例未引入此环境依赖。
+
 ### 1. 克隆仓库
 
 ```bash

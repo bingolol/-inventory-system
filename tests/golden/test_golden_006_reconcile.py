@@ -20,7 +20,7 @@ pytestmark = pytest.mark.golden
 
 from main import app
 from database import get_db, Base, init_db
-import database, models
+import database
 from golden_helpers import make_engine, _get_id
 from independent_accounting_engine import calculate, Facts, SupplierOverpayment
 
@@ -39,13 +39,13 @@ class TestGolden006SupplierOverpayment:
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
         Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import add_confirmed_identity_baseline, ensure_default_account
+        from factories import ensure_default_account
         db = _SessionLocal()
         try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            acc.taxpayer_type_l3 = "general"; acc.enable_vat_deduction = True
-            add_confirmed_identity_baseline(db, acc.id, "general")
+            # General taxpayer is the original business fact, not a later
+            # silent change to a small-scale ledger/history.
+            acc = ensure_default_account(db, taxpayer_type="general", identity="baseline")
+            acc.enable_vat_deduction = True
             db.commit()
         finally: db.close()
         def _g():
@@ -64,19 +64,20 @@ class TestGolden006SupplierOverpayment:
         r = c.post("/api/bank-accounts", json={
             "bank_name": "测试银行", "account_number": "62220200001", "balance": 0,
         }, headers=H)
-        assert r.status_code == 200; s["bank_id"] = _get_id(r, "bank_account")
+        assert r.status_code == 200, r.text; s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
             "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
+            "bank_items": [{"bank_account_id": s["bank_id"], "amount": float(BANK_OPEN)}],
             "inventory_value": 0, "fixed_assets_original": 0,
             "accumulated_depreciation": 0, "intangible_assets_original": 0,
             "accumulated_amortization": 0, "accounts_payable": 0,
             "tax_payable": 0, "long_term_borrowings": 0,
             "paid_in_capital": float(BANK_OPEN), "retained_earnings": 0,
         }, headers=H)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # Step 1: 费用 600 挂账并付款
         r = c.post("/api/expenses", json={
@@ -94,7 +95,7 @@ class TestGolden006SupplierOverpayment:
             "related_entity_id": s["expense_id"], "amount": float(EXPENSE_AMOUNT),
             "payment_date": "2026-01-10", "bank_account_id": s["bank_id"],
         }, headers=H)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # Step 2: 冲红费用
         r = c.post(f"/api/expenses/{s['expense_id']}/reverse", headers=H)
@@ -116,10 +117,10 @@ class TestGolden006SupplierOverpayment:
 
         # ═══ L3 报表 API 验证 ═══
         r = c.get("/api/financial-reports/balance-sheet?date=2026-01-31", headers=H)
-        assert r.status_code == 200; bs = r.json()
+        assert r.status_code == 200, r.text; bs = r.json()
         r = c.get("/api/financial-reports/income-statement"
                   "?start_date=2026-01-01&end_date=2026-01-31", headers=H)
-        assert r.status_code == 200; pl = r.json()
+        assert r.status_code == 200, r.text; pl = r.json()
 
         tol = Decimal("0.05")
         assert abs(Decimal(str(bs["total_assets"])) - expected.balance_sheet.total_assets) <= tol, \

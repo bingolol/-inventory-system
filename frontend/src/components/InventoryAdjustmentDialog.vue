@@ -4,11 +4,11 @@
     <el-alert v-if="loading" title="正在读取同账本的服务器原次" type="info" :closable="false"/>
     <el-alert v-if="error" :title="error" type="warning" :closable="false"/>
     <template v-if="attempt">
-      <el-alert v-if="!unknown && attempt.scope_state==='lifecycle_changed'" title="账套已停用后重新启用。请核对原单，旧批准已失效，不能再次执行。" type="warning" :closable="false"/>
+      <el-alert v-if="!unknown && isResolutionOnlyAttempt(attempt)" :title="resolutionOnlyMessage(attempt)" type="warning" :closable="false"/>
       <el-alert v-if="unknown" title="原次状态或授权未能核实，只能重新查询；不另建一笔。" type="warning" :closable="false"/>
       <div v-else-if="attempt.state==='reserved'">
         <p>原次商品 {{attempt.review.product_name||'#'+attempt.review.product_id}} · 盘点实际日期 {{attempt.review.adjust_date}}。</p>
-        <p>实盘总量 {{attempt.review.quantity ?? attempt.review.target_quantity ?? '待核'}}；原因 {{attempt.review.reason||'待核'}}。如已换登录/授权，重新确认同一原次。</p>
+        <p>实盘总量 {{attempt.review.quantity ?? attempt.review.target_quantity ?? '待核'}}；原因 {{attempt.review.reason||'待核'}}。<span v-if="!isResolutionOnlyAttempt(attempt)">如已换登录/授权，重新确认同一原次。</span></p>
       </div>
     </template>
     <template v-if="detail">
@@ -16,9 +16,10 @@
       <p>商品 #{{detail.original_receipt.product_id}}，盘点日 {{detail.original_receipt.adjust_date}}，原目标数 {{valueText(detail.original_receipt.target_quantity)}}，原差额 {{valueText(detail.original_receipt.delta)}}，原金额 {{valueText(detail.original_receipt.amount)}} 元。</p>
       <p>库存移动 #{{detail.original_receipt.stock_move_id}}；原过渡凭证 <router-link :to="{path:'/finance/books',query:{tab:'journal',move_id:detail.original_receipt.transition_voucher_id}}">#{{detail.original_receipt.transition_voucher_id}}</router-link>。</p>
       <p>实际当前数量 {{valueText(detail.current.quantity)}}、库存价值 {{valueText(detail.current.total_value)}} 元、平均成本 {{valueText(detail.current.average_cost)}}。历史盘点事实与当前结果分别读取。</p>
-      <p v-if="detail.current.reversed===true">此原次已冲红，不可再入账或审批。</p>
+      <el-alert v-if="detail.current.posting_status==='needs_review'" title="原盘点库存及凭证链待核，只读保留事实，不办理审批、冲回或结束原次。" type="warning" :closable="false"/>
+      <p v-else-if="detail.current.reversed===true">此原次已冲红，不可再入账或审批。</p>
       <p v-else-if="detail.current.approval_voucher_id">审批凭证 <router-link :to="{path:'/finance/books',query:{tab:'journal',move_id:detail.current.approval_voucher_id}}">#{{detail.current.approval_voucher_id}}</router-link>；实际审批日期 {{detail.current.approval_date??'待核'}}。</p>
-      <template v-else-if="detail.current.reversed===false&&detail.current.approval_voucher_id===null&&scope?.writable">
+      <template v-else-if="detail.current.posting_status==='posted'&&detail.current.reversed===false&&detail.current.approval_voucher_id===null&&scope?.writable">
         <h4>审批原盘点单</h4>
         <el-form label-position="top">
           <el-form-item label="实际批准日期" required><el-date-picker v-model="approveDate" value-format="YYYY-MM-DD" type="date" placeholder="实际日期" :disabled="busy"/></el-form-item>
@@ -29,7 +30,7 @@
         </el-form>
         <el-alert v-if="!dispositions.length||enums.isError" title="实际审批处置选项尚未核实，重新读取后才能审批。" type="warning" :closable="false"/><el-button :loading="busy" :disabled="!canApprove" @click="approve">核对并审批此原单</el-button>
       </template>
-      <section v-if="detail.current.reversed===false&&scope?.writable">
+      <section v-if="detail.current.posting_status==='posted'&&detail.current.reversed===false&&scope?.writable">
         <el-divider>按实际原盘点期间冲回</el-divider>
         <p>原盘点日期 {{detail.original_receipt.adjust_date}}、过渡凭证 #{{detail.original_receipt.transition_voucher_id}}。如已审批：按实际原审批凭证 #{{detail.current.approval_voucher_id||'无'}}（实际批准日期 {{detail.current.approval_date??'待核'}}）及其实际原期间反向。关期或缺原凭证则由服务明确拒绝，不改写历史业务日期，不代替采购/销售退货。</p>
         <el-input v-model="reverseReason" type="textarea" placeholder="填写真实冲回依据" :maxlength="500" :disabled="busy"/>
@@ -57,7 +58,7 @@
       <el-button v-if="!attempt&&!detail&&row" type="primary" :loading="busy" :disabled="!canPrepare" @click="prepare">确认盘点并登记待审批原次</el-button>
       <template v-if="attempt&&!unknown">
         <el-button v-if="attempt.state==='reserved'" :disabled="busy||!scope?.writable" @click="finish('discard_not_recorded')">放弃确定未入账的原次</el-button>
-        <el-button v-if="attempt.state==='reserved' && attempt.scope_state!=='lifecycle_changed'" type="primary" :disabled="busy||!scope?.writable" @click="retry">核对或重试此原次</el-button>
+        <el-button v-if="attempt.state==='reserved' && !isResolutionOnlyAttempt(attempt)" type="primary" :disabled="busy||!scope?.writable" @click="retry">核对或重试此原次</el-button>
         <el-button v-if="attempt.state==='committed'&&detail" type="primary" :disabled="busy||!scope?.writable" @click="finish('acknowledge_recorded')">已核对原单，结束本次</el-button>
       </template>
     </template>
@@ -69,9 +70,10 @@ import {ElMessage,ElMessageBox} from 'element-plus'
 import FlowGuidance from './FlowGuidance.vue'
 import attempts from '../api/businessAttempts'
 import products from '../api/products'
+import {decodeFields,DecodeError} from '../composables/readResource'
 import {createLedgerScope} from '../utils/ledgerScope'
 import {useEnumsStore} from '../stores/enums'
-import {attemptReviewParameters, canResolveAttempt} from '../utils/attemptReview'
+import {attemptReviewParameters,canResolveAttempt,isResolutionOnlyAttempt,resolutionOnlyMessage} from '../utils/attemptReview'
 const enums=useEnumsStore()
 const props=defineProps({visible:Boolean,row:{type:Object,default:null}})
 const emit=defineEmits(['update:visible','saved'])
@@ -85,22 +87,46 @@ const positive=n=>Number.isInteger(n)&&n>0
 const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)
 const same=(snapshot,run=generation)=>alive&&props.visible&&generation===run&&authority.same(snapshot)&&scope.value?.key===snapshot?.key
 const valueText=v=>v==null?'待核':String(v)
-const unknown=computed(()=>!!attempt.value&&(!canResolveAttempt(attempt.value, attempt.value.state==='reserved' ? 'discard_not_recorded' : 'acknowledge_recorded')||(attempt.value.state==='reserved'&&!attempt.value.review)||(attempt.value.state==='committed'&&!detail.value)))
+const postingVerified=computed(()=>detail.value?.current.posting_status==='posted'||detail.value?.current.posting_status==='reversed')
+const acknowledgedFacts=computed(()=>postingVerified.value&&detail.value.original_receipt.original_facts_available===true)
+const unknown=computed(()=>!!attempt.value&&(!canResolveAttempt(attempt.value, attempt.value.state==='reserved' ? 'discard_not_recorded' : 'acknowledge_recorded')||(attempt.value.state==='reserved'&&!attempt.value.review)||(attempt.value.state==='committed'&&!acknowledgedFacts.value)))
 const canPrepare=computed(()=>ready.value&&!loading.value&&!busy.value&&!attempt.value&&!detail.value&&scope.value?.writable&&same(scope.value)&&positive(props.row?.product_id)&&Number.isInteger(quantity.value)&&quantity.value>=0&&props.row?.quantity!=null&&quantity.value!==Number(props.row.quantity)&&validDate(date.value)&&reason.value.trim()&&
  (unitCost.value==null||(quantity.value>Number(props.row.quantity)&&Number.isFinite(unitCost.value)&&unitCost.value>=0)))
 const dispositions=computed(()=>{const groups=enums.getValues('inventory_dispositions_by_direction'),n=Number(detail.value?.original_receipt?.delta),values=n>0?groups?.gain:n<0?groups?.loss:null;return Array.isArray(values)?values.map(value=>({value,label:enums.getLabel('inventory_disposition',value)})):[]})
 const gainAccounts=computed(()=>{const values=enums.getValues('gain_account_codes');return Array.isArray(values)?values.map(value=>({value,label:value+' '+enums.getLabel('gain_account_codes',value)})):[]})
-const canApprove=computed(()=>!busy.value&&scope.value?.writable&&same(scope.value)&&detail.value?.current.reversed===false&&detail.value?.current.approval_voucher_id===null&&validDate(approveDate.value)&&dispositions.value.some(i=>i.value===disposition.value)&&(disposition.value!=='gain'||gainAccounts.value.some(item=>item.value===gainAccount.value)))
-const canReverse=computed(()=>!busy.value&&scope.value?.writable&&same(scope.value)&&detail.value?.current.reversed===false&&positive(detail.value?.original_receipt.adjustment_id)&&positive(detail.value?.original_receipt.transition_voucher_id)&&(!detail.value.current.approval_voucher_id||validDate(detail.value.current.approval_date))&&Boolean(reverseReason.value.trim()))
+const canApprove=computed(()=>!busy.value&&scope.value?.writable&&same(scope.value)&&detail.value?.current.posting_status==='posted'&&detail.value.current.reversed===false&&detail.value?.current.approval_voucher_id===null&&validDate(approveDate.value)&&dispositions.value.some(i=>i.value===disposition.value)&&(disposition.value!=='gain'||gainAccounts.value.some(item=>item.value===gainAccount.value)))
+const canReverse=computed(()=>!busy.value&&scope.value?.writable&&same(scope.value)&&detail.value?.current.posting_status==='posted'&&detail.value.current.reversed===false&&positive(detail.value?.original_receipt.adjustment_id)&&positive(detail.value?.original_receipt.transition_voucher_id)&&(!detail.value.current.approval_voucher_id||validDate(detail.value.current.approval_date))&&Boolean(reverseReason.value.trim()))
 function clearApproval(){approveDate.value='';disposition.value='';gainAccount.value='';reverseReason.value=''}
 function summary(a){const r=a?.review||a?.receipt?.original_receipt;if(!r)return[];return ['商品 #'+r.product_id+(r.product_name?' '+r.product_name:''),'实际日期 '+r.adjust_date,'实盘总量 '+valueText(r.quantity??r.target_quantity),...(r.reason?['原因 '+r.reason]:[]),...(r.adjustment_id?['原盘点单 #'+r.adjustment_id,'过渡凭证 #'+r.transition_voucher_id]:[])]}
-function validDetail(result,productId,id){const r=result?.original_receipt;return result?.found===true&&r?.product_id===productId&&r.adjustment_id===id&&positive(r.stock_move_id)&&positive(r.transition_voucher_id)&&r.delta!=null&&result.current&&typeof result.current.reversed==='boolean'&&'approval_voucher_id' in result.current}
+function decodeDetail(result,productId,id){
+ const envelope=decodeFields(result,{found:'boolean',original_receipt:'object',current:'object'},{label:'盘点原单'})
+ const r=decodeFields(envelope.original_receipt,{product_id:'number',adjustment_id:'number',stock_move_id:'number',
+  transition_voucher_id:'number',adjust_date:'string',delta:'string',direction:'string',amount:'string',
+  original_facts_available:'boolean'},{label:'盘点原始回执'})
+ const c=decodeFields(envelope.current,{quantity:'string',total_value:'string',average_cost:'string',reversed:'boolean',
+  posting_status:'string'},{label:'盘点当前状态'})
+ const decimal=v=>typeof v==='string'&&v.trim()!==''&&Number.isFinite(Number(v))
+ const approvalPair=source=>'approval_voucher_id' in source&&'approval_date' in source&&
+  ((source.approval_voucher_id===null&&source.approval_date===null)||(positive(source.approval_voucher_id)&&validDate(source.approval_date)))
+ if(envelope.found!==true||r.product_id!==productId||r.adjustment_id!==id||!positive(r.stock_move_id)||!positive(r.transition_voucher_id)||
+  !validDate(r.adjust_date)||!(r.direction==='gain'||r.direction==='loss')||!decimal(r.delta)||!decimal(r.amount)||
+  !('target_quantity' in envelope.original_receipt)||!(envelope.original_receipt.target_quantity===null||decimal(envelope.original_receipt.target_quantity))||
+  (r.original_facts_available&&envelope.original_receipt.target_quantity===null)||!approvalPair(envelope.original_receipt)||!approvalPair(envelope.current)||
+  ![c.quantity,c.total_value,c.average_cost].every(decimal)||
+  !(c.posting_status==='needs_review'||(c.posting_status==='posted'&&!c.reversed)||(c.posting_status==='reversed'&&c.reversed)))
+  throw new DecodeError('盘点原单与当前状态尚未核实')
+ return result
+}
 async function readDetail(productId,id,snapshot,run){
- const result=await products.readAdjustment(productId,id,snapshot.api)
- if(!same(snapshot,run))return false
- if(!validDetail(result,productId,id))throw Error('盘点原单与当前状态尚未核实')
- detail.value=result
- return true
+ try{
+  const result=await products.readAdjustment(productId,id,snapshot.api)
+  if(!same(snapshot,run))return false
+  detail.value=decodeDetail(result,productId,id)
+  return true
+ }catch(error){
+  if(same(snapshot,run)){detail.value=null;clearApproval()}
+  throw error
+ }
 }
 async function reload(reset=false){
  const snapshot=authority.capture(),run=++generation
@@ -132,7 +158,7 @@ async function execute(snapshot,run,a,params){
  if(!same(snapshot,run))return
  if(result.attempt?.attempt_id!==a.attempt_id)throw Error('原次回执不匹配')
  await reload()
- if(same(snapshot)&&detail.value&&attempt.value?.attempt_id===a.attempt_id){emit('saved');ElMessage.success('已读取实际原盘点和过渡凭证；不会重复盘点')}
+ if(same(snapshot)&&acknowledgedFacts.value&&attempt.value?.attempt_id===a.attempt_id){emit('saved');ElMessage.success('已读取实际原盘点和过渡凭证；不会重复盘点')}
 }
 async function prepare(){
  const snapshot=scope.value,run=generation
@@ -149,7 +175,7 @@ async function prepare(){
 }
 async function retry(){
  const snapshot=scope.value,run=generation,a=attempt.value
- if(!same(snapshot,run)||busy.value||!snapshot.writable||unknown.value||a?.state!=='reserved'||a.scope_state==='lifecycle_changed')return
+ if(!same(snapshot,run)||busy.value||!snapshot.writable||unknown.value||a?.state!=='reserved'||isResolutionOnlyAttempt(a))return
  const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新核对盘点原次')
  if(params===null||!same(snapshot,run)||busy.value||attempt.value!==a)return
  busy.value=true;try{await execute(snapshot,run,a,params)}catch{if(same(snapshot,run)){await reload();if(same(snapshot)&&!detail.value)error.value='原次结果待核，不另记。'}}finally{if(alive)busy.value=false}
@@ -170,7 +196,7 @@ async function approve(){
  if(!same(snapshot,run)||!canApprove.value||detail.value.original_receipt.adjustment_id!==facts.adj_id||disposition.value!==facts.disposition||approveDate.value!==facts.approve_date||(facts.gain_account_code&&facts.gain_account_code!==gainAccount.value))return
  busy.value=true
  try{await products.approveAdjustment(r.product_id,facts,snapshot.api);if(!same(snapshot,run))return;await readDetail(r.product_id,facts.adj_id,snapshot,run)
-  if(same(snapshot,run)&&positive(detail.value?.current.approval_voucher_id)){emit('saved');ElMessage.success('已读回实际审批凭证')}else if(same(snapshot,run))error.value='审批结果尚未核实，请读取原单。'
+  if(same(snapshot,run)&&detail.value?.current.posting_status==='posted'&&positive(detail.value.current.approval_voucher_id)){emit('saved');ElMessage.success('已读回实际审批凭证')}else if(same(snapshot,run))error.value='审批结果尚未核实，请读取原单。'
  }catch(e){if(same(snapshot,run)){try{await readDetail(r.product_id,facts.adj_id,snapshot,run)}catch{detail.value=null}if(same(snapshot,run))error.value='请核对实际原单是否已有审批凭证，不重复审批。'}}
  finally{if(alive)busy.value=false}
 }
@@ -184,11 +210,11 @@ async function reverse(){
   await products.reverseAdjustment(r.product_id,r.adjustment_id,reason,snapshot.api)
   if(!same(snapshot,run))return
   await readDetail(r.product_id,r.adjustment_id,snapshot,run)
-  if(same(snapshot,run)&&detail.value?.current.reversed===true){emit('saved');ElMessage.success('已读回此原盘点实际冲回状态')}
+  if(same(snapshot,run)&&detail.value?.current.posting_status==='reversed'&&detail.value.current.reversed===true){emit('saved');ElMessage.success('已读回此原盘点实际冲回状态')}
   else if(same(snapshot,run))error.value='冲回结果待核，不重复提交。'
  }catch(e){
   if(same(snapshot,run)){try{await readDetail(r.product_id,r.adjustment_id,snapshot,run)}catch{detail.value=null}
-   if(same(snapshot,run))error.value=detail.value?.current.reversed===true?'已读回此原盘点冲回事实，不重复执行。':'冲回结果或原期间待核；请重新读取原单后继续。'}
+   if(same(snapshot,run))error.value=detail.value?.current.posting_status==='reversed'&&detail.value.current.reversed===true?'已读回此原盘点冲回事实，不重复执行。':'冲回结果或原期间待核；请重新读取原单后继续。'}
  }finally{if(alive)busy.value=false}
 }
 </script>

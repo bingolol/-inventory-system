@@ -13,8 +13,9 @@ import uuid
 import models
 from commands.base import dispatch
 from commands.orders import CreateInvoice
-from commands.cash_commands import CreateExpense, CreateReceipt
-from commands.bank_commands import CreateBankEntry
+from commands.expense_commands import CreateExpense
+from commands.receipt_commands import CreateReceipt
+from commands.bank_transaction_commands import CreateBankEntry
 from schemas.expense import ExpenseCreate
 from schemas.receipt import ReceiptCreate
 from schemas.finance import FixedAssetCreate

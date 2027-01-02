@@ -8,6 +8,7 @@ from errors import BusinessError, ErrorCode
 from helpers import get_account_id, headers
 from models_finance import VATDeclaration
 from services.taxpayer_history import resolve_identity_record
+from test_support.auth import test_auth_headers as authenticated_test_headers
 from tests.integration.test_switch_taxpayer_command import _declare_vat
 
 pytestmark = pytest.mark.integration
@@ -16,6 +17,24 @@ pytestmark = pytest.mark.integration
 @pytest.fixture(autouse=True)
 def _fresh(fresh_tables):
     yield
+
+
+@pytest.fixture
+def mcp(db, monkeypatch):
+    from mcp_server import account_context, tools
+
+    auth = authenticated_test_headers(account_id=get_account_id(), db=db)
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", auth["Authorization"].removeprefix("Bearer "))
+    monkeypatch.setenv("INVENTORY_MCP_PAIRING_ID", "")
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    context = tools.get_connection_context({})
+    book = next(row for row in context["accounts"] if row["id"] == get_account_id())
+    selected = tools.set_current_account({"account_id": book["id"], "ledger_uid": book["ledger_uid"],
+                                          "instance_id": context["identity"]["instance_id"]})
+    assert selected["current_account"]["ledger_uid"] == book["ledger_uid"]
+    return tools
 
 
 def _snapshot(db):
@@ -40,16 +59,11 @@ def _correct(client, record_id, kind, day):
                                               "basis": "合成更正通知书"})
 
 
-def test_declared_scope_http_and_mcp_switch_reject_identically(client, db):
+def test_declared_scope_http_and_mcp_switch_reject_identically(client, db, mcp):
     _declare_vat(client, "2026-Q3")  # synthetic local snapshot, never an external filing
     before = _snapshot(db)
-    from mcp_server import tools
-    context = tools.get_connection_context({})
-    account = next(row for row in context["accounts"] if row["id"] == get_account_id())
-    tools.set_current_account({'account_id': account['id'], 'instance_id': context['identity']['instance_id'],
-                               'ledger_uid': account['ledger_uid']})
     with pytest.raises(BusinessError) as exc:
-        tools.TOOL_HANDLERS['switch_taxpayer_type']({"taxpayer_type": "general", "effective_date": "2026-08-15", "basis": "合成主管机关身份通知"})
+        mcp.TOOL_HANDLERS['switch_taxpayer_type']({"taxpayer_type": "general", "effective_date": "2026-08-15", "basis": "合成主管机关身份通知"})
     assert exc.value.code == ErrorCode.VALIDATION_ERROR
     assert exc.value.data["latest_declared_period_end"] == "2026-09-30"
     assert _snapshot(db) == before
@@ -129,19 +143,14 @@ def test_actual_closed_month_cannot_have_identity_changed_without_declared_snaps
     assert good.status_code == 200, good.text
 
 
-def test_mcp_does_not_fabricate_identity_evidence_when_user_supply_is_missing(client, db):
-    from mcp_server import tools
-    context = tools.get_connection_context({})
-    account = next(row for row in context["accounts"] if row["id"] == get_account_id())
-    tools.set_current_account({'account_id': account['id'], 'instance_id': context['identity']['instance_id'],
-                               'ledger_uid': account['ledger_uid']})
+def test_mcp_does_not_fabricate_identity_evidence_when_user_supply_is_missing(client, db, mcp):
     before = _snapshot(db)
     with pytest.raises(BusinessError) as exc:
-        tools.TOOL_HANDLERS['switch_taxpayer_type']({"taxpayer_type": "general", "effective_date": "2026-06-17"})
+        mcp.TOOL_HANDLERS['switch_taxpayer_type']({"taxpayer_type": "general", "effective_date": "2026-06-17"})
     assert exc.value.code == ErrorCode.VALIDATION_ERROR
     assert exc.value.data["field"] == "basis"
     assert _snapshot(db) == before
-    result = tools.TOOL_HANDLERS['switch_taxpayer_type']({"taxpayer_type": "general", "effective_date": "2026-06-17",
+    result = mcp.TOOL_HANDLERS['switch_taxpayer_type']({"taxpayer_type": "general", "effective_date": "2026-06-17",
                                                           "basis": "合成主管机关通知书标识SYNTH-2026"})
     assert result["ok"] is True, result
     assert _snapshot(db)[2][-1][4] == "合成主管机关通知书标识SYNTH-2026"

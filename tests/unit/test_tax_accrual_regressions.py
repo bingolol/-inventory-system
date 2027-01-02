@@ -13,7 +13,9 @@ from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from tests.factories import ensure_identity_baseline, seed_qualification_fact
 from engine_finance import FinanceEngine
 from tests.factories import seed_sale_outbound
+from test_support.period_source import explicit_test_period_id
 from engine_tax import TaxAccrualEngine
+from errors import BusinessError, ErrorCode
 from finance_integration import CHART_OF_ACCOUNTS
 from enums import InvoiceDirection, InvoiceType, OrderType, PaymentStatus, OrderStatus
 
@@ -123,9 +125,17 @@ class TestFix1MonthlyCloseSupplement:
         fin.record_sale(so)
         db.flush()
 
-        # 第一次月结
+        # 第一次月结：源期已明确，且错日期/无源不允许写任何凭证。
         engine = TaxAccrualEngine(db)
-        result1 = engine.execute(account_id=1, period="2026-06")
+        source_period_id = explicit_test_period_id(db, 1, "2026-06")
+        wrong_period_id = explicit_test_period_id(db, 1, "2026-07")
+        before = (db.query(AccountMove).count(), db.query(AccountMoveLine).count())
+        for wrong in (None, wrong_period_id):
+            with pytest.raises(BusinessError) as rejected:
+                engine.execute(account_id=1, period="2026-06", is_prior_year=False, account_period_id=wrong)
+            assert rejected.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+            assert (db.query(AccountMove).count(), db.query(AccountMoveLine).count()) == before
+        result1 = engine.execute(account_id=1, period="2026-06", is_prior_year=False, account_period_id=source_period_id)
         db.flush()
 
         # 首次应计提所得税
@@ -155,7 +165,7 @@ class TestFix1MonthlyCloseSupplement:
         db.flush()
 
         # 第二次月结 — 应补提差额（修复后）
-        result2 = engine.execute(account_id=1, period="2026-06")
+        result2 = engine.execute(account_id=1, period="2026-06", is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, "2026-06"))
         db.flush()
 
         # 修复后：第二次也应成功，且必须**真的补提差额**。
@@ -235,7 +245,7 @@ class TestFix4SmallScaleExemption:
 
         # 月结（6月是季度末月）
         engine = TaxAccrualEngine(db)
-        result = engine.execute(account_id=1, period="2026-06")
+        result = engine.execute(account_id=1, period="2026-06", is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, "2026-06"))
         db.flush()
 
         assert result["status"] == "ok"
@@ -245,6 +255,8 @@ class TestFix4SmallScaleExemption:
             AccountMove.source_type == "vat_exemption",
         ).all()
         assert exemption_moves, "季度末应产生减免结转凭证（vat_exemption）"
+        assert all(move.account_period_id == explicit_test_period_id(db, 1, "2026-06")
+                   for move in exemption_moves)
         lines_map = {}
         from models_finance import LedgerAccount as LA, AccountMoveLine as AML
         for line in db.query(AML).filter(AML.move_id == exemption_moves[0].id).all():
@@ -283,7 +295,7 @@ class TestFix4SmallScaleExemption:
         ))
         db.commit()
 
-        result = TaxAccrualEngine(db).execute(account_id=1, period="2026-06")
+        result = TaxAccrualEngine(db).execute(account_id=1, period="2026-06", is_prior_year=False, account_period_id=explicit_test_period_id(db, 1, "2026-06"))
         db.flush()
 
         # 收入 2000 - 成本 1000 + 普票减免转入营业外收入 20 = 1020；小型微利实际税负 5% → 51.00

@@ -1,5 +1,5 @@
 """Evidence entered by a person must not impersonate a confirmed same-ledger source."""
-from enums import ReportSourceKind
+from enums import ReportSourceKind, ReportVerification
 from errors import BusinessError,ErrorCode
 from source_ref import SourceRef
 
@@ -36,19 +36,19 @@ def validate_input_source(db,account_id,ref):
         if db.query(gl[kind]).filter_by(ledger_id=scope.gl_ledger_id,id=identity).first() is None:
             _bad("来源不能在当前授权总账核实")
     elif kind==ReportSourceKind.USER_STATEMENT:
-        if ref.verification not in ("user_stated","unverified") or ref.role!="evidence":
+        if ref.verification not in (ReportVerification.USER_STATED,ReportVerification.UNVERIFIED) or ref.role!="evidence":
             _bad("用户口述只能作为显式口述/未核实的证据，不能冒充内部已核实金额")
     elif kind==ReportSourceKind.RULE:
         from models_knowledge import KnowledgeRule
         from sqlalchemy import or_,and_
         row=db.query(KnowledgeRule.id).filter(KnowledgeRule.rule_id==str(identity),
             or_(KnowledgeRule.scope=="global",and_(KnowledgeRule.scope=="ledger",KnowledgeRule.account_id==account_id))).first()
-        if row is None and ref.verification not in ("unverified","user_stated"):
+        if row is None and ref.verification not in (ReportVerification.UNVERIFIED,ReportVerification.USER_STATED):
             _bad("规则来源没有可核实已引用的版本")
         if ref.role not in ("evidence","rule"):_bad("规则不能冒充内部金额证据")
     else:
         # Bare tax_declaration IDs can collide across VAT/CIT/surcharge tables;
         # unknown/legacy types must be explicitly left pending, not confirmed.
-        if ref.verification!="unverified" or ref.role not in ("evidence","rule") or not (ref.note or "").strip():
+        if ref.verification!=ReportVerification.UNVERIFIED or ref.role not in ("evidence","rule") or not (ref.note or "").strip():
             _bad("来源类型/定位尚无唯一可核实记录，必须保留未核实及说明，不能冒充已核实金额")
     return source

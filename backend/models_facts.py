@@ -55,6 +55,9 @@ class PendingNoInvoiceAttempt(Base):
     restore_epoch = Column(String(64), nullable=True)
     session_uid = Column(String(128), nullable=True)
     lifecycle_revision = Column(Integer, nullable=True)
+    # The actual original member grant, not a credential or a guessed backfill.
+    # Older unresolved rows have no proof and may only be explicitly resolved.
+    membership_generation = Column(String(32), nullable=True)
     request_fingerprint = Column(String(64), nullable=True)
     business_date = Column(Date, nullable=True)
     result_entity_id = Column(Integer, nullable=True)

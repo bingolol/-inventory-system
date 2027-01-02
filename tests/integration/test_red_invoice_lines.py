@@ -6,35 +6,56 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from commands.base import dispatch
-from commands.product_commands import AdjustInventory
-from database import SessionLocal, set_maintenance_mode
-from factories import api_create_product, ensure_test_product
-from helpers import get_account_id, get_stock
-from models import Invoice, InvoiceItem, ReturnAllocation, StockMove
+from factories import api_create_customer, api_create_product, api_create_supplier
+from helpers import get_account_id, get_stock, make_headers
+from models import Invoice, InvoiceItem, OperationLog, ReturnAllocation, StockMove
 from models_finance import (
     AccountMove, AccountMoveLine, AccountPeriod, Ledger, LedgerAccount,
 )
 from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_purchase_invoice_linked_advance_result import _snapshot
+
+
+def _business_rows(db):
+    # Complete physical business row comparison; auth and genuine refused
+    # attempt audit records are not financial effects.
+    return tuple((name, rows) for name, rows in _snapshot(db)
+                 if name not in {"operation_logs", "auth_audit_logs", "user_tokens"})
 
 
 def _post_quick(client, payload):
+    # This suite concerns red-line and quantity semantics, not unspecified
+    # counterparties or procurement purpose. Establish those real prerequisites
+    # for its blue auto-create fixtures through the ordinary HTTP entry.
+    payload = dict(payload)
+    if payload.get('is_red_invoice') is False:
+        direction = payload['direction']
+        action = 'sale_order_action' if direction == 'out' else 'purchase_order_action'
+        if payload.get(action) == 'auto_create':
+            creator = api_create_customer if direction == 'out' else api_create_supplier
+            if 'partner_id' not in payload:
+                payload['partner_id'], _ = creator(client, _headers(), name=payload['counterparty_name'])
+            if direction == 'in':
+                payload.setdefault('purpose', 'resale')  # tests assert 1405 goods
     return client.post('/api/invoices/quick', json=payload, headers=_headers())
 
 
-def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
-    set_maintenance_mode(True)
-    session = SessionLocal()
-    try:
-        dispatch(AdjustInventory(
-            account_id=get_account_id(), product_id=product_id,
-            quantity=quantity, adjust_date='2026-01-01',
-            reason='测试初始化库存', unit_cost=float(unit_cost),
-            gain_account_code='6601', operator="user"), session)
-        session.commit()
-    finally:
-        session.close()
-        set_maintenance_mode(False)
+def _seed_stock(client, product_id, quantity=100, unit_cost='50.00'):
+    # An unclassified adjustment is not an opening source. Use the real
+    # completed resale purchase so both stock and its 1405 voucher exist.
+    supplier_id, _ = api_create_supplier(client, _headers())
+    response = client.post('/api/purchases/no-invoice', headers=_headers(), json={
+        'supplier_id': supplier_id, 'business_date': '2026-01-01',
+        'payment_method': 'company', 'payment_status': 'unpaid', 'purpose': 'resale',
+        'idempotency_key': uuid.uuid4().hex, 'evidence': '合成期初前真实采购',
+        'items': [{'product_id': product_id, 'quantity': quantity, 'unit_price': unit_cost}],
+    })
+    assert response.status_code == 200, response.text
+    inventory = client.get('/api/inventory', headers=_headers(), params={'page': 1, 'page_size': 500})
+    assert inventory.status_code == 200, inventory.text
+    stock, = [row for row in inventory.json()['items'] if row['product_id'] == product_id]
+    assert stock['quantity'] == quantity
+    assert Decimal(str(stock['total_value'])) == Decimal(unit_cost) * quantity
 
 
 def _purchase_invoice(client, db, *, quantities=(2, 1), unit_price='100.00',
@@ -74,8 +95,8 @@ def _purchase_invoice(client, db, *, quantities=(2, 1), unit_price='100.00',
 
 def _sale_invoice(client, db, *, quantity=3, unit_price='100.00',
                   tax_rate='0.13', invoice_date='2026-06-15'):
-    product = ensure_test_product()
-    _seed_stock(product, quantity=100, unit_cost='50.00')
+    product, _ = api_create_product(client, _headers())
+    _seed_stock(client, product, quantity=100, unit_cost='50.00')
     net = (Decimal(unit_price) * quantity).quantize(Decimal('0.01'))
     tax = (net * Decimal(tax_rate)).quantize(Decimal('0.01'))
     invoice_no = f'RED-SALE-{uuid.uuid4().hex[:10].upper()}'
@@ -117,7 +138,7 @@ def _red_items(original, rows):
 
 
 def _post_red(client, original, items, *, change_type='return',
-              change_date='2026-06-20', tax_rate=None):
+              change_date='2026-06-20', tax_rate=None, review_status=None, review_reason=None):
     net = sum(Decimal(str(it.get('amount_without_tax', '0'))) for it in items)
     tax = sum(Decimal(str(it.get('tax_amount', '0'))) for it in items)
     gross = sum(Decimal(str(it.get('amount_with_tax', '0'))) for it in items)
@@ -138,6 +159,10 @@ def _post_red(client, original, items, *, change_type='return',
         'change_date': str(change_date),
         'items': items,
     }
+    if review_status is not None:
+        payload['review_status'] = review_status
+    if review_reason is not None:
+        payload['review_reason'] = review_reason
     return _post_quick(client, payload)
 
 
@@ -202,11 +227,29 @@ def test_partial_red_return_only_reverses_mapped_line_and_once(client, db):
     reverse_count = db.query(AccountMove).filter(
         AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice').count()
 
+    def actual_receipt_logs():
+        db.expire_all()
+        return [(row.id, row.business_source) for row in db.query(OperationLog)
+                .filter_by(account_id=get_account_id(), entity_type="invoice", entity_id=original.id)
+                .order_by(OperationLog.id)
+                if (row.business_source or {}).get("red_invoice_id") == red_id]
+
+    before = _business_rows(db)
+    receipt_logs = actual_receipt_logs()
+    assert len(receipt_logs) == 1 and receipt_logs[0][1]["fingerprint"]
     second = _reverse(client, original.id, red_id)
-    # 二次冲红实测是 422 + VALIDATION_ERROR（「该红字发票已冲红，不能重复冲红」）；
-    # 原来三码任选，判不出拒绝来源
-    assert second.status_code == 422, second.text
-    assert second.json()["error"]["code"] == "VALIDATION_ERROR", second.text
+    # 同一实际原红票、同一首次事实取原回执；真正改变首次冲红事实则拒。
+    assert second.status_code == 200, second.text
+    for key in ("original_invoice_id", "red_invoice_id", "red_amount_with_tax"):
+        assert second.json()["data"][key] == first.json()["data"][key]
+    assert "不重复冲红" in " ".join(second.json()["data"]["cascade"])
+    assert _business_rows(db) == before
+    changed = client.post(f'/api/invoices/{original.id}/reverse', headers=_headers(),
+                          json={'red_invoice_id': red_id, 'reason': '不同冲红原因'})
+    assert changed.status_code == 409, changed.text
+    assert changed.json()["error"]["code"] == "DUPLICATE_ENTRY", changed.text
+    assert _business_rows(db) == before
+    assert actual_receipt_logs() == receipt_logs
     db.expire_all()
     assert db.query(StockMove).filter(
         StockMove.source_id == red_id,
@@ -257,24 +300,119 @@ def test_pending_red_can_be_confirmed_then_reversed(client, db):
     created = _post_red(client, original, wrong_items)
     assert created.status_code == 200, created.text
     red_id = created.json()['data']['id']
-    assert db.get(Invoice, red_id).review_status_l1 == 'pending'
+    red = db.get(Invoice, red_id)
+    assert red.review_status_l1 == 'pending'
+    assert red.booked_date_l1 is None
+    assert (red.amount_without_tax_l1, red.tax_amount_l1, red.amount_with_tax_l1) == (
+        Decimal('-90.00'), Decimal('-13.00'), Decimal('-103.00'))
 
+    other = client.post('/api/accounts', headers=_headers(), json={
+        'name': '合成红票范围第二账本', 'code': 'RED-UPDATE-OTHER', 'type': 'company',
+        'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
+    })
+    assert other.status_code == 200, other.text
+    foreign_headers = make_headers(account_id=other.json()['id'])
     correct_items = _red_items(original, [(0, 1, '-100.00', '-13.00', '-113.00')])
-    updated = client.put(
-        f'/api/invoices/{red_id}',
-        json={'change_type': 'return', 'change_date': '2026-06-20',
-              'amount_without_tax': '-100.00', 'tax_amount': '-13.00',
-              'amount_with_tax': '-113.00', 'items': correct_items},
-        headers=_headers(),
-    )
+    correction = {'change_type': 'return', 'change_date': '2026-06-20',
+                  'amount_without_tax': '-100.00', 'tax_amount': '-13.00',
+                  'amount_with_tax': '-113.00', 'items': correct_items}
+
+    before = _business_rows(db)
+    foreign = client.put(f'/api/invoices/{red_id}', json=correction, headers=foreign_headers)
+    assert foreign.status_code == 404, foreign.text
+    assert foreign.json()['error']['code'] == 'INVOICE_NOT_FOUND', foreign.text
+    assert _business_rows(db) == before
+    mismapped = dict(correct_items[0], original_invoice_item_id=sorted(original.items, key=lambda row: row.id)[1].id)
+    invalid = client.put(f'/api/invoices/{red_id}', json=dict(correction, items=[mismapped]), headers=_headers())
+    assert invalid.status_code == 422, invalid.text
+    assert invalid.json()['error']['code'] == 'VALIDATION_ERROR', invalid.text
+    assert _business_rows(db) == before
+
+    updated = client.put(f'/api/invoices/{red_id}', json=correction, headers=_headers())
     assert updated.status_code == 200, updated.text
     db.expire_all()
     red = db.get(Invoice, red_id)
     assert red.review_status_l1 == 'confirmed'
     assert red.review_reason_l1 == ''
+    assert red.booked_date_l1 is None
+    assert (red.amount_without_tax_l1, red.tax_amount_l1, red.amount_with_tax_l1) == (
+        Decimal('-100.00'), Decimal('-13.00'), Decimal('-113.00'))
+    line, = red.items
+    assert (line.product_id, line.original_invoice_item_id, line.quantity_l1) == (
+        correct_items[0]['product_id'], correct_items[0]['original_invoice_item_id'], 1)
+    assert (line.total_price_l1, line.tax_amount_l1, line.amount_with_tax_l1) == (
+        Decimal('-100.00'), Decimal('-13.00'), Decimal('-113.00'))
+    # Correction edits only the unbooked invoice evidence. No vouchers, stock,
+    # receivables/payables or original blue invoice/lines may move yet.
+    after = _business_rows(db)
+    non_invoice = {name: rows for name, rows in before if name not in {"invoices", "invoice_items", "audit_logs"}}
+    assert {name: rows for name, rows in after if name in non_invoice} == non_invoice
+    original_rows = dict(before)['invoices']
+    assert [row for row in dict(after)['invoices'] if row[0] == original.id] == [
+        row for row in original_rows if row[0] == original.id]
+    blue_rows = [row for row in dict(before)['invoice_items'] if row[1] == original.id]
+    assert [row for row in dict(after)['invoice_items'] if row[1] == original.id] == blue_rows
 
     response = _reverse(client, original.id, red_id)
     assert response.status_code == 200, response.text
+    db.expire_all()
+    red = db.get(Invoice, red_id)
+    assert red.booked_date_l1 == date(2026, 6, 20)
+    voucher = db.query(AccountMove).filter_by(source_type='invoice', source_id=red_id,
+                                             move_type='purchase_return').one()
+    assert voucher.amount_total_l2 == Decimal('113.00')
+    booked = _business_rows(db)
+    rejected = client.put(f'/api/invoices/{red_id}', json=correction, headers=_headers())
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()['error']['code'] == 'VALIDATION_ERROR', rejected.text
+    assert _business_rows(db) == booked
+
+
+def test_pending_red_correction_unresolved_physical_write_rolls_back(client, db, monkeypatch):
+    """真实HTTP进入本应可更正的待核票，模拟物理观察器报告未知写入仍须拒绝且整笔回滚。"""
+    from domain.pre_commit_scope import IMPACT_FRAME_KEY, IMPACT_RECORDS_KEY
+    import uow
+
+    _switch_to_general(client)
+    original, _ = _purchase_invoice(client, db)
+    created = _post_red(client, original, _red_items(original, [(0, 1, '-90.00', '-13.00', '-103.00')]))
+    assert created.status_code == 200, created.text
+    red_id = created.json()['data']['id']
+    correct_items = _red_items(original, [(0, 1, '-100.00', '-13.00', '-113.00')])
+    before = _business_rows(db)
+    observe = uow.observe_after_flush
+    injected = []
+
+    def with_unknown_write(session):
+        observe(session)
+        frame = session.info.get(IMPACT_FRAME_KEY)
+        if frame is None or type(frame.cmd).__name__ != "UpdateInvoice" or injected:
+            return
+        records = session.info.get(IMPACT_RECORDS_KEY, [])
+        if any(row.get("frame") is frame and row.get("table") == "invoice_items"
+               and row.get("operation") == "delete" for row in records):
+            records.append({"frame": frame, "transaction": session.get_transaction(),
+                            "table": "invoice_items", "operation": "unresolved_dml",
+                            "reason": "synthetic_unknown_physical_row"})
+            injected.append(True)
+
+    monkeypatch.setattr(uow, "observe_after_flush", with_unknown_write)
+    rejected = client.put(f'/api/invoices/{red_id}', headers=_headers(), json={
+        'change_type': 'return', 'change_date': '2026-06-20', 'amount_without_tax': '-100.00',
+        'tax_amount': '-13.00', 'amount_with_tax': '-113.00', 'items': correct_items,
+    })
+    assert injected == [True]
+    assert rejected.status_code == 422, rejected.text
+    error = rejected.json()['error']
+    assert error['code'] == 'RULE_VIOLATION', rejected.text
+    assert error['data']['stage'] == 'pre_commit', rejected.text
+    assert any(rule['rule_id'] == 'UNOBSERVED_WRITE' and rule['field'] == 'invoice_items'
+               for rule in error['data']['violations']), rejected.text
+    assert _business_rows(db) == before
+    red = db.get(Invoice, red_id)
+    assert red.review_status_l1 == 'pending'
+    assert red.amount_with_tax_l1 == Decimal('-103.00')
+    assert red.booked_date_l1 is None
 
 
 def test_cross_period_return_allowed_when_original_period_closed(client, db):
@@ -373,15 +511,20 @@ def test_pending_red_not_counted_in_tax_aggregate(client, db):
     这条钉的是「待核红票不参与已冲口径」，不是草稿态。
     """
     _switch_to_general(client)
-    original, _ = _sale_invoice(client, db, quantity=3, invoice_date='2031-06-15')
+    original, _ = _sale_invoice(client, db, quantity=3, invoice_date='2026-06-15')
     items = _red_items(original, [(0, 1, '-100.23', '-12.77', '-113.00')])
     created = _post_red(
-        client, original, items, change_date='2031-06-20')
+        client, original, items, change_date='2026-06-20',
+        review_status='pending', review_reason='合成原票税额来源仍需人工复核')
     assert created.status_code == 200, created.text
+    red_id = created.json()['data']['id']
+    red = db.get(Invoice, red_id)
+    assert red.review_status_l1 == 'pending'
+    assert red.booked_date_l1 is None
 
     from crud.finance.tax_declarations import aggregate_vat_invoices
     agg = aggregate_vat_invoices(
-        db, 1, datetime(2031, 6, 1), datetime(2031, 7, 1))
+        db, get_account_id(), datetime(2026, 6, 1), datetime(2026, 7, 1))
     assert agg['output_tax_l1'] == Decimal('39.00')
 
 
@@ -428,6 +571,7 @@ def test_sale_return_uses_actual_red_invoice_tax(client, db):
     response = client.post(
         f'/api/sales/{order_id}/return', headers=_headers(),
         json={'return_date': '2026-06-20', 'reason': '实际红票退货',
+              'idempotency_key': uuid.uuid4().hex,
               'red_invoice_id': red_id,
               'items': [{'product_id': product, 'quantity': 1}]})
     assert response.status_code == 200, response.text
@@ -460,6 +604,7 @@ def test_sale_return_without_red_marks_red_invoice_pending(client, db):
     response = client.post(
         f'/api/sales/{order_id}/return', headers=_headers(),
         json={'return_date': '2026-06-20', 'reason': '红票未取得',
+              'idempotency_key': uuid.uuid4().hex,
               'items': [{'product_id': product, 'quantity': 1}]})
     assert response.status_code == 200, response.text
     info = response.json()['data']['return_tax_info']
@@ -481,7 +626,7 @@ def test_same_product_multiple_blue_lines_now_rejected_at_db(client, db):
     的放行由 test_invoice_blue_product_unique.py 在 DB 层按原票行 ID 验证。
     """
     _switch_to_general(client)
-    product = ensure_test_product()
+    product, _ = api_create_product(client, _headers())
     invoice_no = f'LEGACY-DUP-{uuid.uuid4().hex[:10].upper()}'
     original = Invoice(
         account_id=1, invoice_no=invoice_no, direction='out',
@@ -659,7 +804,7 @@ def _blue_sale_payload(product, *, quantity, unit_price='20.00', tag='QTY'):
 
 def test_blue_invoice_zero_quantity_rejected_with_error_code(client):
     """蓝票行数量 0：必须 422 + VALIDATION_ERROR + 指定消息，而不是"随便什么状态码都算过"。"""
-    product = ensure_test_product()
+    product, _ = api_create_product(client, _headers())
     # GET /api/invoices 返回扁平 {total, items, summary}（schemas/common.py
     # PaginatedResponse）。用前后差值而不是 == 0，避免依赖"别人没留数据"。
     invoices_before = client.get('/api/invoices', headers=_headers()).json()['total']
@@ -676,8 +821,8 @@ def test_blue_invoice_zero_quantity_rejected_with_error_code(client):
 
 def test_blue_invoice_quantity_exceeding_stock_rejected_with_error_code(client):
     """超库存出库：422 + VALIDATION_ERROR + 「库存不足」，且库存数字不被扣减。"""
-    product = ensure_test_product()
-    _seed_stock(product, quantity=10, unit_cost='50.00')
+    product, _ = api_create_product(client, _headers())
+    _seed_stock(client, product, quantity=10, unit_cost='50.00')
 
     response = _post_quick(
         client, _blue_sale_payload(product, quantity=99999, tag='BIG'))

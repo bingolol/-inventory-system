@@ -10,11 +10,11 @@ pytestmark = pytest.mark.golden
 
 from main import app
 from database import get_db, Base, init_db
-import database, models
-from golden_helpers import make_engine, _get_id
+import database
+from golden_helpers import _get_id
+from test_support.db_builder import make_temp_file_db
 from independent_accounting_engine import calculate, Facts, Purchase, Sale, FixedAsset, TaxesAndSurcharges, CashFlow
 
-_engine, _SessionLocal = make_engine()
 H = {"X-Account-ID": "1", "X-Operator": "user"}
 
 # ═══ L1 业务事实（硬编码）═══
@@ -37,29 +37,30 @@ SURCHARGE_LOCAL_EDU = Decimal("1.30")
 class TestGolden008:
     @pytest.fixture(autouse=True)
     def setup(self, monkeypatch):
+        _engine, _SessionLocal, _cleanup = make_temp_file_db("golden_008_tax_")
         monkeypatch.setattr(database, '_engine', _engine)
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
-        Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import add_confirmed_identity_baseline, ensure_default_account
-        db = _SessionLocal()
-        try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            acc.taxpayer_type_l3 = "general"
-            add_confirmed_identity_baseline(db, acc.id, "general")
-            acc.enable_vat_deduction = True
-            acc.surcharge_halved_l3 = True
+        from factories import ensure_default_account
+        from utils.audit import set_audit_context
+        with _SessionLocal() as db:
+            account = ensure_default_account(db, taxpayer_type="general")
+            # Factory commits. Refresh the persisted primary key before
+            # changing the synthetic tax-policy fact for real audit evidence.
+            db.refresh(account)
+            set_audit_context(db, account_id=account.id, operator="合成测试配置")
+            account.surcharge_halved_l3 = True  # synthetic confirmed reduction policy
             db.commit()
-        finally: db.close()
         def _g():
             db = _SessionLocal()
             try: yield db
             finally: db.close()
-        app.dependency_overrides[get_db] = _g
-        yield
-        Base.metadata.drop_all(bind=_engine)
-        app.dependency_overrides.clear()
+        monkeypatch.setitem(app.dependency_overrides, get_db, _g)
+        try:
+            yield
+        finally:
+            Base.metadata.drop_all(bind=_engine)
+            _cleanup()
 
     def test_full_tax_cycle(self, client):
         c = client; s = {}
@@ -68,7 +69,7 @@ class TestGolden008:
         r = c.post("/api/bank-accounts", json={
             "bank_name": "税金测试银行", "account_number": "62220200008", "balance": 0,
         }, headers=H)
-        assert r.status_code == 200; s["bank_id"] = _get_id(r, "bank_account")
+        assert r.status_code == 200, r.text; s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
             "force": False,
@@ -80,7 +81,7 @@ class TestGolden008:
             "tax_payable": 0, "long_term_borrowings": 0,
             "paid_in_capital": float(BANK_OPEN), "retained_earnings": 0,
         }, headers=H)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # ── 基础数据 ──
         r = c.post("/api/products", json={
@@ -89,11 +90,11 @@ class TestGolden008:
             "unit": "件", "purchase_price": 100, "sale_price": 500,
             "min_stock": 0, "track_inventory": True,
         }, headers=H)
-        assert r.status_code == 200; s["pid"] = _get_id(r, "product")
+        assert r.status_code == 200, r.text; s["pid"] = _get_id(r, "product")
         r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "税金供应商"}, headers=H)
-        assert r.status_code == 200; s["sup_id"] = _get_id(r, "supplier")
+        assert r.status_code == 200, r.text; s["sup_id"] = _get_id(r, "supplier")
         r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name": "税金客户"}, headers=H)
-        assert r.status_code == 200; s["cus_id"] = _get_id(r, "customer")
+        assert r.status_code == 200, r.text; s["cus_id"] = _get_id(r, "customer")
 
         # Step 1+2: 进项发票驱动采购10件并认证（发票驱动路径，替代已停用的 POST /api/purchases）
         purchase_amount = Decimal(QTY_BUY) * UNIT_COST
@@ -101,16 +102,15 @@ class TestGolden008:
         purchase_total = purchase_amount + purchase_tax
         r = c.post("/api/invoices/quick", json={
 
-            "certification_status": 'certified',
-            "certification_date": "2026-01-05",
+            "certification_status": 'pending',
             "is_red_invoice": False,
             "invoice_no": "INV-TAX-IN", "direction": "in", "invoice_type": "special",
             "seller_name": "税金供应商", "buyer_name": "本公司",
             "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(purchase_tax),
-            "counterparty_name": "税金供应商", "issue_date": "2026-01-05",
+            "counterparty_name": "税金供应商", "partner_id": s["sup_id"], "issue_date": "2026-01-05",
             "business_date": "2026-01-05",
-            "purchase_order_action": "auto_create",
+            "purchase_order_action": "auto_create", "purpose": "resale",
             "payment_method": "company",
             "items": [{"product_id": s["pid"], "quantity": QTY_BUY,
                        "unit_price": 100, "tax_rate": float(VAT_RATE)}],
@@ -131,7 +131,7 @@ class TestGolden008:
             "related_entity_id": s["po"], "amount": float(purchase_total),
             "payment_date": "2026-01-06", "bank_account_id": s["bank_id"],
         }, headers=H)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # Step 4+5: 销项发票驱动销售8件（发票驱动路径，替代已停用的 POST /api/sales）
         sale_amount = Decimal(QTY_SELL) * UNIT_PRICE
@@ -145,7 +145,7 @@ class TestGolden008:
             "seller_name": "本公司", "buyer_name": "税金客户",
             "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(sale_tax),
-            "counterparty_name": "税金客户", "issue_date": "2026-01-10",
+            "counterparty_name": "税金客户", "partner_id": s["cus_id"], "issue_date": "2026-01-10",
             "business_date": "2026-01-10",
             "sale_order_action": "auto_create",
             "items": [{"product_id": s["pid"], "quantity": QTY_SELL,
@@ -161,7 +161,7 @@ class TestGolden008:
             "related_entity_id": s["so"], "amount": float(sale_total),
             "receipt_date": "2026-01-12", "bank_account_id": s["bank_id"],
         }, headers=H)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # Step 7: 固定资产入账（价税分离）
         r = c.post("/api/fixed-assets", json={
@@ -189,6 +189,8 @@ class TestGolden008:
         # Step 8: VAT 申报
         r = c.post("/api/tax/declare", json={
             "period": "2026-01", "taxpayer_type": "general",
+            "declared_vat_l1": str(expected.balance_sheet.vat_payable_l1),
+            "declared_at": "2026-02-15", "source_evidence": "合成一月VAT实际申报回执",
         }, headers=H)
         assert r.status_code == 200, f"VAT申报失败: {r.text}"
         vat_result = r.json().get("data", r.json())
@@ -198,7 +200,8 @@ class TestGolden008:
 
         # Step 9: 附加税录入
         r = c.post("/api/tax/surcharge-declaration", json={
-            "period": "2026-01",
+            "period": "2026-01", "vat_declaration_id": vat_result["id"],
+            "declared_at": "2026-02-15", "source_evidence": "合成一月附加税实际申报回执",
             "urban_construction_tax_l1": float(SURCHARGE_URBAN),
             "education_surcharge_l1": float(SURCHARGE_EDU),
             "local_education_surcharge_l1": float(SURCHARGE_LOCAL_EDU),
@@ -212,10 +215,10 @@ class TestGolden008:
 
         # ═══ L3 报表 API 验证 ═══
         r = c.get("/api/financial-reports/balance-sheet?date=2026-01-31", headers=H)
-        assert r.status_code == 200; bs = r.json()
+        assert r.status_code == 200, r.text; bs = r.json()
         r = c.get("/api/financial-reports/income-statement"
                   "?start_date=2026-01-01&end_date=2026-01-31", headers=H)
-        assert r.status_code == 200; pl = r.json()
+        assert r.status_code == 200, r.text; pl = r.json()
 
         tol = Decimal("0.05")
         assert abs(Decimal(str(bs["total_assets"])) - expected.balance_sheet.total_assets) <= tol, \

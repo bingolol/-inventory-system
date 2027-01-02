@@ -50,6 +50,7 @@ import api from '../api/accounts'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import { useEnumsStore } from '../stores/enums'
+import { readTaxpayerIdentityRows } from '../utils/taxReadFacts'
 
 const emit=defineEmits(['close','changed'])
 const accountStore=useAccountStore(),authStore=useAuthStore(),enumsStore=useEnumsStore()
@@ -78,17 +79,19 @@ async function refresh(){
   const run=++readId
   loading.value=true;verified.value=false;rows.value=[]
   try{
+    await enumsStore.fetchEnums()
+    if(!same()||run!==readId)return false
+    if(!enumsStore.loaded)throw new Error('纳税身份确认状态尚未核实')
     const actual=await api.getTaxpayerIdentities(scope.id,scope.options)
     if(!same()||run!==readId)return false
-    if(!Array.isArray(actual))throw new Error('身份历史缺少权威记录')
-    rows.value=actual;verified.value=true
+    rows.value=readTaxpayerIdentityRows(actual,enumsStore.enums);verified.value=true
     return true
   }catch(e){if(same()&&run===readId)message(e?.response?.data?.error?.message||'未能核实身份历史，请重新读取。');return false}
   finally{if(same()&&run===readId)loading.value=false}
 }
 function edit(mode,row){
   if(!writable.value||!verified.value||busy.value)return
-  if(row?.superseded_by_id)return
+  if(row?.superseded_by_id||(mode!=='change'&&!rows.value.includes(row)))return
   draft.value={mode,original:row?{...row}:null,taxpayer_type:mode==='confirm'?row.taxpayer_type:'',
     effective_date:mode==='confirm'?row.effective_date:'',basis:''}
   reviewing.value=false;notice.value=''

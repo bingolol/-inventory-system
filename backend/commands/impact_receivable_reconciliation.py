@@ -10,6 +10,10 @@ from commands.impact_contract import (
 )
 from engine_receivable import _residual
 from models_finance import AccountMoveLine
+from services.receivable_reconciliation_plan import (
+    apply_replay, apply_work, latest_reconcile_logs, live_record,
+    requested_revert_ids, require_pair, revert_work,
+)
 
 _PARTIAL = "account_partial_reconciles"
 _LINE = "account_move_lines"
@@ -65,7 +69,6 @@ def _financial_plan(cmd, db, scope, rows, *, revert):
 
 
 def _apply_plan(cmd, db, scope):
-    from commands.receivable_reconciliation_commands import apply_replay, apply_work
     previous = apply_replay(db, cmd, scope)
     if previous:
         return _readonly(cmd, scope, ((f"known:{row.id}", RowRef(_PARTIAL, row.id)) for row in previous))
@@ -74,7 +77,6 @@ def _apply_plan(cmd, db, scope):
 
 
 def _revert_plan(cmd, db, scope):
-    from commands.receivable_reconciliation_commands import revert_work
     changes, logs = revert_work(db, cmd, scope)
     if logs:
         return _readonly(cmd, scope, ((f"prior:{log.id}", RowRef("operation_logs", log.id)) for log in logs))
@@ -82,9 +84,6 @@ def _revert_plan(cmd, db, scope):
 
 
 def _apply_result(cmd, db, result, scope):
-    from commands.receivable_reconciliation_commands import (
-        apply_replay, latest_reconcile_logs, live_record, require_pair,
-    )
     payload = result["data"]
     known = result["_idempotent"]
     ids = payload["existing_record_ids"] if known else payload["created_record_ids"]
@@ -105,7 +104,6 @@ def _apply_result(cmd, db, result, scope):
 
 
 def _revert_result(cmd, db, result, scope):
-    from commands.receivable_reconciliation_commands import latest_reconcile_logs, live_record, requested_revert_ids
     payload = result["data"]
     requested = requested_revert_ids(cmd)
     histories = latest_reconcile_logs(db, scope)
@@ -128,7 +126,6 @@ def _revert_result(cmd, db, result, scope):
 
 
 def _observe(db, records, scope):
-    from commands.receivable_reconciliation_commands import require_pair
 
     writes, failures, line_dates = [], [], {}
     for item in records:
@@ -185,5 +182,26 @@ def _observe(db, records, scope):
     return tuple(writes), tuple(failures)
 
 
-APPLY_IMPACT = ImpactDecl(_apply_plan, _apply_result, _observe)
-REVERT_IMPACT = ImpactDecl(_revert_plan, _revert_result, _observe)
+def _apply_read_prior(cmd, db, scope):
+    """Only the exact persisted, same-ledger audited reconciliation can replay.
+
+    The dispatcher supplies a read-authorized scope here. Do not use a
+    command handler or acquire a write lock during pre-approval probing.
+    The same proof is checked again under the actual write lock.
+    """
+    return bool(apply_replay(db, cmd, scope))
+
+
+def _revert_read_prior(cmd, db, scope):
+    """Check the original same-ledger audited revert through the shared read-only resolver.
+
+    A currently live relation returns no prior result and still requires approval.
+    Missing, conflicting, or mixed original evidence is rejected by revert_work.
+    Dispatch rechecks the same evidence and authorization under the write lock.
+    """
+    _, logs = revert_work(db, cmd, scope)
+    return bool(logs)
+
+
+APPLY_IMPACT = ImpactDecl(_apply_plan, _apply_result, _observe, read_prior=_apply_read_prior)
+REVERT_IMPACT = ImpactDecl(_revert_plan, _revert_result, _observe, read_prior=_revert_read_prior)

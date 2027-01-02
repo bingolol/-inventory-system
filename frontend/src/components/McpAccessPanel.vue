@@ -78,21 +78,28 @@ const canCreate=computed(()=>status.value==='ready'&&accountStore.currentLedgerW
 const hasPending=computed(()=>rows.value.some(row=>row.status==='pending'))
 const canRequest=computed(()=>canCreate.value&&!hasPending.value&&clientName.value.trim().length>0&&
   (access.value==='read'||(access.value==='read_write'&&writeReviewed.value)))
-const canApprove=computed(()=>pending.value&&same(pairScope)&&accountStore.currentLedgerWritable&&/^[0-9]{8}$/.test(enteredCode.value)&&!busy.value)
+const validRow=(row,scope)=>row&&typeof row.pairing_id==='string'&&/^[0-9a-f]{32}$/.test(row.pairing_id)&&
+  Number.isInteger(row.account_id)&&String(row.account_id)===String(scope.options._boundAccountId)
+  &&row.ledger_uid===scope.options._boundLedgerUid&&typeof row.client_name==='string'&&row.client_name.trim()!==''
+  &&['pending','approved','expired','revoked'].includes(row.status)&&['read','read_write'].includes(row.access)
+const samePairing=(row,expected,scope,state)=>validRow(row,scope)&&row.pairing_id===expected.pairing_id&&
+  row.client_name===expected.client_name&&row.access===expected.access&&row.status===state
+const canApprove=computed(()=>pending.value&&same(pairScope)&&accountStore.currentLedgerWritable&&status.value==='ready'
+  &&rows.value.some(row=>samePairing(row,pending.value,pairScope,'pending'))
+  &&/^[0-9]{8}$/.test(enteredCode.value)&&!busy.value)
 const statusLabel=x=>({pending:'待批准',approved:'已批准',expired:'已过期',revoked:'已撤回'})[x]||'待核'
 const accessLabel=x=>x==='read'?'只读查询':x==='read_write'?'可申请写入':'范围待核'
 function message(text,type='warning'){notice.value=text;noticeType.value=type}
 function clearForm(){clientName.value='';access.value='read';writeReviewed.value=false}
 function clearCode(){pending.value=null;enteredCode.value='';pairScope=null}
-const validRow=(row,scope)=>row&&/^[0-9a-f]{32}$/.test(row.pairing_id||'')&&String(row.account_id)===String(scope.options._boundAccountId)
-  &&row.ledger_uid===scope.options._boundLedgerUid&&['pending','approved','expired','revoked'].includes(row.status)&&['read','read_write'].includes(row.access)
 async function reload(){
   const scope=capture(),run=++loadId;status.value='loading';rows.value=[]
   if(!scope.options._boundLedgerUid||!authStore.isLoggedIn){status.value='error';return false}
   try{
     const result=await api.listPairings(scope.options)
     if(!same(scope)||run!==loadId)return false
-    if(!Array.isArray(result?.items)||!result.items.every(row=>validRow(row,scope)))throw new Error('未核实的助手授权清单')
+    if(!Array.isArray(result?.items)||!result.items.every(row=>validRow(row,scope))||
+      new Set(result.items.map(row=>row.pairing_id)).size!==result.items.length)throw new Error('未核实的助手授权清单')
     rows.value=result.items;status.value='ready';return true
   }catch(e){if(same(scope)&&run===loadId)status.value='error';return false}
 }
@@ -110,18 +117,24 @@ async function startPairing(){
     if(!same(scope))return
     createVisible.value=false
     if(!validRow(result,scope)||result.status!=='pending'||result.access!==requested.access||
-       result.client_name!==requested.client_name||! /^[0-9]{8}$/.test(String(result.code||''))){
+       result.client_name!==requested.client_name||typeof result.code!=='string'||! /^[0-9]{8}$/.test(result.code)||
+       typeof result.expires_at!=='string'||!Number.isFinite(Date.parse(result.expires_at))){
       message('配对申请结果待核，不会自动批准，请查询后撤回未使用申请。')
       await reload();return
     }
-    pending.value={...requested,pairing_id:result.pairing_id,code:String(result.code),expires_at:result.expires_at}
-    pairScope=scope;enteredCode.value='';approveVisible.value=true;await reload()
+    const exact={...requested,pairing_id:result.pairing_id,code:result.code,expires_at:result.expires_at}
+    const loaded=await reload()
+    if(!same(scope))return
+    if(!loaded||!rows.value.some(row=>samePairing(row,exact,scope,'pending'))){
+      message('配对申请结果待核，不会自动批准，请查询后撤回未使用申请。');return
+    }
+    pending.value=exact;pairScope=scope;enteredCode.value='';approveVisible.value=true
   }catch(e){if(same(scope)){message('申请结果待核，请查询实际待批准配对；不自动重试。');createVisible.value=false;await reload()}}
   finally{if(alive)busy.value=false}
 }
 async function approve(){
   if(!canApprove.value)return
-  const scope=pairScope,id=pending.value.pairing_id,code=enteredCode.value
+  const scope=pairScope,expected=pending.value,id=expected.pairing_id,code=enteredCode.value
   busy.value=true
   try{
     const result=await api.approvePairing(id,code,scope.options)
@@ -130,7 +143,7 @@ async function approve(){
     const loaded=await reload()
     if(!same(scope))return
     const row=rows.value.find(x=>x.pairing_id===id)
-    if(loaded&&validRow(result,scope)&&result.status==='approved'&&row?.status==='approved'){
+    if(loaded&&samePairing(result,expected,scope,'approved')&&samePairing(row,expected,scope,'approved')){
       message('已核实此助手获得明确授权。','success')
       if(publicMcpConfigs(row))showConfig(row)
       else message('已批准，但没有核实可用的本机 MCP 程序路径。请从新版桌面应用打开本页。')

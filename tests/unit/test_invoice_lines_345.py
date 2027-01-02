@@ -6,13 +6,13 @@
 
 本文件钉三件事：
 1. 判定本身：重复商品认得出、None 不算重复、红票走原票行那条规则；
-2. 唯一实现：`commands/orders/` 里只有一处 ORDER_DUPLICATE_PRODUCT 抛出点；
+2. 唯一实现：业务域及编排层里只有一处 ORDER_DUPLICATE_PRODUCT 抛出点；
 3. 入口一致：HTTP 建票、收件执行、命令层对同一张违规票给同一个错误码。
 """
 
 import pytest
 
-from commands.orders._invoice_lines import (
+from domain.invoice_lines import (
     duplicate_original_line_ids, duplicate_product_ids,
     reject_duplicate_original_lines, reject_duplicate_products,
 )
@@ -79,31 +79,42 @@ def test_two_ticket_kinds_take_different_rules():
            {'original_invoice_item_id': 9, 'product_id': 2}]
 
     with pytest.raises(BusinessError) as blue_error:
-        from commands.orders._invoice_lines import reject_invalid_invoice_lines
+        from domain.invoice_lines import reject_invalid_invoice_lines
         reject_invalid_invoice_lines(blue, is_red=False)
     assert blue_error.value.code == ErrorCode.ORDER_DUPLICATE_PRODUCT
 
     with pytest.raises(BusinessError) as red_error:
-        from commands.orders._invoice_lines import reject_invalid_invoice_lines
+        from domain.invoice_lines import reject_invalid_invoice_lines
         reject_invalid_invoice_lines(red, is_red=True)
     assert red_error.value.code == ErrorCode.VALIDATION_ERROR
 
 
-def test_duplicate_product_rule_has_a_single_implementation():
-    """唯一实现：commands/orders/ 下只有 _invoice_lines.py 一处抛出该错误码。
+def _duplicate_product_rule_owners(sources):
+    return sorted(path for path, source in sources.items() if "ORDER_DUPLICATE_PRODUCT" in source)
 
-    这条判据锁的是「抄本不再回流」：将来谁再在别的 handler 里手抄一份
-    Counter + raise，这里立刻红。
-    """
+
+def test_duplicate_product_rule_has_a_single_implementation():
+    """唯一业务判据现在属于domain，不再藏在命令；扩大扫描范围防止抄本跨域回流。"""
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[2]
-    orders_dir = root / 'backend' / 'commands' / 'orders'
-    hits = []
-    for path in sorted(orders_dir.glob('*.py')):
-        text = path.read_text(encoding='utf-8')
-        if 'ORDER_DUPLICATE_PRODUCT' in text:
-            hits.append(path.name)
-    assert hits == ['_invoice_lines.py'], (
-        f'同商品重复的抛出点应收敛到 _invoice_lines.py 一处，实得 {hits}；'
-        '新增入口请调 reject_duplicate_products，不要手抄判定')
+    backend = Path(__file__).resolve().parents[2] / "backend"
+    sources = {
+        path.relative_to(backend).as_posix(): path.read_text(encoding="utf-8")
+        for layer in ("commands", "domain", "services", "crud")
+        for path in (backend / layer).rglob("*.py")
+    }
+    # HTTP 层已有 SQLite 唯一约束异常翻译，不是第二套业务行规则。
+    # 错误词典定义同样不属于这些实际业务判据层。
+    owner = "domain/invoice_lines.py"
+    hits = _duplicate_product_rule_owners(sources)
+    assert hits == [owner], (
+        f"同商品重复的业务抛出点应收敛到 {owner} 一处，实得 {hits}；"
+        "新增入口请调 reject_duplicate_products，不要手抄判定")
+
+    # 保原检测并钉复制到另一个业务层会红；只调用公共函数不会误报。
+    copied = {**sources, "services/accidental_duplicate.py":
+              "raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT)"}
+    assert _duplicate_product_rule_owners(copied) == [owner, "services/accidental_duplicate.py"]
+    delegated = {**sources, "commands/delegation.py":
+                 "from domain.invoice_lines import reject_duplicate_products"}
+    assert _duplicate_product_rule_owners(delegated) == [owner]

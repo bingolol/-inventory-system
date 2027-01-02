@@ -84,7 +84,7 @@ function fieldBlock(wrapper, label) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:1,bank_name:'已明确的合成银行',account_number:'0001'}]})
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:1,account_id:1,bank_name:'已明确的合成银行',account_number:'0001'}]})
   financeApi.getOpeningBalances.mockResolvedValue([])
   financeApi.createOpeningBalance.mockResolvedValue({})
 })

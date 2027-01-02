@@ -28,6 +28,9 @@
           <span class="v">{{ assessment.sources.map(s => `${periodText(s)}（${s.source_file || '未填来源'}${s.source_location ? ' ' + s.source_location : ''}）`).join('；') }}</span>
         </div>
       </template>
+      <el-alert v-else-if="assessmentResource.status.value === 'error'"
+                title="资格状态读取失败，当前适用资格待核" type="error" :closable="false" show-icon />
+      <span v-else>当前适用资格待核</span>
     </div>
 
     <div class="qual-actions">
@@ -145,20 +148,20 @@ import FlowGuidance from './FlowGuidance.vue'
 import { computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import qualificationApi from '../api/qualification'
-import { useAccountStore } from '../stores/account'
+import { createLedgerScope } from '../utils/ledgerScope'
 import { useEnumsStore } from '../stores/enums'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodeList } from '../composables/readResource'
+import { decodeList, decodeFields, DecodeError } from '../composables/readResource'
+import { today, currentQuarter } from '../utils/date'
 import { handleError } from '../utils/errorHandler'
 
-const accountStore = useAccountStore()
+const authority = createLedgerScope()
+const accountStore = authority.account
 const enumsStore = useEnumsStore()
 
 const desktopVisuals = useDesktopVisuals()
 const visible = ref(false)
 const saving = ref(false)
-const statusLoading = ref(false)
-const assessment = ref(null)
 
 // 期间资格事实行：读取走取数资源，失败与空严格分开
 const factsResource = httpReadResource({
@@ -170,6 +173,51 @@ const factsResource = httpReadResource({
 })
 const rows = computed(() => (factsResource.status.value === 'success' ? factsResource.data.value : []))
 const loading = computed(() => factsResource.status.value === 'loading')
+
+// 仅校验共用资格接口的实际事实形状，资格与阈值仍由后端唯一 resolver 判定。
+function decodeAssessment(raw) {
+  const result=decodeFields(raw,{status:'string',ref_date:'string',caliber:'string',reject_reason:'string',
+    missing_fields:'array',conflict_notes:'array',sources:'array'},{label:'当前适用资格'})
+  const nullable=(source,key,valid)=>{
+    if(!(key in source)||(source[key]!==null&&!valid(source[key])))throw new DecodeError('资格事实字段待核：'+key)
+  }
+  nullable(raw,'employee_count',Number.isInteger)
+  nullable(raw,'total_assets',v=>typeof v==='string'&&v.trim()!==''&&Number.isFinite(Number(v)))
+  nullable(raw,'industry_restricted',v=>typeof v==='boolean')
+  nullable(raw,'small_micro_declared',v=>typeof v==='boolean')
+  if(!result.missing_fields.every(v=>typeof v==='string')||!result.conflict_notes.every(v=>typeof v==='string'))
+    throw new DecodeError('资格缺项及冲突依据格式待核')
+  for(const source of result.sources){
+    decodeFields(source,{fact_id:'number',caliber:'string',year:'number',verify_status:'string'},{label:'资格来源'})
+    nullable(source,'quarter',v=>Number.isInteger(v)&&v>=1&&v<=4)
+    nullable(source,'source_file',v=>typeof v==='string')
+    nullable(source,'source_location',v=>typeof v==='string')
+    if(!Number.isInteger(source.fact_id)||source.fact_id<=0||source.year!==Number(result.ref_date.slice(0,4))||source.caliber!==result.caliber||
+      (source.caliber==='annual'?source.quarter!==null:source.quarter!==currentQuarter()))
+      throw new DecodeError('资格来源所属期或口径待核')
+  }
+  if(result.status==='qualified'&&(raw.employee_count===null||raw.total_assets===null||raw.industry_restricted===null||!result.sources.length))
+    throw new DecodeError('符合资格的原始事实不完整，当前状态待核')
+  return raw
+}
+
+// 当前资格与事实清单是独立的真实读源；两者共用已有取数状态机、账本代际与迟到响应防护。
+const assessmentResource = httpReadResource({
+  request: async () => {
+    const refDate = today()
+    const raw = await qualificationApi.resolveQualification(Number(accountStore.currentAccountId), refDate)
+    if (raw?.ref_date !== refDate || today() !== refDate) {
+      throw new DecodeError('资格状态与当前业务日期不一致，请重新读取')
+    }
+    return raw
+  },
+  decode: decodeAssessment,
+  key: () => accountStore.currentAccountId,
+  label: '当前适用资格',
+})
+const assessment = computed(() => assessmentResource.status.value === 'success' ? assessmentResource.data.value : null)
+const statusLoading = computed(() => assessmentResource.status.value === 'loading')
+let loadSeq = 0
 
 // 口径/核实状态/单位取 /api/enums（唯一出处 backend/enums.py），不在页面抄值集
 const caliberOptions = computed(() => (enumsStore.enums?.values?.qualification_caliber || [])
@@ -213,19 +261,21 @@ function onOpen() {
 }
 
 async function loadAll() {
-  const accountId = Number(accountStore.currentAccountId)
-  if (!accountId) return
-  statusLoading.value = true
-  await factsResource.reload()
+  const scope = authority.capture(), seq = ++loadSeq
+  if (!scope.verified) {
+    factsResource.invalidate()
+    assessmentResource.invalidate()
+    return
+  }
+  // Start both reads under the same captured scope; no later read may use a
+  // different account after waiting for the first one.
+  await Promise.all([factsResource.reload(), assessmentResource.reload()])
+  if (seq !== loadSeq || !authority.same(scope)) return
   if (factsResource.status.value === 'error') {
     handleError(factsResource.error.value, { defaultMsg: '期间资格资料加载失败' })
   }
-  try {
-    assessment.value = await qualificationApi.resolveQualification(accountId, new Date().toISOString().slice(0, 10))
-  } catch (e) {
-    handleError(e, { defaultMsg: '期间资格资料加载失败' })
-  } finally {
-    statusLoading.value = false
+  if (assessmentResource.status.value === 'error') {
+    handleError(assessmentResource.error.value, { defaultMsg: '当前适用资格加载失败' })
   }
 }
 

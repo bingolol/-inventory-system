@@ -247,7 +247,7 @@ def test_hardware_entry_transfers_alone_by_entry_ids(db):
     assert {code: credit for code, _, credit in rows if credit} == {PRODUCTION_COST: Decimal("5387.00")}
 
     # 外包那笔仍未结转
-    from commands.project_transfer_commands import get_unclosed_project_entries
+    from services.project_transfer_facts import get_unclosed_project_entries
     assert [e.id for e in get_unclosed_project_entries(db, 1, project.id)] == [other["entity_id"]]
 
 

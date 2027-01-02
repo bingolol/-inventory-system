@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { setActivePinia } from 'pinia'
 import IntakeBusiness from '../../src/components/IntakeBusiness.vue'
+import {useAccountStore} from '../../src/stores/account'
 import { useEnumsStore } from '../../src/stores/enums'
 
 vi.mock('../../src/api/intake', () => ({
@@ -31,6 +32,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 // /api/enums 的真实形状（值由 backend/enums.py 派生，这里只按接口契约给）
 const ENUMS = {
   values: {
+    intake_business_status: ['draft', 'previewed', 'executing', 'executed', 'failed'],
+    intake_business_kind: ['purchase', 'sale', 'fixed_asset', 'expense'],
     intake_settlement_by_business_kind: {
       purchase: ['unpaid', 'company', 'personal'],
       sale: ['unpaid', 'company'],
@@ -41,7 +44,13 @@ const ENUMS = {
     expense_categories: [],
     expense_functional_categories: [],
   },
-  labels: { intake_settlement: { unpaid: '尚未收付款', company: '公司账户收付款', personal: '个人垫付' } },
+  labels: {
+    intake_settlement: { unpaid: '尚未收付款', company: '公司账户收付款', personal: '个人垫付' },
+    intake_business_status: { draft: '已保存事实，尚未入账', previewed: '预演已就绪，尚未入账',
+      executing: '正在执行入账，结果待核对', executed: '已执行入账', failed: '处理失败，尚未入账' },
+    intake_business_kind: { purchase: '购入材料或商品', sale: '销售商品或服务',
+      fixed_asset: '购入自用设备', expense: '费用支出' },
+  },
 }
 
 const FIELD_LABELS = {
@@ -71,14 +80,20 @@ function businessRecord(facts) {
   }
 }
 
-async function mountWith(facts, recordOverrides) {
+async function mountWith(facts, recordOverrides, lists={},intakeOverrides={}) {
   intakeApi.getBusiness.mockResolvedValue({ ...businessRecord(facts), ...recordOverrides })
-  productsApi.getProducts.mockResolvedValue({ items: [], total: 0 })
-  partnersApi.getSuppliers.mockResolvedValue({ items: [], total: 0 })
-  partnersApi.getCustomers.mockResolvedValue({ items: [], total: 0 })
+  const page=(name,api)=>{
+    const list=lists[name] || []
+    api.mockReset().mockImplementation(async({page,page_size})=>Array.isArray(list)
+      ? {items:list.slice((page-1)*page_size,page*page_size),total:list.length}
+      : list({page,page_size}))
+  }
+  page('products',productsApi.getProducts)
+  page('suppliers',partnersApi.getSuppliers)
+  page('customers',partnersApi.getCustomers)
   bankAccountsApi.getBankAccounts.mockResolvedValue({ items: [], total: 0 })
   const wrapper = mount(IntakeBusiness, {
-    props: { intake: { id: 7, status: 'pending', direction: 'out', amount_with_tax: '113.00', tax_amount: '13.00' } },
+    props: { intake: { id: 7, status: 'pending', direction: 'out', amount_with_tax: '113.00', tax_amount: '13.00',...intakeOverrides } },
     global: { plugins: [pinia], stubs: STUBS, directives: { loading: { mounted() {} } } },
   })
   await flushPromises()
@@ -195,4 +210,74 @@ describe('确认执行入账的结果未知状态机（T2.7）', () => {
     expect(wrapper.find('[data-testid="result-unknown"]').exists()).toBe(false)
     wrapper.unmount()
   })
+})
+
+describe('收件三个命名分页主档真实消费合同',()=>{
+  const facts=(kind)=>({business_kind:kind,purpose:kind==='sale'?'service':'materials',settlement:'unpaid',
+    items:[{product_id:null,quantity:1,unit_price:113,tax_rate:0.13,tax_amount:13}]})
+  const named=(label)=>Array.from({length:101},(_,i)=>({id:i+1,name:`${label}${i+1}`}))
+  const cases=[
+    ['products',productsApi.getProducts,'sale','#business-product-0','合成商品'],
+    ['customers',partnersApi.getCustomers,'sale','#business-partner_id','合成客户'],
+    ['suppliers',partnersApi.getSuppliers,'purchase','#business-partner_id','合成供应商'],
+  ]
+  it.each(cases)('%s实际完整页经原作用域显示第二页原件，唯一往来才建议ID',async(domain,api,kind,selector,label)=>{
+    const list=named(label)
+    const w=await mountWith(facts(kind),{}, {[domain]:list},{counterparty_name:`${label}101`,direction:kind==='sale'?'out':'in'})
+    try{
+      expect(api.mock.calls).toEqual([
+        [{page:1,page_size:100},expect.objectContaining({_boundAccountId:'1'})],
+        [{page:2,page_size:100},expect.objectContaining({_boundAccountId:'1'})],
+      ])
+      const options=w.get(selector).findAll('option').map(o=>[o.element.value,o.text()])
+      expect(options).toHaveLength(101)
+      expect(options[0]).toEqual(['1',`${label}1`])
+      expect(options.at(-1)).toEqual(['101',`${label}101`])
+      if(domain!=='products')expect(w.vm.form.partner_id).toBe(101)
+      // Actual row ID/label are the selection contract, not inferred from order.
+      else expect(w.vm.form.items[0].product_id).toBeNull()
+    }finally{w.unmount()}
+  })
+  it.each(cases)('%s缺编号或不一致总数不提供看似完整选项，缺名称会使合同断言失败',async(domain,_api,kind,selector,label)=>{
+    const list=[{id:81,name:label}]
+    for(const broken of [[{name:label}],()=>({items:list,total:2})]){
+      const w=await mountWith(facts(kind),{}, {[domain]:broken})
+      try{
+        expect(w.text()).toContain('读取确认事实或基础资料失败')
+        expect(w.find(selector).exists()).toBe(false)
+        expect(intakeApi.saveBusinessFacts).not.toHaveBeenCalled()
+      }finally{w.unmount()}
+    }
+    // A malformed name is a wire contract drift, not a claim that the
+    // current renderer rejects a server response missing that property.
+    const w=await mountWith(facts(kind),{}, {[domain]:[{id:81}]})
+    try{
+      const choices=()=>expect(w.get(selector).findAll('option').map(o=>[o.element.value,o.text()])).toEqual([['81',label]])
+      expect(choices).toThrow()
+    }finally{w.unmount()}
+  })
+  it('主档翻页途中另账切换，旧三路都不能发布原账选项或继续提交',async()=>{
+    let finish
+    const pending=new Promise(r=>{finish=r})
+    const w=await mountWith(facts('sale'),{}, {products:()=>pending,customers:named('客户'),suppliers:named('供应商')})
+    try{
+      useAccountStore(pinia).setCurrentAccount(2)
+      finish({items:named('旧产品').slice(0,100),total:101});await flushPromises()
+      expect(w.text()).toContain('账本或授权已变化')
+      expect(w.find('#business-product-0').exists()).toBe(false)
+      expect(productsApi.getProducts).toHaveBeenCalledTimes(1)
+      expect(intakeApi.saveBusinessFacts).not.toHaveBeenCalled()
+    }finally{w.unmount()}
+  })
+})
+
+it('同一账套返回另一收件原件时不得填入事实或允许执行',async()=>{
+  const wrapper=await mountWith({business_kind:'expense',description:'错误原件'},
+    {intake_id:8,status:'previewed',preview_token:'other'})
+  try{
+    expect(wrapper.vm.$.setupState.loadError).toContain('读取确认事实')
+    expect(wrapper.vm.$.setupState.canExecute).toBe(false)
+    expect(wrapper.vm.$.setupState.record).toBeNull()
+    expect(intakeApi.executeBusiness).not.toHaveBeenCalled()
+  }finally{wrapper.unmount()}
 })

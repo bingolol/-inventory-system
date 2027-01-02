@@ -288,7 +288,11 @@ const loadData = async () => {
     pagination.total.value = 0
     return
   }
-  pagination.total.value = listResource.data.value.total ?? 0
+  // A scope change/unmount can invalidate the successful response before this
+  // awaiting caller resumes. Do not read null or publish another scope's total.
+  const page = listResource.status.value === 'success' ? listResource.data.value : null
+  if (!page) return false
+  pagination.total.value = page.total ?? 0
 }
 
 const loadSummary = async () => {
@@ -319,8 +323,19 @@ const attachmentScope=useAttachmentScope()
 async function createPersonalWithAttachment(payload,scope){
   const attachment=personalDraftAttachment.value,current=attachmentScope.capture()
   const result=await personalApi.createPersonalTransaction(payload,scope)
-  if(attachment)await bindDraftAfterSave(attachment,'personal',result?.id,attachmentScope,current)
-  if(attachmentScope.same(current))personalDraftAttachment.value=null
+  if(!attachmentScope.same(current))return result
+  const amount=result?.amount
+  const verified=Number.isSafeInteger(result?.id)&&result.id>0&&
+    result.account_id===Number(current.api._boundAccountId)&&current.api._boundAccountId===scope?._boundAccountId&&
+    result.type===payload.type&&result.category===payload.category&&
+    ['string','number'].includes(typeof amount)&&String(amount).trim()!==''&&
+    Number.isFinite(Number(amount))&&Number(amount)===Number(payload.amount)&&
+    typeof result.date==='string'&&formatDate(result.date)===payload.date&&
+    result.description===(payload.description??'')
+  if(!verified){
+    ElMessage.warning('个人流水回执待核，请核对原记录，私人图片保留待核，不要重复入账')
+  }else if(attachment)await bindDraftAfterSave(attachment,'personal',result.id,attachmentScope,current)
+  if(attachmentScope.same(current)&&personalDraftAttachment.value===attachment)personalDraftAttachment.value=null
   return result
 }
 

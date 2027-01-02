@@ -86,7 +86,8 @@ function beforeUpload(file){
   }
   return Boolean(scope.same(owner)&&owner?.writable)
 }
-async function upload({file}){
+async function upload(payload){
+  const {file}=payload
   if(!scope.same(owner)||busy.value||props.disabled||!beforeUpload(file))return
   const current=owner,type=props.businessType
   const body=new FormData();body.append('file',file);busy.value=true

@@ -9,7 +9,39 @@ from commands.impact_contract import (
     Operation, ResultProof, RowRef, WritePermit, WriteRole,
 )
 from services import business_attempts as attempts
+from schemas.business_attempts import ATTEMPT_SCHEMAS
 from models_facts import PendingNoInvoiceAttempt
+
+def child_command_type(entry):
+    """Application composition: select the real authorized child command."""
+    from commands.orders import CreateNoInvoicePurchase, CreateNoInvoiceSale, ReturnOrder
+    from commands.product_commands import AdjustInventory
+
+    return {
+        "sale": CreateNoInvoiceSale,
+        "purchase": CreateNoInvoicePurchase,
+        "sale_return": ReturnOrder,
+        "purchase_return": ReturnOrder,
+        "inventory_adjust": AdjustInventory,
+    }[attempts.require_entry(entry)]
+
+
+def child_command(row,scope,operator):
+    data,_,_=attempts.stored_request(row)
+    command=child_command_type(row.entry)
+    schema=ATTEMPT_SCHEMAS[row.entry]
+    account=scope.account_id
+    if row.entry.endswith("_return"):
+        order_id=data.pop("order_id")
+        info=schema.model_validate(data)
+        return command(account_id=account,operator=operator,order_type=row.entry.split("_")[0],
+                       order_id=order_id,return_date=info.return_date,reason=info.reason,
+                       items=[{"product_id":i.product_id,"quantity":i.quantity} for i in info.items],
+                       idempotency_key=row.request_key,red_invoice_id=getattr(info,"red_invoice_id",None))
+    if row.entry=="inventory_adjust":
+        return command(account_id=account,operator=operator,**schema.model_validate(data).model_dump())
+    return command(account_id=account,operator=operator,data=schema.model_validate(data))
+
 
 TABLE="pending_no_invoice_attempts"
 
@@ -33,9 +65,12 @@ def _result(row,scope,db,*,replay=False,created=False):
 def _same_prepared(db,cmd,scope):
     row=attempts.load_slot(db,scope,cmd.entry)
     if row is None:return None
-    if row.result_order_id is None and row.request_fingerprint:
+    uncommitted_with_digest = row.result_order_id is None and row.request_fingerprint
+    if uncommitted_with_digest or cmd.entry in ("sale", "purchase"):
+        # 公共 POST 接受原始 dict，即使只回读已成功原次也不能把矛盾或
+        # 不支持的购销输入当成合法请求。正常已成功回读仍不比较新旧摘要。
         _,expected,_=attempts.normalize_request(cmd.entry,cmd.payload,row.request_key)
-        if expected!=row.request_fingerprint:
+        if uncommitted_with_digest and expected!=row.request_fingerprint:
             from errors import BusinessError,ErrorCode
             raise BusinessError(ErrorCode.DUPLICATE_ENTRY,data={
                 "details":"当前已有真实未完成原次，变更事实不得覆盖或另录；请核对原次后明确放弃或继续",
@@ -46,7 +81,8 @@ def _same_prepared(db,cmd,scope):
 def _attrs(row,scope):
     return (("account_id",scope.account_id),("workspace_id",scope.workspace_id),
             ("ledger_uid",scope.ledger_uid),("user_id",int(scope.authenticated_user_id)),
-            ("entry",row.entry),("request_key",row.request_key))
+            ("entry",row.entry),("request_key",row.request_key),
+            ("membership_generation",row.membership_generation))
 
 
 def _audit_permit(action):
@@ -98,7 +134,8 @@ def _prepare_plan(cmd,db,scope):
             ("ledger_uid",scope.ledger_uid),("user_id",int(scope.authenticated_user_id)),
             ("entry",cmd.entry),("request_key",request_key),("request_fingerprint",fingerprint),
             ("restore_epoch",scope.restore_epoch),("instance_id",scope.instance_id),
-            ("session_uid",scope.session_uid),("lifecycle_revision",scope.lifecycle_revision),("business_date",day)))
+            ("session_uid",scope.session_uid),("lifecycle_revision",scope.lifecycle_revision),
+            ("membership_generation",scope.membership_generation),("business_date",day)))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),(permit,_audit_permit("prepare_business_attempt")),
         frozenset({"attempt"}),no_financial_effect_reason="只保存首次经确认业务草稿原次；不记购销/退货、库存、凭证或资金")
 
@@ -114,14 +151,16 @@ def _require_writable_attempt(cmd,scope,row,*,resolving=False):
     state=attempts.source_scope(row,scope)
     if state=="unknown":
         raise attempts.invalid("历史原次缺恢复代或明确请求摘要；只读待核，不自动重录或销毁")
-    if state=="lifecycle_changed":
+    if state in attempts.RESOLUTION_ONLY_SCOPES:
         if not resolving:
-            raise attempts.invalid("账套停启前原次的旧执行批准已失效，不能重试原次；请重新核对后处理控制记录")
+            if state=="lifecycle_changed":
+                raise attempts.invalid("账套停启前原次的旧执行批准已失效，不能重试原次；请重新核对后处理控制记录")
+            raise attempts.invalid("成员原授权已变化或缺少原授权证据，不能继续执行旧原次；仅可重新核对后处理控制记录")
         if not (cmd.reconfirm_original and cmd.review_fingerprint==attempts.review_fingerprint(row,scope)):
-            raise attempts.invalid("账套生命周期已变化，请重新核对该原次，明确确认本次处理")
+            raise attempts.invalid("账套生命周期或成员授权已变化或待核，请在本次授权下重新核对原次并明确确认本次处理")
     if state=="session_changed" and not (
-            cmd.reconfirm_original and cmd.review_fingerprint==row.request_fingerprint):
-        raise attempts.invalid("会话已变化，请重新核对完整原次与摘要并明确重新授权，再沿用原键")
+            cmd.reconfirm_original and cmd.review_fingerprint==attempts.review_fingerprint(row,scope)):
+        raise attempts.invalid("会话已变化，请重新核对完整原次与本次会话摘要并明确重新授权，再沿用原键")
 
 
 def _execute_plan(cmd,db,scope):
@@ -134,7 +173,7 @@ def _execute_plan(cmd,db,scope):
             proven_replay_refs=(("attempt",ref),))
     _require_writable_attempt(cmd,scope,row)
     actual=attempts.stored_request(row)
-    child=attempts.child_spec(row.entry)[0].__name__
+    child=child_command_type(row.entry).__name__
     permit=WritePermit("finalize","pending_no_invoice_attempts",Operation.UPDATE,WriteRole.RECEIPT,
         row_refs=frozenset({ref}),fields=frozenset({"request_json","result_order_id","result_entity_id",
                                                    "result_fingerprint","session_uid"}),
@@ -199,7 +238,7 @@ def _observe(db,records,scope):
             if any(source.get(k)!=v or (before and before.get(k)!=v) for k,v in key_values.items()):
                 failures.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY",table,_attempt_ref(pk)));continue
             attrs=tuple((k,source.get(k)) for k in (*key_values,"entry","request_key","request_fingerprint",
-                         "restore_epoch","instance_id","session_uid","lifecycle_revision","business_date"))
+                         "restore_epoch","instance_id","session_uid","lifecycle_revision","membership_generation","business_date"))
             writes.append(ObservedWrite(table,_attempt_ref(pk),Operation(operation),
                 WriteRole.RECEIPT if operation=="update" else WriteRole.EVIDENCE,scope,
                 changed_fields=rec["changed_fields"],attributes=attrs))
@@ -280,7 +319,7 @@ class _Execute(CommandHandler):
         scope=_scope(db,cmd)
         row=attempts.load_slot(db,scope,cmd.entry,cmd.attempt_id)
         _require_writable_attempt(cmd,scope,row)
-        child=attempts.child_command(row,scope,cmd.operator)
+        child=child_command(row,scope,cmd.operator)
         outcome=dispatch(child,db)
         if row.entry=="inventory_adjust":
             if not getattr(outcome,"adjustment_receipt",None):
@@ -329,6 +368,8 @@ class _Resolve(CommandHandler):
             "business_date":str(row.business_date),
             "source_lifecycle_revision":row.lifecycle_revision,
             "reviewed_lifecycle_revision":scope.lifecycle_revision,
+            "source_membership_generation":row.membership_generation,
+            "reviewed_membership_generation":scope.membership_generation,
             "result_order_id":row.result_order_id,
             "result_entity_id":row.result_entity_id,
             "unrecorded_verified":cmd.disposition=="discard_not_recorded",

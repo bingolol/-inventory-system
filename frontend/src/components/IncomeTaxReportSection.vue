@@ -108,7 +108,7 @@ import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useReportYears } from '../composables/useReportYears'
 import { httpReadResource } from '../composables/readAdapters'
-import { DecodeError } from '../composables/readResource'
+import { readIncomeTaxEstimate } from '../utils/taxReadFacts'
 import { handleError } from '../utils/errorHandler'
 import { currentYear, currentQuarter } from '../utils/date'
 import FilterBar from './FilterBar.vue'
@@ -126,18 +126,15 @@ const { years, year, quarter, quarters, ready, reset } = useReportYears(0, {
   quarter: guidePeriod ? Math.ceil(Number(guidePeriod.slice(5)) / 3) : currentQuarter(),
 })
 // 所得税季度估算报表：读取走取数资源，失败与「还没查询」严格分开。
-// 解码只校验「税额字段确实下发了」（缺键说明契约漂移），整包原样保留给模板消费。
+// 核对服务返回的真实账套、所属期和完整金额后才可展示；缺字段不折成零。
 const reportResource = httpReadResource({
-  request: async () => {
-    const queryYear = year.value, queryQuarter = quarter.value
-    const raw = fromIncomeTaxReport(await invoicesApi.getIncomeTaxReport(queryYear, queryQuarter))
-    return raw ? { ...raw, queryYear, queryQuarter } : raw
+  request: async (scope) => {
+    const queryYear=year.value,queryQuarter=quarter.value
+    return await invoicesApi.getIncomeTaxReport(queryYear,queryQuarter,scope)
   },
   decode: (raw) => {
-    if (!('tax_amount' in raw)) {
-      throw new DecodeError('所得税报表响应缺少字段 tax_amount')
-    }
-    return raw
+    const actual=readIncomeTaxEstimate(raw,year.value,quarter.value,accountStore.currentAccountId)
+    return {...fromIncomeTaxReport(actual),queryYear:actual.year,queryQuarter:actual.quarter}
   },
   key: () => `${year.value}-${quarter.value}`,
   label: '所得税报表',

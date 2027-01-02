@@ -3,13 +3,15 @@ from dataclasses import replace
 from decimal import Decimal
 
 import models
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, journal_day as _day
+from commands.impact_bank import observe_bank_and_journal_posting
 from commands.impact_contract import (
     ImpactContractError, ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
 )
 from engine_fixed_asset import FixedAssetEngine
 from operation_result import EntityType
+from services.fixed_asset_disposal_evidence import read_fixed_asset_disposal_receipt
 
 SOURCE = EntityType.FIXED_ASSET_DISPOSAL.value
 ASSET = models.FixedAsset.__tablename__
@@ -32,13 +34,20 @@ def _resolve(cmd, db, scope):
             refs.append(("bank", RowRef("bank_transactions", previous["bank_transaction_id"])))
         return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, frozenset({day}), (),
                           frozenset(slots), proven_replay_refs=tuple(refs))
+    # A genuinely new disposal must pass the shared date gate before reading
+    # its as-of depreciation chain. Otherwise the just-closed month's normal
+    # month-end depreciation can be misreported as corrupt history. Actual
+    # scope/asset/funding and any established original receipt were checked
+    # above; the dispatcher still performs its normal locked gate as well.
+    from commands.base import _assert_period_open
+    _assert_period_open(cmd, db)
     permits = [WritePermit("retire_asset", ASSET, Operation.UPDATE, WriteRole.FACT,
         row_refs=frozenset({target}), relation_slots=("voucher",), fields=frozenset({"status", "updated_at"}),
         expected_attrs=(("status", "报废"),), min_count=1, max_count=1)]
     permits.append(WritePermit("asset_snapshot", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
         relation_slots=("asset",), expected_attrs=(("entity_type", ASSET), ("action", "update")),
         min_count=0, max_count=1))
-    permits.extend(_bank_journal_permits(db, scope, day, financial_type=EntityType.ASSET_DISPOSAL,
+    permits.extend(journal_layout_permits(db, scope, day, financial_type=EntityType.ASSET_DISPOSAL,
         source_type=SOURCE, source_slot="asset",
         source_payload=FixedAssetEngine(db, scope.account_id).disposal_source(asset, amount, day)))
     if amount > 0:
@@ -67,8 +76,8 @@ def _read_result(cmd, db, result, scope):
     from commands.impact_runtime import verify_gl_ownership
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
     amount = validate_disposal_funding(cmd.disposal_price, cmd.bank_account_id)
-    exact = FixedAssetEngine(db, scope.account_id)._existing_disposal_receipt(
-        cmd.asset_id, amount, parse_disposal_date(cmd.disposal_date), cmd.bank_account_id)
+    exact = read_fixed_asset_disposal_receipt(
+        db, scope.account_id, cmd.asset_id, amount, parse_disposal_date(cmd.disposal_date), cmd.bank_account_id)
     proofs.append(ResultProof("voucher", RowRef("account_moves", result["voucher_id"]), scope,
         exact is not None, exact is not None and exact["voucher_id"] == result["voucher_id"]))
     if amount > 0:
@@ -81,7 +90,7 @@ def _read_result(cmd, db, result, scope):
 
 def observe_asset_status_change(db, records, scope, *, source_type):
     common = tuple(r for r in records if r.get("table") not in (ASSET, "audit_logs"))
-    writes, failures = observe_bank_posting(db, common, scope,
+    writes, failures = observe_bank_and_journal_posting(db, common, scope,
         source_models={source_type: (models.FixedAsset, ASSET)},
         audit_targets={"fixed_asset": ASSET, source_type: ASSET},
         partner_models={"fixed_asset": (models.FixedAsset, ASSET)})

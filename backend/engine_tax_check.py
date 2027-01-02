@@ -34,7 +34,7 @@ from crud.finance.tax_declarations import (
 )
 from services.vat_periods import (annotate_cycle_status, conflicting_cycle_declarations,
                                   declaration_periods_for_window, is_legacy_period)
-from enums import TaxpayerType
+from enums import PaymentTaxType, TaxpayerType, VAT_PERIOD_DECLARATION_TAX_TYPES
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import month_period_to_quarter, parse_period, quarter_of_month, validate_period
@@ -336,13 +336,13 @@ class TaxCheckEngine:
             vat_period = resolved["period"]
             income_period = (vat_period if resolved["is_quarter"]
                              else month_period_to_quarter(vat_period))
-            for tax_type in ("vat", "surcharge"):
+            for tax_type in VAT_PERIOD_DECLARATION_TAX_TYPES:
                 row = derive_tax_status(self.db, self.account_id, tax_type, vat_period)
                 rows.append(annotate_cycle_status(self.db, self.account_id, row, resolved))
             if income_period not in seen_income:
                 seen_income.add(income_period)
                 rows.append(derive_tax_status(self.db, self.account_id,
-                                              "income_tax", income_period))
+                                              PaymentTaxType.INCOME_TAX, income_period))
         return rows
 
     def _ck(self, key: str, name: str, declared, book: Decimal,

@@ -10,7 +10,7 @@ pytestmark = pytest.mark.golden
 
 from main import app
 from database import get_db, Base, init_db
-import database, models
+import database
 from golden_helpers import make_engine, _get_id
 from independent_accounting_engine import (
     calculate, Facts, Purchase, Sale, Return, FixedAsset, CashFlow,
@@ -30,16 +30,12 @@ class TestFullCycle:
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
         Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import add_confirmed_identity_baseline, ensure_default_account
+        from factories import ensure_default_account
         db = _SessionLocal()
         try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            if acc:
-                acc.taxpayer_type_l3 = "general"
-                add_confirmed_identity_baseline(db, acc.id, "general")
-                acc.enable_vat_deduction = True
-                db.commit()
+            acc = ensure_default_account(db, taxpayer_type="general", identity="baseline")
+            acc.enable_vat_deduction = True
+            db.commit()
         finally:
             db.close()
         def _get_db():
@@ -81,6 +77,7 @@ class TestFullCycle:
             "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
+            "bank_items": [{"bank_account_id": s["bank_id"], "amount": str(BANK_OPEN)}],
             "inventory_value": 0, "fixed_assets_original": 0,
             "accumulated_depreciation": 0, "intangible_assets_original": 0,
             "accumulated_amortization": 0, "accounts_payable": 0,
@@ -124,6 +121,7 @@ class TestFullCycle:
             "business_date": "2026-01-05",
             "purchase_order_action": "auto_create",
             "payment_method": "company",
+            "partner_id": s["supplier_id"], "purpose": "resale",
             "items": [{"product_id": s["product_id"], "quantity": int(QTY),
                        "unit_price": float(UC), "tax_rate": float(VAT_RATE)}],
         }, headers=HEADERS)
@@ -149,6 +147,7 @@ class TestFullCycle:
             "counterparty_name": "客户A", "issue_date": "2026-01-10",
             "business_date": "2026-01-10",
             "sale_order_action": "auto_create",
+            "partner_id": s["customer_id"],
             "items": [{"product_id": s["product_id"], "quantity": int(SQTY),
                        "unit_price": float(UP), "tax_rate": float(VAT_RATE)}],
         }, headers=HEADERS)
@@ -158,6 +157,7 @@ class TestFullCycle:
         # ═══ Step 4: 销售退货1件 §5.1 §7.1 ═══
         r = c.post(f"/api/sales/{s['sale_id']}/return", json={
             "return_date": "2026-01-12", "reason": "质量",
+            "idempotency_key": "golden-full-sale-return",
             "items": [{"product_id": s["product_id"], "quantity": int(RET_SQTY)}],
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
@@ -165,6 +165,7 @@ class TestFullCycle:
         # ═══ Step 5: 采购退货1件 §1.3 ═══
         r = c.post(f"/api/purchases/{s['purchase_id']}/return", json={
             "return_date": "2026-01-13", "reason": "质量",
+            "idempotency_key": "golden-full-purchase-return",
             "items": [{"product_id": s["product_id"], "quantity": int(RET_PQTY)}],
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
@@ -266,6 +267,7 @@ class TestFullCycle:
         r = c.post(f"/api/personal-advances/{s['adv_id']}/repay", json={
             "amount": float(ADV_TAX),
             "repayment_date": "2026-01-19",
+            "request_id": "golden-full-advance-repayment",
             "bank_account_id": s["bank_id"],
         }, headers=HEADERS)
         assert r.status_code == 200, r.text

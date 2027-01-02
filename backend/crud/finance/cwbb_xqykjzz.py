@@ -22,6 +22,8 @@ from reports.cwbb_lines import (
     IS_SOURCE_DEFAULT,
 )
 from reports.inventory import negative_stock_warnings
+from reports.reconcile import ReportReconciliation, ReconciliationResult, values_for_reconcile
+from enums import ReportSourceMode
 from ._snapshot import LedgerSnapshot
 from .income_statement_credibility import income_statement_credibility
 from schemas.financial_report import parse_report_selection
@@ -166,6 +168,8 @@ def generate_cwbb_xqykjzz(
     report_type: ReportType,
     date: str,
     account,
+    *,
+    include_reconciliation: bool = False,
 ):
     """生成小企业会计准则财务报表（月季报/年报）模板数据
 
@@ -249,6 +253,7 @@ def generate_cwbb_xqykjzz(
         sn_end, cf_cumulative, ledger_ending=bs_end['monetary_funds'])
 
     if report_type == 'annual':
+        sn_period = sn_end
         is_period = is_cumulative
         is_period_credibility = is_cumulative_credibility
         cf_period = cf_cumulative
@@ -487,4 +492,46 @@ def generate_cwbb_xqykjzz(
     from services.report_metrics import asset_quarter_metrics
     report['asset_quarters'] = asset_quarter_metrics(db, account_id, end_date)
     report['prepared_fingerprint'] = report_fingerprint(report)
+    if include_reconciliation:
+        # Read-only sidecar for this GET. The export/save/current-report path
+        # defaults to False; no report amount, snapshot or fingerprint changes.
+        # Independent SQL does not yet implement opening_at's special
+        # same-day opening-voucher-only rule. Do not compare unlike windows.
+        def reconcile_window(statement, fields, snapshot, values):
+            engine_values = values_for_reconcile(values, fields)
+            expected = {field.key for field in fields if field.label is not None}
+            reason = None
+            if snapshot.ledger is None:
+                reason = '账簿尚未初始化，不能独立核对'
+            elif snapshot.opening_at is not None:
+                reason = '现有独立核对不支持年初仅正式期初凭证的窗口'
+            elif not expected <= set(engine_values):
+                reason = '底层取数缺少字段，不能按零补齐'
+            if reason:
+                result = ReconciliationResult(report_type=statement, fields=[]).to_dict()
+                result['unverified_reason'] = reason
+            else:
+                result = ReportReconciliation(db, snapshot, report_type=statement).reconcile(
+                    fields, engine_values, source_mode=ReportSourceMode.INVOICE).to_dict()
+            return result
+
+        # Use exactly the same *unmodified* DSL source values and snapshots
+        # the report uses, not rounded/remapped template line amounts. The
+        # template's additional row transformations remain covered by precheck.
+        report['_reconciliation'] = {
+            'balance_sheet': {
+                'end': reconcile_window('balance_sheet', BALANCE_SHEET, sn_end.balance_sheet_view(), bs_end_trace),
+                'start': reconcile_window('balance_sheet', BALANCE_SHEET, sn_start, bs_start_trace),
+            },
+            'income_statement': {
+                'period': reconcile_window('income_statement', INCOME_STATEMENT, sn_period, is_period),
+                'cumulative': reconcile_window('income_statement', INCOME_STATEMENT, sn_end, is_cumulative),
+                'prior': reconcile_window('income_statement', INCOME_STATEMENT, sn_prior, is_prior),
+            },
+            'cash_flow_statement': {
+                'period': reconcile_window('cash_flow_statement', CASH_FLOW, sn_period, cf_period),
+                'cumulative': reconcile_window('cash_flow_statement', CASH_FLOW, sn_end, cf_cumulative),
+                'prior': reconcile_window('cash_flow_statement', CASH_FLOW, sn_prior, cf_prior),
+            },
+        }
     return report

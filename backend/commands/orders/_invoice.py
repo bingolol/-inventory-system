@@ -1,7 +1,6 @@
-"""发票 Command + Handler — 6 个命令覆盖发票全部业务操作
+"""普通发票创建、更新、认证、补票与固定资产联动命令。
 
-发票专有命令，不涉及销售/采购订单的创建/取消（那些在 _order.py）。
-冲红级联逻辑在 _cascade.py。
+正式红冲由 _invoice_reversal 独立拥有；本模块不引用反向命令。
 """
 
 from collections import Counter
@@ -10,102 +9,50 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional, List
 
-from sqlalchemy import or_
-
 import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
 from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
                    InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod, TaxpayerType)
-from utils import to_decimal, Q2
-from utils.price import quantize, line_amount_from, ROUND_HALF_UP
+from utils import to_decimal
+from utils.price import quantize, line_amount_from
 from errors import BusinessError, ErrorCode
-from schemas.invoice import (normalize_invoice_code, normalize_invoice_no,
-                             require_blue_invoice_order_action,
-                             validate_private_advance_purchase)
+from domain.invoice_identity import normalize_invoice_code, normalize_invoice_no
+from domain.invoice_order_entry import normalize_invoice_fact_date as _as_date
+from schemas.invoice import require_blue_invoice_order_action, validate_private_advance_purchase
+from services.invoice_identity import require_unique_invoice_number
+from services.invoice_master_scope import require_invoice_item_product
+from services.asset_invoice_facts import prepare_asset_invoice, asset_invoice_journal_source
 from services.purchase_invoice_supplement import post_supplement_adjustment,prepare_supplement_adjustment
 from posted_document_guards import can_edit_invoice
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
 from commands.contract import AuditRecord,CommandContract,IdempotencyDecl,ValidationCheck
-from ._invoice_impact import CREATE_INVOICE_IMPACT,UPDATE_INVOICE_IMPACT,CERTIFY_INVOICE_IMPACT,validate_create_invoice,validate_update_invoice,validate_certify_invoice,certify_replay,invoice_update_dates,invoice_financial_intent
+from ._invoice_impact import CREATE_INVOICE_IMPACT,UPDATE_INVOICE_IMPACT,CERTIFY_INVOICE_IMPACT,validate_create_invoice,validate_update_invoice,validate_certify_invoice,certify_replay,invoice_update_dates,invoice_financial_intent,is_certified_review_request,replay_certified_review,certified_review_key
 from ._supplement_impact import SUPPLEMENT_IMPACT,validate_supplement_child,supplement_day
 from commands.impact_asset_invoice_update import ASSET_INVOICE_UPDATE_IMPACT, validate_asset_invoice_update
 from commands.impact_asset_invoice_create import ASSET_INVOICE_CREATE_IMPACT
-from ._reverse_invoice_impact import (REVERSE_INVOICE_IMPACT,POST_RED_ADJUSTMENT_IMPACT,validate_reverse_invoice,
-    validate_red_adjustment,replay_reverse_invoice,_facts as reverse_invoice_facts,_line_facts as red_line_facts,_request as red_request_fingerprint)
-from commands.confirmation import ConfirmationDecl
-from commands.orders._invoice_lines import (
+from commands.impact_runtime import resolved_plan_fact_dates
+from domain.invoice_lines import (
     reject_duplicate_original_lines, reject_duplicate_products,
 )
 from crud.base import log_op
 from accounting_engine import AccountingEngine
-from lineage import reads, writes
+from lineage import writes
 
 from policy.taxpayer_context import context_for_date
 from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
-from crud.invoice_linkage import invoice_candidate_supplier_ids, validate_link_target
+from crud.invoice_linkage import (
+    invoice_candidate_supplier_ids, validate_link_target, _register_purchase_invoice_discrepancy,
+)
 from rules import enforce_rules
-from services.red_invoice import prepare_red_invoice, red_covers_original
+from services.red_invoice import prepare_red_invoice, require_red_invoice_order_link, prepare_certified_review
 
 from . import _invoice_orders
 from operation_result import EntityType
-from models import FixedAsset, Invoice, InvoiceItem, Product, TaxpayerTypeHistory
+from models import FixedAsset, Invoice, InvoiceItem
 
 _engine = AccountingEngine()
-
-
-def _find_invoice_conflict(db: Any, account_id: int, invoice_no: str,
-                           invoice_code: str, exclude_id: Optional[int] = None):
-    """按（代码+号码）或（无代码+号码）查同账本重复；不跨账本。"""
-    query = db.query(models.Invoice).filter(models.Invoice.account_id == account_id)
-    if invoice_code:
-        query = query.filter(models.Invoice.invoice_code == invoice_code,
-                             models.Invoice.invoice_no == invoice_no)
-    else:
-        query = query.filter(models.Invoice.invoice_no == invoice_no,
-                             or_(models.Invoice.invoice_code.is_(None),
-                                 models.Invoice.invoice_code == ""))
-    if exclude_id is not None:
-        query = query.filter(models.Invoice.id != exclude_id)
-    return query.first()
-
-
-def _raise_invoice_duplicate(existing, invoice_no: str, invoice_code: str) -> None:
-    raise BusinessError(
-        code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
-        data={"invoice_number": invoice_no, "invoice_code": invoice_code or "",
-              "invoice_id": existing.id,
-              "existing_id": existing.id,
-              "existing_invoice_no": existing.invoice_no,
-              "existing_invoice_code": existing.invoice_code or "",
-              "counterparty_name": existing.counterparty_name},
-    )
-
-
-
-def _date_iso(value) -> str:
-    if value is None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "发票日期不可为空"})
-    if hasattr(value, "strftime"):
-        return value.strftime("%Y-%m-%d")
-    return str(value)[:10]
-
-
-def _as_date(value) -> Optional[date]:
-    """垫付/业务日期归一化为 date；无法解析时报错而不是猜测。"""
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if hasattr(value, "year"):
-        return value
-    try:
-        return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
-    except ValueError:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"日期格式无效: {value}，应为 YYYY-MM-DD"})
 
 
 def _create_invoice_gate_date(cmd: "CreateInvoice", db):
@@ -238,7 +185,7 @@ class CreateInvoice(Command):
     sale_order_action: Optional[str] = None
     purchase_order_action: Optional[str] = None
     # 进项发票自动生成采购单的付款方式：company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）
-    payment_method: str
+    payment_method: Optional[str]  # 新采购必有真实付款方式，非付款的销项/关联/红票可明确为空
     # 个人垫付采购：实际采购日期/垫付人/垫付日期必须显式提供，不得默认为发票日期
     advancer_name: Optional[str] = None
     advance_date: Any = None
@@ -294,9 +241,7 @@ class CreateInvoiceHandler(CommandHandler):
     def handle(self, cmd: CreateInvoice, db: Any) -> Any:
         invoice_no = normalize_invoice_no(cmd.invoice_no)
         invoice_code = normalize_invoice_code(cmd.invoice_code) or ""
-        existing = _find_invoice_conflict(db, cmd.account_id, invoice_no, invoice_code)
-        if existing:
-            _raise_invoice_duplicate(existing, invoice_no, invoice_code)
+        require_unique_invoice_number(db, cmd.account_id, invoice_no, invoice_code)
         is_red = cmd.is_red_invoice
         if not is_red and cmd.related_original_invoice_id is not None:
             raise BusinessError(
@@ -351,6 +296,7 @@ class CreateInvoiceHandler(CommandHandler):
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": f"原发票 {original_invoice.invoice_no} 已冲红，不能再次生成红字发票"},
                 )
+            require_red_invoice_order_link(original_invoice, cmd.related_order_type, cmd.related_order_id)
             red_prepared = prepare_red_invoice(
                 db,
                 account_id=cmd.account_id,
@@ -388,7 +334,7 @@ class CreateInvoiceHandler(CommandHandler):
         # 个人垫付采购校验（命令层深度防御，schema 层已有同一校验）
         advance_date_value = _as_date(cmd.advance_date)
         validate_private_advance_purchase(
-            payment_method=cmd.payment_method or "company", direction=cmd.direction,
+            payment_method=cmd.payment_method, direction=cmd.direction,
             purchase_order_action=cmd.purchase_order_action,
             has_fixed_asset=False, is_red_invoice=cmd.is_red_invoice,
             business_date=_as_date(cmd.business_date), advance_date=advance_date_value,
@@ -491,6 +437,11 @@ class CreateInvoiceHandler(CommandHandler):
                         code=ErrorCode.VALIDATION_ERROR,
                         data={"details": "sale_order_action=link_existing 时必填 related_order_id"}
                     )
+                validate_link_target(
+                    db, cmd.account_id, EntityType.SALE_ORDER.value, cmd.related_order_id,
+                    invoice=db_invoice, counterparty_name=cmd.counterparty_name,
+                    confirmed_business=cmd.confirmed_business, sale_partner_id=cmd.partner_id,
+                    exclude_invoice_id=db_invoice.id)
                 db_invoice.related_order_type = EntityType.SALE_ORDER.value
                 db_invoice.related_order_id = cmd.related_order_id
             elif cmd.sale_order_action == "auto_create":
@@ -510,17 +461,17 @@ class CreateInvoiceHandler(CommandHandler):
                         data={"details": "purchase_order_action=link_existing 时必填 related_order_id"}
                     )
                 # 关联前先过供应商一致与单次补账两道门：
-                # 三道门经 crud.invoice_linkage.validate_link_target 单一入口编排，
-                # 与更新路径共用同一份触发条件与执行顺序，校验失败不落关联，
-                # 差额登记与补账只建立在通过校验的关系上
+                # 创建与更新共用只读关联校验；通过后才写关联、差额证据及实际补账。
                 validate_link_target(
                     db, cmd.account_id, EntityType.PURCHASE_ORDER.value, cmd.related_order_id,
                     invoice=db_invoice, counterparty_name=db_invoice.counterparty_name,
                     confirmed_business=cmd.confirmed_business,
                     exclude_invoice_id=db_invoice.id,
-                    supplier_recheck=True, purchase_gates=True,operator=cmd.operator)
+                    supplier_recheck=True, purchase_gates=True)
                 db_invoice.related_order_type = EntityType.PURCHASE_ORDER.value
                 db_invoice.related_order_id = cmd.related_order_id
+                _register_purchase_invoice_discrepancy(
+                    db, cmd.account_id, db_invoice, cmd.related_order_id, operator=cmd.operator)
                 # GT-D07：补票已认证时立即做价税分离入账；未认证则等认证命令再入账
                 if db_invoice.certification_status_l3 == CertificationStatus.CERTIFIED:
                     _dispatch_supplement(db,cmd,db_invoice)
@@ -574,7 +525,10 @@ def _invoice_edit_date(cmd,db):
 @dataclass
 class UpdateInvoice(Command):
     contract=CommandContract(impact=UPDATE_INVOICE_IMPACT,validation=(ValidationCheck("同账原票、真实变更和属期",validate_update_invoice),),
-        audit=lambda cmd,db,result:(AuditRecord(operation="update",entity_type=EntityType.INVOICE.value,entity_id=result.id,detail=cmd.audit_detail),))
+        idempotency=IdempotencyDecl(certified_review_key,
+            "仅独立认证进项红票人工复核使用实际原红票、原审核依据与真实操作人回执；普通发票编辑不作幂等复核"),
+        audit=lambda cmd,db,result:(AuditRecord(operation="update",entity_type=EntityType.INVOICE.value,entity_id=result.id,
+            detail=cmd.audit_detail,business_source=getattr(cmd,"certified_review_proof",None)),))
     business_date_field = _invoice_edit_date
     period_closed_action = "修改发票"
     invoice_id: int = 0
@@ -603,6 +557,9 @@ class UpdateInvoice(Command):
     image_url: Optional[str] = None
     items: Optional[List[dict]] = None
 
+    def replay_if_already_applied(self, db):
+        return replay_certified_review(self, db)
+
 
 def _invoice_is_red(invoice) -> bool:
     return invoice.is_red_invoice
@@ -625,8 +582,12 @@ def _line_audit_text(rows):
 @writes(InvoiceItem.tax_amount_l1)
 @writes(InvoiceItem.amount_with_tax_l1)
 def _replace_invoice_items(db, invoice, requested_items, normalized_lines):
-    invoice.items.clear()
+    # Register the actual previous rows before flush (delete-orphan alone
+    # schedules DELETE too late for the physical impact observer).
+    for old_item in tuple(invoice.items):
+        db.delete(old_item)
     db.flush()
+    db.expire(invoice, ["items"])
     for source, normalized in zip(requested_items, normalized_lines):
         invoice.items.append(models.InvoiceItem(
             product_id=source['product_id'],
@@ -664,9 +625,38 @@ class UpdateInvoiceHandler(CommandHandler):
                 code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
                 data={"invoice_no": invoice.invoice_no},
             )
+        # Any retained historical line will be serialized in the actual result.
+        # Verify its owner under the original command transaction, after the
+        # existing document lock. Explicit line replacements retain their own
+        # actual product/amount validation and can supply different valid lines.
+        if cmd.items is None:
+            for item in invoice.items:
+                require_invoice_item_product(db, invoice, item.product_id)
+        if is_certified_review_request(cmd, invoice):
+            from ledger_authority import actual_auth_scope
+            proof = prepare_certified_review(db, actual_auth_scope(db, cmd.account_id, write=False),
+                                             invoice, cmd.review_reason)
+            invoice.review_reason_l1 = proof["basis"]
+            invoice.review_status_l1 = InvoiceReviewStatus.CONFIRMED
+            cmd.certified_review_proof = proof
+            cmd.audit_detail = f"人工复核已认证进项红票 #{invoice.id}；实际依据：{proof['basis']}"
+            db.flush()
+            return invoice
         if invoice.issue_date_l1 is None:
             raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                                 data={"field": "issue_date_l1", "field_label": "原发票日期"})
+        original_invoice = None
+        if invoice.is_red_invoice and invoice_financial_intent(cmd):
+            original_invoice = db.query(models.Invoice).filter_by(
+                account_id=cmd.account_id, id=invoice.related_original_invoice_id,
+                is_red_invoice=False).one_or_none()
+            if original_invoice is None:
+                raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND,
+                                    data={"invoice_id": invoice.related_original_invoice_id})
+            require_red_invoice_order_link(
+                original_invoice,
+                cmd.related_order_type if cmd.related_order_type is not None else invoice.related_order_type,
+                cmd.related_order_id if cmd.related_order_id is not None else invoice.related_order_id)
         new_no = (normalize_invoice_no(cmd.invoice_no)
                   if cmd.invoice_no is not None else invoice.invoice_no)
         new_code = (normalize_invoice_code(cmd.invoice_code) or ""
@@ -674,10 +664,8 @@ class UpdateInvoiceHandler(CommandHandler):
                     else (invoice.invoice_code or ""))
         if (new_no != invoice.invoice_no
                 or new_code != (invoice.invoice_code or "")):
-            existing = _find_invoice_conflict(db, cmd.account_id, new_no, new_code,
-                                              exclude_id=invoice.id)
-            if existing:
-                _raise_invoice_duplicate(existing, new_no, new_code)
+            require_unique_invoice_number(db, cmd.account_id, new_no, new_code,
+                                          exclude_id=invoice.id)
             invoice.invoice_no = new_no
             invoice.invoice_code = new_code
         normalized_lines = None
@@ -703,15 +691,6 @@ class UpdateInvoiceHandler(CommandHandler):
                     is_red_invoice=False,
                 )
             else:
-                original_invoice = db.query(models.Invoice).filter(
-                    models.Invoice.id == invoice.related_original_invoice_id,
-                    models.Invoice.account_id == cmd.account_id,
-                ).first()
-                if not original_invoice:
-                    raise BusinessError(
-                        code=ErrorCode.INVOICE_NOT_FOUND,
-                        data={"invoice_id": invoice.related_original_invoice_id},
-                    )
                 linked_ids = [it.get('original_invoice_item_id') for it in cmd.items]
                 duplicated = [oid for oid, cnt in Counter(
                     oid for oid in linked_ids if oid is not None).items() if cnt > 1]
@@ -798,7 +777,7 @@ class UpdateInvoiceHandler(CommandHandler):
 
         # 关联变更落到采购单时核对金额：与采购单不一致的差额显式登记，相等不登记。
         # 与创建路径同一组门（供应商一致、单次补账），都经 crud.invoice_linkage 的
-        # validate_link_target 单一入口编排，更新路径不能成为绕过入口。
+        # validate_link_target 只读校验，差额在明确的现有命令写帧中登记。
         # 供应商一致只在名称或关联目标相对库内现值变化时重核：关联目标是
         # related_order_type + related_order_id 成对，任一相对库内现值变化都算变化——
         # type 翻转（如 sale_order 翻成 purchase_order、id 沿用旧值撞号）同样必须重核，
@@ -813,17 +792,24 @@ class UpdateInvoiceHandler(CommandHandler):
         supplier_recheck_needed = (
             invoice.counterparty_name != original_counterparty_name
             or related_target_changed)
+        if (related_target_changed and not invoice.is_red_invoice
+                and invoice.related_order_type == EntityType.SALE_ORDER.value):
+            validate_link_target(db, cmd.account_id, invoice.related_order_type, invoice.related_order_id,
+                invoice=invoice, counterparty_name=invoice.counterparty_name, exclude_invoice_id=invoice.id)
         if ((cmd.related_order_id is not None or supplier_recheck_needed)
                 and invoice.related_order_type == EntityType.PURCHASE_ORDER.value
                 and invoice.related_order_id is not None):
+            # type 翻转即新建采购关联：单次补账与差额证据不能被 type-only PUT 绕开。
+            # 红票保留原供应商一致校验，但它是红票证据而不是另一张正向补票。
+            purchase_gates = not invoice.is_red_invoice and (cmd.related_order_id is not None or related_target_changed)
             validate_link_target(
                 db, cmd.account_id, invoice.related_order_type, invoice.related_order_id,
                 invoice=invoice, counterparty_name=invoice.counterparty_name,
                 exclude_invoice_id=invoice.id,
-                supplier_recheck=supplier_recheck_needed,
-                # type 翻转即新建采购关联：单次补账门与差额登记不能被 type-only PUT
-                # 绕开（round4 发现1，A 档复现），与供应商一致门同跟关联目标变化。
-                purchase_gates=(cmd.related_order_id is not None or related_target_changed),operator=cmd.operator)
+                supplier_recheck=supplier_recheck_needed, purchase_gates=purchase_gates)
+            if purchase_gates:
+                _register_purchase_invoice_discrepancy(
+                    db, cmd.account_id, invoice, invoice.related_order_id, operator=cmd.operator)
         # GT-D07：更新路径也可能把补票置为已认证或补建关联，统一在落库后补记价税分离
         if (invoice_financial_intent(cmd) and invoice.certification_status_l3 == CertificationStatus.CERTIFIED
                 and invoice.direction == InvoiceDirection.IN):
@@ -995,8 +981,8 @@ class PostInvoiceSupplementHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class CreateInvoiceWithFixedAsset(Command):
-    business_date_field = lambda cmd, db: (cmd.issue_date,
-        cmd.confirmed_business["actual_date"] if cmd.confirmed_business is not None else cmd.issue_date)
+    business_date_field = resolved_plan_fact_dates
+    period_closed_action = "登记固定资产购置及进项认证"
     invoice_no: str = ""
     invoice_code: str = ""
     direction: str
@@ -1052,121 +1038,6 @@ class CreateInvoiceWithFixedAsset(Command):
                 data={"field": "CreateInvoiceWithFixedAsset.related_original_invoice_id",
                       "field_label": "红字发票原票ID"},
             )
-
-
-def prepare_asset_invoice(cmd, db):
-    invoice_no = normalize_invoice_no(cmd.invoice_no)
-    invoice_code = normalize_invoice_code(cmd.invoice_code) or ""
-    existing = _find_invoice_conflict(db, cmd.account_id, invoice_no, invoice_code)
-    if existing:
-        _raise_invoice_duplicate(existing, invoice_no, invoice_code)
-    if not cmd.is_red_invoice and cmd.related_original_invoice_id is not None:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "蓝字发票不得携带 related_original_invoice_id；红字发票请设置 is_red_invoice=true"},
-        )
-    # BR-37：同一蓝票同商品多行在应用层先拒，顺序在票号唯一之后、金额/税率身份之前
-    if not cmd.is_red_invoice:
-        reject_duplicate_products(cmd.items)
-    # BR-27: tax_amount 为外部输入（发票上的实际税额），系统不推导
-    amount_with_tax = to_decimal(cmd.amount_with_tax)
-    tax_amount = to_decimal(cmd.tax_amount)
-    amount_without_tax = (amount_with_tax - tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
-    _engine.validate_invoice_amounts(
-        amount_without_tax=amount_without_tax,
-        tax_amount=tax_amount,
-        amount_with_tax=amount_with_tax,
-    )
-    # 固定资产票面可能只有一行占位明细，原值以整票金额为准，不做行合计校验。
-    issue_date = datetime.strptime(cmd.issue_date, "%Y-%m-%d").date()
-    start_date = datetime.strptime(cmd.start_date, "%Y-%m-%d").date()
-    # 红字发票与蓝票通道同一判据源：变更类型/复核结论由 services.red_invoice
-    # 按原票与票面事实派生（固资原票属行级豁免族，服务内部按豁免口径处理），
-    # 本路径不固写标签。
-    red_prepared = None
-    if cmd.is_red_invoice:
-        original_invoice = db.query(models.Invoice).filter(
-            models.Invoice.id == cmd.related_original_invoice_id,
-            models.Invoice.account_id == cmd.account_id,
-        ).first()
-        if not original_invoice:
-            raise BusinessError(
-                code=ErrorCode.INVOICE_NOT_FOUND,
-                data={"invoice_id": cmd.related_original_invoice_id},
-            )
-        red_prepared = prepare_red_invoice(
-            db,
-            account_id=cmd.account_id,
-            original_invoice=original_invoice,
-            items=cmd.items,
-            header_net=amount_without_tax,
-            header_tax=tax_amount,
-            header_gross=amount_with_tax,
-            change_type=cmd.change_type,
-            change_date=cmd.change_date,
-            original_business_date=cmd.original_business_date,
-            review_status=cmd.review_status,
-            review_reason=cmd.review_reason,
-            exclude_invoice_id=None,
-        )
-    # 认证结论两种真话形态：收件确认事实带抵扣结论，按票种派生；
-    # 无确认事实时由调用方显式声明（certification_status 必填），缺两者即报错，
-    # 不静默落 n_a——n_a 是"没有进项认证事项"的断言，不是缺值占位。
-    if cmd.confirmed_business is not None:
-        deducted = cmd.confirmed_business['input_tax_deducted']
-        certification = {
-            'certification_status_l3': ('certified' if deducted else 'pending') if cmd.invoice_type == InvoiceType.SPECIAL else 'n_a',
-            'certification_date_l3': datetime.fromisoformat(cmd.confirmed_business['input_tax_deduction_date']) if deducted else None,
-        }
-    elif cmd.certification_status is not None:
-        certification = {
-            'certification_status_l3': cmd.certification_status,
-            'certification_date_l3': cmd.certification_date,
-        }
-    else:
-        raise BusinessError(
-            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "CreateInvoiceWithFixedAsset.certification_status",
-                  "field_label": "进项认证状态"},
-        )
-
-    if cmd.is_red_invoice:
-        raise BusinessError(code=ErrorCode.READONLY_DATA,data={"details":"红字固资发票应登记原票并走正式原业务冲红，不能联合创建另一张资产卡片"})
-    from enums import ACTIVE_ASSET_STATUSES
-    if cmd.asset_status not in ACTIVE_ASSET_STATUSES or (cmd.accumulated_depreciation is not None and to_decimal(cmd.accumulated_depreciation)!=0):
-        raise BusinessError(code=ErrorCode.READONLY_DATA,data={"details":"新购资产不得带无实际来源累计折旧或直接报废/冲红状态"})
-    from engine_finance import FinanceEngine
-    business_date = (cmd.confirmed_business['actual_date'] if cmd.confirmed_business is not None else issue_date)
-    acct_conf = FinanceEngine(db,cmd.account_id)._account_config(business_date)
-    enable_vat_deduction = acct_conf["enable_vat_deduction"] and cmd.invoice_type == InvoiceType.SPECIAL
-    if cmd.confirmed_business is not None:
-        enable_vat_deduction = enable_vat_deduction and cmd.confirmed_business['input_tax_deducted']
-    acct_conf["enable_vat_deduction"] = enable_vat_deduction
-    asset_original_value = amount_with_tax if not enable_vat_deduction else amount_without_tax
-    if cmd.confirmed_business is not None:
-        business_amount = to_decimal(cmd.confirmed_business['amount_with_tax'])
-        business_tax = to_decimal(cmd.confirmed_business['tax_amount'])
-        asset_original_value = business_amount - business_tax if enable_vat_deduction else business_amount
-    supplier = db.query(models.Supplier).filter_by(account_id=cmd.account_id,name=cmd.counterparty_name).all() if cmd.counterparty_name else []
-    if len(supplier)>1:
-        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"固定资产发票对手方有多项实际供应商主档，不能猜测"})
-    return dict(invoice_no=invoice_no,invoice_code=invoice_code,amount_with_tax=amount_with_tax,
-        tax_amount=tax_amount,amount_without_tax=amount_without_tax,issue_date=issue_date,start_date=start_date,
-        certification=certification,red_prepared=red_prepared,business_date=business_date,acct_conf=acct_conf,
-        enable_vat_deduction=enable_vat_deduction,asset_original_value=asset_original_value,
-        supplier_id=supplier[0].id if supplier else None)
-
-
-def asset_invoice_journal_source(cmd, prepared, asset_id=None):
-    supplier_id=prepared["supplier_id"]
-    return {"original_value":prepared["asset_original_value"],
-        "tax_amount":(to_decimal(cmd.confirmed_business['tax_amount']) if cmd.confirmed_business else prepared["tax_amount"])
-          if prepared["enable_vat_deduction"] else Decimal("0"),
-        "amount_with_tax":to_decimal(cmd.confirmed_business['amount_with_tax']) if cmd.confirmed_business else prepared["amount_with_tax"],
-        "asset_id":asset_id,"partner_id":supplier_id if supplier_id else asset_id,
-        "partner_type":EntityType.SUPPLIER.value if supplier_id else EntityType.FIXED_ASSET.value,
-        "date":_date_iso(prepared["business_date"]),"source_model":EntityType.FIXED_ASSET_PURCHASE.value,
-        "source_id":asset_id,"account_config":prepared["acct_conf"],"payment_method":PaymentMethod.COMPANY}
 
 
 @register(CreateInvoiceWithFixedAsset)
@@ -1286,116 +1157,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
 
 
 # ═══════════════════════════════════════════════════════════
-# 5. ReverseInvoice — 红字发票冲红
-# ═══════════════════════════════════════════════════════════
-
-def _reverse_invoice_gate_date(cmd, db):
-    """红冲入账的闸门日期：取红字发票自身的开票日期。
-
-    闸门日期必须与入账日期同源（都是红票 issue_date_l1）：红冲凭证与库存流水
-    一律落 booked_date_l1，只拦原票日期会让凭证落进已月结月份而不被拦。
-    实体缺失返回 None，由命令自己的 NOT_FOUND 校验报。"""
-    red_invoice = db.query(models.Invoice).filter(
-        models.Invoice.id == cmd.red_invoice_id,
-        models.Invoice.account_id == cmd.account_id,
-    ).first()
-    if not red_invoice:
-        return None
-    return _as_date(red_invoice.issue_date_l1)
-
-
-@dataclass
-class ReverseInvoice(Command):
-    original_invoice_id: int = 0
-    red_invoice_id: int = 0
-    reason: str = ""
-    cash_handling: Optional[str] = None
-    contract=CommandContract(impact=REVERSE_INVOICE_IMPACT,validation=(ValidationCheck("同账原蓝红票、实际红票日及明确业务原次",validate_reverse_invoice),),
-        idempotency=IdempotencyDecl(key="red_invoice_id",source="同账实际红票首次冲红原蓝票ID及不可变原次摘要"),
-        confirmation=ConfirmationDecl(summary="{approval_summary}"),
-        audit=lambda cmd,db,result:(AuditRecord(operation="reverse",entity_type=EntityType.INVOICE.value,entity_id=result["original_invoice"].id,
-            detail=f"正式红票#{result['red_invoice'].id}冲减原蓝票#{result['original_invoice'].id} 实际记账日{result['red_invoice'].booked_date_l1}；原因{cmd.reason}",
-            business_source={"model":EntityType.INVOICE.value,"id":result["original_invoice"].id,"red_invoice_id":result["red_invoice"].id,
-                             "fingerprint":red_request_fingerprint(cmd)}),))
-
-    def replay_if_already_applied(self,db):
-        return replay_reverse_invoice(self,db)
-
-    # 红冲凭证是真实写入，业务日期按上取；期间已月结由派发闸门统一拦
-    business_date_field = _reverse_invoice_gate_date
-
-
-@register(ReverseInvoice)
-class ReverseInvoiceHandler(CommandHandler):
-    @reads(TaxpayerTypeHistory.taxpayer_type_l3)
-    @reads(Product.track_inventory_l3)
-    # 入账日期取红票自身开票日期；原业务日与实际退货/折让日仍留在各自字段
-    @reads(Invoice.issue_date_l1)
-    @reads(Invoice.change_date_l1)
-    @writes(Invoice.booked_date_l1)
-    def handle(self, cmd: ReverseInvoice, db: Any) -> Any:
-        invoice,red_invoice,order,day,_,sources=reverse_invoice_facts(db,cmd.account_id,cmd)
-        red_invoice.booked_date_l1=day
-        db.flush()
-        enforce_rules(db,["AS-06"],{"invoice_id":red_invoice.id})
-        child_names={n for n,_ in sources};cascade_result=[]
-        if "PostRedInvoiceAdjustment" in child_names:
-            result=dispatch(PostRedInvoiceAdjustment(account_id=cmd.account_id,operator=cmd.operator,
-                original_invoice_id=invoice.id,red_invoice_id=red_invoice.id),db)
-            cascade_result.extend(result["details"])
-        elif "CancelOrder" in child_names:
-            from ._order import CancelOrder
-            dispatch(CancelOrder(account_id=cmd.account_id,operator=cmd.operator,order_type="sale" if invoice.related_order_type=="sale_order" else "purchase",
-                order_id=order.id,cash_handling=None,reversal_date=datetime.combine(day,datetime.min.time()),red_invoice_id=red_invoice.id),db)
-            cascade_result.append(f"真实原订单#{order.id}按红票实际日期冲红")
-        elif "ReverseExpense" in child_names:
-            from commands.cash_commands import ReverseExpense
-            dispatch(ReverseExpense(account_id=cmd.account_id,operator=cmd.operator,expense_id=order.id,
-                 cash_handling=None,reversal_date=day),db)
-            cascade_result.append(f"真实原费用#{order.id}按红票实际日期冲红")
-        elif "ReverseFixedAssetPurchase" in child_names:
-            from commands.fixed_asset_commands import ReverseFixedAssetPurchase
-            dispatch(ReverseFixedAssetPurchase(account_id=cmd.account_id,operator=cmd.operator,asset_id=order.id,
-                 reversal_date=day),db)
-            cascade_result.append(f"实际原购入资产#{order.id}按红票实际日期冲红")
-        else:
-            cascade_result.append("已核实际原业务无新增反向；只登记真实红票税务事实")
-        if red_covers_original(db,invoice):
-            invoice.is_reversed=True;invoice.reversed_at=datetime.now()
-        else:
-            invoice.is_reversed=False;invoice.reversed_at=None
-        db.flush()
-        return {"original_invoice":invoice,"red_invoice":red_invoice,"cascade":cascade_result}
-
-
-@dataclass
-class PostRedInvoiceAdjustment(Command):
-    """Actual red lines only; the existing inventory/return engine writes once."""
-    business_date_field=_reverse_invoice_gate_date
-    original_invoice_id:int=0
-    red_invoice_id:int=0
-    contract=CommandContract(impact=POST_RED_ADJUSTMENT_IMPACT,validation=(ValidationCheck("实际原蓝票原红票与原行来源",validate_red_adjustment),),
-        audit=lambda cmd,db,result:(AuditRecord(operation="post_red_adjustment",entity_type=EntityType.INVOICE.value,entity_id=result["red_invoice_id"],
-            detail=f"红票#{result['red_invoice_id']}实际原蓝票#{result['original_invoice_id']}按行记账，凭证#{result['move_id']}",
-            business_source={"model":EntityType.INVOICE.value,"id":result["red_invoice_id"],"original_invoice_id":result["original_invoice_id"],"voucher_id":result["move_id"]}),))
-
-
-@register(PostRedInvoiceAdjustment)
-class PostRedInvoiceAdjustmentHandler(CommandHandler):
-    def handle(self,cmd,db):
-        from commands.impact_runtime import actual_auth_scope
-        from ._red_cascade import cascade_red_lines
-        scope=actual_auth_scope(db,cmd.account_id,write=False)
-        old,red,order,*_=red_line_facts(db,scope,cmd)
-        details=cascade_red_lines(db,cmd.account_id,cmd.operator,old,red,order)
-        move=db.query(models.AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.INVOICE.value,
-            source_id=red.id,is_reversal=False,state="posted",move_type=EntityType.SALE_RETURN.value if old.related_order_type=="sale_order" else EntityType.PURCHASE_RETURN.value).one_or_none()
-        if move is None:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"没有实际按行红票财务凭证"})
-        return {"red_invoice_id":red.id,"original_invoice_id":old.id,"move_id":move.id,"details":details}
-
-
-# ═══════════════════════════════════════════════════════════
-# 6. UpdateAssetWithInvoice — 资产更新联动发票
+# UpdateAssetWithInvoice — 资产更新联动发票
 # ═══════════════════════════════════════════════════════════
 
 @dataclass

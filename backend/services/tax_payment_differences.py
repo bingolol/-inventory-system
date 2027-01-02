@@ -11,7 +11,9 @@ difference 保持 None，不当作 0。本模块只读：不生成凭证、不�
 """
 from __future__ import annotations
 
-from services.tax_declaration_versions import active_version, active_declaration, payment_version_evidence
+from services.tax_declaration_versions import (
+    active_version, active_declaration, declaration_payment_basis, describe_payment_declaration_reference,
+)
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -21,7 +23,7 @@ from sqlalchemy.orm import Session
 
 import models
 from account_codes import INCOME_TAX_PAYABLE
-from commands.cash_commands import TAX_TYPE_LABELS
+from enums import PAYMENT_TAX_TYPE_LABELS
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import declared_amount_for
 from models_finance import (
@@ -81,7 +83,7 @@ DEBIT_BALANCE_NOTE = (
 
 
 def _tax_type_label(tax_type: str) -> str:
-    return TAX_TYPE_LABELS.get(tax_type, tax_type)
+    return PAYMENT_TAX_TYPE_LABELS.get(tax_type, tax_type)
 
 
 # 金额对齐到分的唯一出处是 utils.price.quantize（AP-7.2/§2.5）；本地只留调用别名。
@@ -185,9 +187,8 @@ def collect_tax_payment_differences(db: Session, account_id: int) -> list[dict]:
             if declared_amount is not None else None
         model = DECLARATION_TABLES.get(tax_type)
         active = active_declaration(db, model, account_id, period) if model is not None else None
-        evidence = payment_version_evidence(db, account_id, tax_type, period, active)
-        vat = active_declaration(db, VATDeclaration, account_id, period) if tax_type == 'surcharge' else None
-        basis_changed = bool(active is not None and ((tax_type == 'surcharge' and (vat is None or active.vat_declaration_id != vat.id)) or evidence['review_required']))
+        basis_reason, evidence = declaration_payment_basis(db, account_id, tax_type, period, active)
+        basis_changed = basis_reason is not None
         apparent_difference = difference
         if basis_changed:
             difference = None
@@ -264,11 +265,17 @@ def income_tax_debit_balance_view(db: Session, account_id: int) -> Optional[dict
                 continue
             meta = metas.get(line.id, {})
             payment = db.query(models.Payment).filter(
-                models.Payment.id == meta.get('source_id')).first()
+                models.Payment.id == meta.get('source_id'),
+                models.Payment.account_id == account_id,
+                models.Payment.payment_type == 'tax',
+                models.Payment.tax_type == 'income_tax',
+            ).first()
             tax_period = payment.tax_period if payment is not None else None
-            snapshot_id, _declared = (
-                declared_amount_for(db, account_id, 'income_tax', tax_period)
-                if tax_period else (None, None))
+            # The displayed ID alongside a specific paid voucher is the actual
+            # originally referenced declaration, not today's active period
+            # snapshot. Unknown/conflicting legacy links remain unknown.
+            snapshot_id = (describe_payment_declaration_reference(
+                db, account_id, payment)['tax_declaration_id'] if payment is not None else None)
             move_date = meta.get('move_date')
             if isinstance(move_date, datetime):
                 move_date = move_date.date()
@@ -304,8 +311,8 @@ def income_tax_debit_balance_view(db: Session, account_id: int) -> Optional[dict
 def payment_differences_view(db: Session, account_id: int) -> dict:
     """差异汇总视图：rows + counts + notes + 222105 借方余额视角；只读，不调平。"""
     rows = collect_tax_payment_differences(db, account_id)
-    counts = {key: 0 for key in ('rows', 'matched', 'unmatched', 'declared_unpaid',
-                                 'payment_without_declaration', 'declaration_incomplete')}
+    # Count all supported statuses, including an unverified declaration basis.
+    counts = {key: 0 for key in STATUS_LABELS}
     for row in rows:
         counts[row['status']] += 1
     counts['rows'] = len(rows)

@@ -3,6 +3,7 @@
 from helpers import make_headers
 from models_reporting import ReportWarning
 from tests.fixtures.report_xls_template import build_template
+from tests.fixtures.report_export_preconditions import save_prior_year_for_export
 
 HEADERS = make_headers(operator='user', account_id=1)
 ANCHOR = 'quarterly:2026-07-01:2026-09-30'
@@ -323,6 +324,7 @@ class TestCashFlowRollingBalance:
 
 class TestT2ExportGateLifecycle:
     def test_open_must_fix_then_explainable_then_confirmed_then_export(self, client):
+        save_prior_year_for_export(client, HEADERS)
         warning_id = _create_warning(client, category='must_fix')
 
         blocked = _preview(client)
@@ -356,6 +358,7 @@ class TestT2ExportGateLifecycle:
         原来只走「带原因 → ready」，没有负向断言，
         名字里的 requires_reason 完全没被钉住。
         """
+        save_prior_year_for_export(client, HEADERS)
         warning_id = _create_warning(client, category='pending_confirm', row_code='IS-1')
 
         # 负向：空原因 / 纯空白都不能 waive
@@ -408,24 +411,118 @@ class TestLiveMustFixGate:
 
 class TestOpeningBalanceGate:
     def test_pending_opening_warning_blocks_export_until_decision(self, client, db):
-        _report(client)
+        from models_finance import AccountMove, AccountMoveLine
+        from models_todos import TodoDecision
+
+        # 保存/读取快照不是正式导出。当前账面自身已相符，但缺上年版本仍待核。
+        report = _report(client)
+        assert report['precheck']['ready'] is True
+        version = _save_version(client, '2026-09-30', '保存待核历史快照')
+        check = _precheck(client, anchor_key=ANCHOR)
+        opening = next(item for item in check['checks'] if item['check_code'] == 'opening_balance_check')
+        assert opening['level'] == 'pending' and opening['warning_id'] is None
+        assert _warning_rows(db) == []
+        before_facts = tuple(db.query(model).count() for model in (AccountMove, AccountMoveLine, TodoDecision))
+
+        # 不刷新就拒绝；用刚取得的预检指纹实调正式导出，而非仅断 UI 标签。
+        unrefreshed = _preview(client)
+        assert unrefreshed.status_code == 200, unrefreshed.text
+        data = unrefreshed.json()
+        assert data['gate']['report_ready'] is True
+        assert data['ready'] is False
+        assert data['gate']['warning_count'] == 0
+        assert any(item['kind'] == 'live_check' and item['check_code'] == 'opening_balance_check'
+                   and item['row_code'] == 'BS-0' and item['level'] == 'pending'
+                   for item in data['gate']['blockers'])
+        refused = _export(client, data['fingerprint'])
+        assert refused.status_code == 422, refused.text
+        assert refused.json()['error']['code'] == 'REPORT_NOT_READY'
+        assert _warning_rows(db) == []
+        assert tuple(db.query(model).count() for model in (AccountMove, AccountMoveLine, TodoDecision)) == before_facts
+
+        version_path = f"/api/report-versions/{version['id']}"
+        historical = client.get(version_path, headers=HEADERS)
+        assert historical.status_code == 200, historical.text
+        assert historical.json()['snapshot'] == version['snapshot']
+        retained_preview = client.post(version_path + '/export/preview',
+            files={'template': ('模板.xls', build_template())}, headers=HEADERS)
+        assert retained_preview.status_code == 200, retained_preview.text
+        assert retained_preview.json()['ready'] is False
+        retained_export = client.post(version_path + '/export',
+            files={'template': ('模板.xls', build_template())},
+            data={'expected_fingerprint': retained_preview.json()['fingerprint']}, headers=HEADERS)
+        assert retained_export.status_code == 422, retained_export.text
+        assert retained_export.json()['error']['code'] == 'REPORT_NOT_READY'
+        assert _warning_rows(db) == []
+
         refreshed = _refresh(client, anchor_key=ANCHOR)
         opening = next(item for item in refreshed['checks']
                        if item['check_code'] == 'opening_balance_check')
         assert opening['level'] == 'pending'
         row = next(item for item in _warning_rows(db)
                    if item.check_code == 'opening_balance_check')
-        assert row.category == 'pending_confirm'
-
+        assert row.category == 'pending_confirm' and row.status == 'open'
+        warning_id = row.id
         preview = _preview(client)
+        assert preview.status_code == 200, preview.text
         data = preview.json()
         assert data['ready'] is False
-        assert any(item.get('check_code') == 'opening_balance_check'
+        assert any(item.get('warning_id') == warning_id and item.get('check_code') == 'opening_balance_check'
                    for item in data['gate']['blockers'])
+        refused = _export(client, data['fingerprint'])
+        assert refused.status_code == 422, refused.text
+        assert refused.json()['error']['code'] == 'REPORT_NOT_READY'
 
-        _decide(client, row.id, 'waive', '上一年度未建立账簿，年初均为 0')
+        _decide(client, warning_id, 'waive', '合成账上一年没有业务及保存版本，已核对年初金额')
         allowed = _preview(client)
+        assert allowed.status_code == 200, allowed.text
         assert allowed.json()['ready'] is True, allowed.json()['gate']
+        exported = _export(client, allowed.json()['fingerprint'])
+        assert exported.status_code == 200, exported.text[:200]
+        _refresh(client, anchor_key=ANCHOR)
+        assert _warning(client, warning_id)['status'] == 'waived'
+        allowed_again = _preview(client)
+        assert allowed_again.status_code == 200, allowed_again.text
+        assert allowed_again.json()['ready'] is True, allowed_again.json()['gate']
+        assert _export(client, allowed_again.json()['fingerprint']).status_code == 200
+
+        # 上年真实版本到位后同一核对变为相符；无须刷新来取得已相符结论。
+        save_prior_year_for_export(client, HEADERS)
+        passed = _precheck(client, anchor_key=ANCHOR)
+        assert next(item for item in passed['checks'] if item['check_code'] == 'opening_balance_check')['level'] == 'passed'
+        matched = _preview(client)
+        assert matched.status_code == 200, matched.text
+        assert matched.json()['ready'] is True, matched.json()['gate']
+
+        # 真实补记上年度未付款费用，使年初与已存上年末版本不再一致。
+        # 旧“没有上年版本”的豁免不允许掩盖新差额；先不刷新再刷新同样拒绝。
+        _expense(client, '100.00', '2025-12-15')
+        changed = _precheck(client, anchor_key=ANCHOR)
+        actual = [item for item in changed['checks']
+                  if item['check_code'] == 'opening_balance_check' and item['level'] == 'must_fix']
+        assert actual and any(abs(float(item['difference'])) == 100.00 for item in actual)
+        assert all(item['warning_id'] is None for item in actual)
+        blocked = _preview(client)
+        assert blocked.status_code == 200, blocked.text
+        assert blocked.json()['ready'] is False
+        assert any(item['kind'] == 'live_check' and item['check_code'] == 'opening_balance_check'
+                   and item['level'] == 'must_fix' for item in blocked.json()['gate']['blockers'])
+        denied = _export(client, blocked.json()['fingerprint'])
+        assert denied.status_code == 422, denied.text
+        assert denied.json()['error']['code'] == 'REPORT_NOT_READY'
+        _refresh(client, anchor_key=ANCHOR)
+        blocked_again = _preview(client)
+        assert blocked_again.status_code == 200, blocked_again.text
+        assert blocked_again.json()['ready'] is False
+        assert any(item.get('warning_id') and item.get('check_code') == 'opening_balance_check'
+                   and item.get('category') == 'must_fix' for item in blocked_again.json()['gate']['blockers'])
+        denied_again = _export(client, blocked_again.json()['fingerprint'])
+        assert denied_again.status_code == 422, denied_again.text
+        assert denied_again.json()['error']['code'] == 'REPORT_NOT_READY'
+
+        historical = client.get(version_path, headers=HEADERS)
+        assert historical.status_code == 200, historical.text
+        assert historical.json()['snapshot'] == version['snapshot']
 
 
 class TestReusedChecks:

@@ -102,6 +102,28 @@ def require_declaration_reference(db, account_id, tax_type, tax_period, declarat
     return row
 
 
+def registration_payment_version_matches(db, registration, payment):
+    """Prove the original filing link, not equality with today's active filing.
+
+    IIT has no declaration-version model and retains its existing no-link
+    path. For the three modeled taxes an absent or mismatched historical link
+    is unresolved, even when the actual paid amount is known.
+    """
+    if payment is None or payment.tax_declaration_id != registration.declaration_id:
+        return False
+    if registration.declaration_id is None:
+        from enums import PaymentTaxType
+        return registration.tax_type == PaymentTaxType.IIT
+    try:
+        require_declaration_reference(
+            db, registration.account_id, registration.tax_type,
+            registration.tax_period, registration.declaration_id,
+        )
+    except BusinessError:
+        return False
+    return True
+
+
 def payment_version_evidence(db, account_id, tax_type, period, current):
     """Read actual cash/registration source associations, never attach by period alone."""
     import models
@@ -127,6 +149,25 @@ def payment_version_evidence(db, account_id, tax_type, period, current):
         registrations[kind(row.declaration_id)] += 1
     return {'paid_by_version': amounts, 'payment_count_by_version': counts, 'registration_count_by_version': registrations,
             'review_required': bool(counts['prior'] or counts['unknown'] or registrations['prior'] or registrations['unknown'])}
+
+
+def declaration_payment_basis(db, account_id, tax_type, period, current):
+    """One version-evidence decision for read status and new payment admission.
+
+    The amount and the historical payer facts remain unchanged. A previous
+    VAT basis or an unresolved older payment reference cannot authorize a new
+    payment against today's current declaration.
+    """
+    evidence = payment_version_evidence(db, account_id, tax_type, period, current)
+    reason = None
+    if current is not None:
+        if tax_type == 'surcharge':
+            vat = active_declaration(db, VATDeclaration, account_id, period)
+            if vat is None or current.vat_declaration_id != vat.id:
+                reason = 'vat_declaration_version_changed'
+        if reason is None and evidence['review_required']:
+            reason = 'payment_original_declaration_review_required'
+    return reason, evidence
 
 
 def describe_payment_declaration_reference(db, account_id, payment):

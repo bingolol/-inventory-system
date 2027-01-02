@@ -1,19 +1,22 @@
 """Physical order lifecycle authority for cancellation and editable draft operations."""
+from services.order_intake import SALE_INTAKE, PURCHASE_INTAKE
+from domain.order_cancellation import OrderCancellationIntent
+from services.order_reads import load_order
 from collections import Counter
 from dataclasses import replace
-from commands.impact_bank import _day,_bank_journal_permits,observe_bank_posting
+from decimal import Decimal
+from commands.impact_journal import journal_day as _day, journal_layout_permits, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,ObservedWrite,Operation,ResultProof,RowRef,WritePermit,WriteRole,
 )
 from commands.impact_runtime import verify_gl_ownership
-from enums import OrderStatus,OrderCancelCashHandling
+from enums import AccountMoveState, OrderStatus,OrderCancelCashHandling
 from errors import BusinessError,ErrorCode
 from operation_result import EntityType
 
 
 def _load(cmd,db,scope):
-    from ._order import _load_order
-    order,_=_load_order(db,scope.account_id,cmd.order_type,cmd.order_id)
+    order,_=load_order(db,scope.account_id,cmd.order_type,cmd.order_id)
     sale=cmd.order_type=="sale"
     return sale,order,EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value
 
@@ -23,9 +26,8 @@ def _day_order(order,sale):
 
 
 def validate_cancel(cmd,db):
-    from ._order import _load_order
     from services.order_cancel_guard import ensure_order_cancel_allowed
-    order,_=_load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
+    order,_=load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
     if order.status not in (OrderStatus.COMPLETED,OrderStatus.PENDING,OrderStatus.SUSPENDED):
         raise BusinessError(ErrorCode.ORDER_INVALID_STATE,data={"status":order.status,"action":"取消"})
     if cmd.reversal_date is not None or cmd.red_invoice_id is not None:
@@ -41,6 +43,10 @@ def validate_cancel(cmd,db):
         if not red or not original or red.related_original_invoice_id!=original.id or red.booked_date_l1 is None or _day(cmd.reversal_date)!=_day(red.booked_date_l1):
             raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"真实红票、原蓝票、原订单及记账日未唯一对应"})
     ensure_order_cancel_allowed(db,cmd.account_id,order,cmd.order_type,cmd.cash_handling)
+    if cmd.order_type=="purchase" and order.status==OrderStatus.COMPLETED:
+        from services.personal_advance_link import require_purchase_advance_source, ensure_purchase_advance_can_reverse
+        require_purchase_advance_source(db,cmd.account_id,order)
+        ensure_purchase_advance_can_reverse(db,cmd.account_id,order)
     cmd.approval_summary=(f"取消{'销售' if cmd.order_type=='sale' else '采购'}原单 {order.order_no} #{order.id}，"
                           f"原业务日期 {_day_order(order,cmd.order_type=='sale')}，"
                           f"原含税金额 {order.total_price_l1}；"
@@ -58,7 +64,7 @@ def _cancel_plan(cmd,db,scope):
     import models
     from models_finance import AccountMove
     from services.order_cancel_guard import active_receipts_for_sale,active_payments_for_purchase
-    from services.personal_advance_link import get_linked_purchase_advance,ensure_purchase_advance_can_reverse
+    from services.personal_advance_link import ensure_purchase_advance_can_reverse
     from services.voucher_derivation import effective_originals
     from commands.impact_cash_reverse import reversal_settlement_permits
 
@@ -74,13 +80,13 @@ def _cancel_plan(cmd,db,scope):
         WritePermit("cancel_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({ref}),
                     expected_attrs=(("entity_type",order.__tablename__),),max_count=2)]
     if not posted:
-        return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),tuple(permits),frozenset({"order"}),
+        return ImpactPlan("CancelOrder",scope,ImpactKind.EVIDENCE,frozenset(),tuple(permits),frozenset({"order"}),
                           no_financial_effect_reason="原待处理/未来挂起订单未发生财务入账，只保留作废状态",
                           source_refs=frozenset({ref}))
     original_day=_day_order(order,sale);day=_day(cmd.reversal_date) if cmd.reversal_date else original_day
     verify_gl_ownership(db,scope,scope.gl_ledger_id)
     originals=effective_originals(db.query(AccountMove).filter_by(
-        ledger_id=scope.gl_ledger_id,source_type=kind,source_id=order.id,state="posted").all())
+        ledger_id=scope.gl_ledger_id,source_type=kind,source_id=order.id,state=AccountMoveState.POSTED).all())
     if len(originals)!=1 or originals[0].date_l1!=original_day:
         raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_voucher","field_label":"实际原订单唯一生效凭证及期间"})
     move=originals[0]
@@ -113,13 +119,12 @@ def _cancel_plan(cmd,db,scope):
         from services.purchase_effective_basis import _active_supplement
         if _active_supplement(db,scope.account_id,scope.gl_ledger_id,order,None):
             raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"原采购另有实际已生效认证补票价值/税额凭证；不能只取消原凭证留下补票，请按实际红票原行和有效成本链完整处理"})
-        ensure_purchase_advance_can_reverse(db,scope.account_id,order)
-        advance=get_linked_purchase_advance(db,scope.account_id,order.id)
-        if advance and not advance.is_reversed:
+        advance=ensure_purchase_advance_can_reverse(db,scope.account_id,order)
+        if advance is not None:
             sources+=(("CloseLinkedAdvance",RowRef("personal_advances",advance.id)),)
             dates.add(day if cmd.reversal_date is not None else _day(advance.advance_date_l1))
     children=frozenset(name for name,_ in sources)
-    permits.extend(_bank_journal_permits(db,scope,day,original=move,source_type=kind,source_slot="order"))
+    permits.extend(journal_layout_permits(db,scope,day,original=move,source_type=kind,source_slot="order"))
     # Cash children may first physically release original reconciliations. Only
     # those exact prior partial rows are optional in the enclosing order frame.
     from models_finance import AccountPartialReconcile,AccountMoveLine
@@ -133,7 +138,7 @@ def _cancel_plan(cmd,db,scope):
             if any(line and line.move_id in cash_ids for line in lines):
                 p=replace(p,min_count=0)
         permits.append(p)
-    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.REVERSAL,frozenset(dates),tuple(permits),
+    return ImpactPlan("CancelOrder",scope,ImpactKind.REVERSAL,frozenset(dates),tuple(permits),
         frozenset({"order","voucher"}),children=children,required_children=children,
         required_child_counts=tuple(sorted(Counter(name for name,_ in sources).items())),
         source_refs=frozenset({ref}),required_child_sources=sources)
@@ -145,7 +150,7 @@ def _read_cancel(cmd,db,result,scope):
     exact=order.status==OrderStatus.CANCELLED and result.id==order.id
     proof=[ResultProof("order",RowRef(order.__tablename__,order.id),scope,exact)]
     moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=kind,source_id=order.id,
-                                         is_reversal=True,state="posted").all()
+                                         is_reversal=True,state=AccountMoveState.POSTED).all()
     if moves:
         if len(moves)!=1:
             raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"取消实际冲红凭证非唯一"})
@@ -203,7 +208,7 @@ def _observe_cancel(db,records,scope):
     own={table,"inventory","stock_moves","audit_logs"}
     journal=tuple(r for r in records if r.get("table") not in own and r.get("table")!="account_partial_reconciles"
                   and not(r.get("table")=="account_move_lines" and r.get("operation")=="update"))
-    writes,errors=observe_bank_posting(db,journal,scope,source_models={kind:(model,table)},audit_targets={kind:table})
+    writes,errors=observe_journal_posting(db,journal,scope,source_models={kind:(model,table)},audit_targets={kind:table})
     writes,errors=list(writes),list(errors)
     reversals=[db.get(AccountMove,r["row_id"]) for r in journal if r.get("table")=="account_moves" and r.get("operation")=="insert"]
     posted=bool(reversals)
@@ -252,14 +257,24 @@ CANCEL_IMPACT=ImpactDecl(_cancel_plan,_read_cancel,_observe_cancel)
 
 
 def _draft_parent(cmd, db, scope):
-    from ._order import CancelOrder
     from ._lifecycle import require_order_draft, _assert_order_deletable
-    from ._invoice_lines import reject_duplicate_products
+    from domain.invoice_lines import reject_duplicate_products
     import models
 
     sale,order,kind=_load(cmd,db,scope)
     ref=RowRef(order.__tablename__,order.id)
     typ=type(cmd).__name__
+    # Preserve the established supplier-specific rejection before the generic
+    # draft impact guard can mask it. Only actual draft blockers qualify here:
+    # an otherwise editable draft in a closed period must still reach the
+    # normal PERIOD_CLOSED gate, not be relabelled as a supplier lock.
+    if not sale and typ in {"UpdateOrderFields", "UpdateOrderItems"}:
+        supplier_id = getattr(cmd, "supplier_id", None)
+        if supplier_id is not None and supplier_id != order.supplier_id:
+            from ._lifecycle import draft_blockers
+            from ._purchase import _ensure_supplier_change_allowed
+            if draft_blockers(db, order):
+                _ensure_supplier_change_allowed(db, order, supplier_id)
     if typ=="RestoreOrder":
         return ImpactPlan(typ,scope,ImpactKind.READ_ONLY,frozenset(),(),
             no_financial_effect_reason="作废为终态；兼容入口只能拒绝恢复")
@@ -269,7 +284,7 @@ def _draft_parent(cmd, db, scope):
                   (not replacing and getattr(cmd,"status",None)==OrderStatus.CANCELLED and order.status!=OrderStatus.CANCELLED))
     if cancellation:
         cash=getattr(cmd,"cash_handling",None)
-        child=_cancel_plan(CancelOrder(account_id=cmd.account_id,operator=cmd.operator,order_type=cmd.order_type,
+        child=_cancel_plan(OrderCancellationIntent(account_id=cmd.account_id,operator=cmd.operator,order_type=cmd.order_type,
                                        order_id=cmd.order_id,cash_handling=cash),db,scope)
         return ImpactPlan(typ,scope,child.kind,child.fact_dates,(),frozenset({"order"}),
             children=frozenset({"CancelOrder"}),required_children=frozenset({"CancelOrder"}),
@@ -320,9 +335,17 @@ def _draft_parent(cmd, db, scope):
         for row in cmd.items:
             product=db.query(models.Product).filter_by(account_id=scope.account_id,id=row["product_id"]).one_or_none()
             if product is None:raise BusinessError(ErrorCode.PRODUCT_NOT_FOUND,data={"product_id":row["product_id"]})
+            # Both HTTP update schemas map quantity to the canonical ORM
+            # input quantity_l1, the same field used by the actual intake.
+            # Never default an absent or conflicting original quantity.
+            quantity=row.get("quantity_l1")
+            if type(quantity) is not int or quantity<=0 or (
+                "quantity" in row and row["quantity"]!=quantity):
+                raise BusinessError(ErrorCode.VALIDATION_ERROR,data={
+                    "field":"quantity","details":"草稿商品实际替换数量须为明确正整数"})
             permits.append(WritePermit(f"new_item_{product.id}","sale_items" if sale else "purchase_items",Operation.INSERT,
                 WriteRole.EVIDENCE,relation_refs=frozenset({ref,RowRef("products",product.id)}),
-                expected_attrs=(("quantity_l1",row["quantity"]),),min_count=1,max_count=1))
+                expected_attrs=(("quantity_l1",quantity),),min_count=1,max_count=1))
     return ImpactPlan(typ,scope,ImpactKind.EVIDENCE,frozenset(),tuple(permits),frozenset({"order"}),
         absent_slots=frozenset({"order"}) if deleting else frozenset(),source_refs=frozenset({ref}),
         no_financial_effect_reason="实际无库存、凭证、税票或结算关联的可编辑草稿；只改明确原单字段或原草稿明细，不产生入账")
@@ -338,7 +361,7 @@ def _draft_read(cmd,db,result,scope):
     if exists and getattr(cmd,"status",None) in (OrderStatus.COMPLETED,OrderStatus.CANCELLED):
         exact=exact and actual.status==cmd.status
     if exists and type(cmd).__name__=="UpdateOrderItems":
-        expected={i["product_id"]:i["quantity"] for i in cmd.items}
+        expected={i["product_id"]:i["quantity_l1"] for i in cmd.items}
         exact=exact and (actual.status==OrderStatus.CANCELLED if not expected else
                 {i.product_id:i.quantity_l1 for i in actual.items}==expected)
     if exists and type(cmd).__name__=="UpdateOrderFields":
@@ -354,6 +377,18 @@ def _draft_read(cmd,db,result,scope):
 def _observe_draft(db,records,scope):
     import models
     if not records:return (),()
+    # The physical observer deliberately emits unresolved_dml without a row
+    # identity. A crash is not an accounting refusal, and filtering these
+    # records out would conceal a real write. Reject the whole transaction
+    # explicitly unless every observed record has actual identity and shape.
+    unresolved=tuple(ImpactViolation("UNOBSERVED_WRITE",r.get("table"),
+        detail=f"草稿实际写入未核实：{r.get('reason') or '未提供原因'}")
+        for r in records if (r.get("operation") not in ("insert","update","delete")
+            or type(r.get("row_id")) is not int or r["row_id"]<=0
+            or not isinstance(r.get("table"),str)
+            or not isinstance(r.get("before"),dict) or not isinstance(r.get("after"),dict)
+            or "changed_fields" not in r))
+    if unresolved:return (),unresolved
     writes,errors=[],[]
     root_tables={"sale_orders":"sale_order","purchase_orders":"purchase_order"}
     roots={(r["table"],r["row_id"]) for r in records if r.get("table") in root_tables}
@@ -400,21 +435,23 @@ DRAFT_IMPACT=ImpactDecl(_draft_parent,_draft_read,_observe_draft)
 
 
 def validate_draft(cmd,db):
-    from ._order import _load_order
-    _load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
+    load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
     # Real draft blockers/field policies depend on selected operation; the
     # resolver and existing domain handler enforce them under the same lock.
 
 
-def validate_confirm(cmd,db):
-    import models
-    from ._order import _load_order
-    from ._lifecycle import require_order_draft
-    from policy.business_date import require_business_date_reached
-    order,_=_load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
-    sale=cmd.order_type=="sale"
+def _require_confirm_source_state(cmd, order):
     if cmd.expected_state not in (OrderStatus.PENDING,OrderStatus.SUSPENDED) or order.status!=cmd.expected_state:
         raise BusinessError(ErrorCode.ORDER_INVALID_STATE,data={"status":order.status,"action":"确认原单入账"})
+
+
+def validate_confirm(cmd,db):
+    import models
+    from ._lifecycle import require_order_draft
+    from policy.business_date import require_business_date_reached
+    order,_=load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
+    sale=cmd.order_type=="sale"
+    _require_confirm_source_state(cmd, order)
     if cmd.expected_state==OrderStatus.PENDING:
         from domain.pre_commit_scope import IMPACT_FRAME_KEY
         frame=db.info.get(IMPACT_FRAME_KEY)
@@ -431,24 +468,36 @@ def validate_confirm(cmd,db):
             raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_invoice","field_label":"同账原单唯一有效源发票"})
     elif order.source_type==EntityType.INVOICE.value:
         raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_invoice","field_label":"已明示发票来源的原订单凭据"})
+    intake=SALE_INTAKE if sale else PURCHASE_INTAKE
+    intake.validate_saved_classification(db,cmd.account_id,order)
 
 
 def _confirm_plan(cmd,db,scope):
     import models
-    from account_codes import ACCOUNTS_PAYABLE,ACCOUNTS_RECEIVABLE,INVENTORY_GOODS,MAIN_BUSINESS_COST,MAIN_BUSINESS_INCOME,VAT_SMALL_SCALE,VAT_OUTPUT
+    from account_codes import ACCOUNTS_PAYABLE,ACCOUNTS_RECEIVABLE
     from engine_finance import FinanceEngine
     from engine_inventory import InventoryEngine
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     from enums import PaymentMethod
     from models_finance import AccountMove
-    from commands.impact_bank import _journal_scope_permits
-    from ._impact import _settlement_permits
+    from ._impact import _settlement_permits,_exact_sale_journal_permits
+    from policy.business_date import is_future_business_date
     sale,order,kind=_load(cmd,db,scope);ref=RowRef(order.__tablename__,order.id);day=_day_order(order,sale)
+    # The impact planner executes before command validators. A correctly
+    # posted completed (or cancelled) order is not a corrupt suspended order.
+    # Ownership still comes from the authorized scope; genuinely pending or
+    # suspended orders with prior physical evidence remain integrity errors.
     verify_gl_ownership(db,scope,scope.gl_ledger_id)
+    _require_confirm_source_state(cmd, order)
     if db.query(AccountMove.id).filter_by(ledger_id=scope.gl_ledger_id,source_type=kind,source_id=order.id).first():
         raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"待处理/挂起原单已存在财务凭证，不重复入账"})
     if db.query(models.StockMove.id).filter_by(account_id=scope.account_id,source_type=kind,source_id=order.id).first():
         raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"待处理/挂起原单已存在库存流水，不重复入账"})
+    # Do not replace the existing period/date error for a not-yet-due source.
+    # Actual validation and _post_order still check the same classification.
+    if not is_future_business_date(day):
+        intake=SALE_INTAKE if sale else PURCHASE_INTAKE
+        intake.validate_saved_classification(db,scope.account_id,order)
     # Source date/status is checked again inside the actual child frame before DML.
     permits=[
         WritePermit("confirm_state",order.__tablename__,Operation.UPDATE,WriteRole.FACT,row_refs=frozenset({ref}),
@@ -457,7 +506,7 @@ def _confirm_plan(cmd,db,scope):
             expected_attrs=(("entity_type",kind),("operation","update")),min_count=1,max_count=1),
         WritePermit("confirm_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_refs=frozenset({ref}),
             expected_attrs=(("entity_type",order.__tablename__),),max_count=2)]
-    positive_cost=False;stock_engine=InventoryEngine(db)
+    total_cost=Decimal("0");stock_engine=InventoryEngine(db)
     for item in order.items:
         product=db.query(models.Product).filter_by(account_id=scope.account_id,id=item.product_id).one_or_none()
         if product is None:raise BusinessError(ErrorCode.PRODUCT_NOT_FOUND,data={"product_id":item.product_id})
@@ -469,7 +518,7 @@ def _confirm_plan(cmd,db,scope):
         if not product.track_inventory_l3:continue
         inv=db.query(models.Inventory).filter_by(account_id=scope.account_id,product_id=product.id).one_or_none()
         if sale:
-            _,_,_,cost,_,_,_=stock_engine.prepare_outbound_cost(scope.account_id,product,item.quantity_l1);positive_cost|=cost>0
+            _,_,_,cost,_,_,_=stock_engine.prepare_outbound_cost(scope.account_id,product,item.quantity_l1,move_date=day);total_cost+=cost
         if inv is None:
             permits.append(WritePermit(f"new_inventory_{product.id}","inventory",Operation.INSERT,WriteRole.DERIVED,
                 relation_refs=frozenset({ref,pref}),min_count=1,max_count=1))
@@ -480,24 +529,20 @@ def _confirm_plan(cmd,db,scope):
             WritePermit(f"stock_{product.id}","stock_moves",Operation.INSERT,WriteRole.FACT,relation_refs=frozenset({ref,pref}),
                 expected_attrs=(("source_type",kind),("quantity_l1",-item.quantity_l1 if sale else item.quantity_l1)),min_count=1,max_count=1),
         ))
-    journal=JournalEngine(db);finance=FinanceEngine(db,scope.account_id);partner=order.customer_id if sale else order.supplier_id
+    journal=JournalLayoutBuilder(db);finance=FinanceEngine(db,scope.account_id);partner=order.customer_id if sale else order.supplier_id
     if sale:
-        config=finance._account_config(day)
-        tax=VAT_SMALL_SCALE if config["taxpayer_type"]=="small_scale" else VAT_OUTPUT
-        codes=[ACCOUNTS_RECEIVABLE,MAIN_BUSINESS_INCOME,tax]
-        if positive_cost:codes.extend((MAIN_BUSINESS_COST,INVENTORY_GOODS))
-        ids=[journal._get_leaf_account_id(scope.gl_ledger_id,code) for code in codes]
-        layout=tuple((identity,partner or 0,EntityType.CUSTOMER.value) if code==ACCOUNTS_RECEIVABLE else (identity,None,None)
-                     for code,identity in zip(codes,ids))
-        permits.extend(_journal_scope_permits(db,scope,day,EntityType.SALE_ORDER,"SALE",ids,
-            source_type=kind,source_slot="order",line_layout=layout))
-        permits.extend(_settlement_permits(db,scope,partner,sale,ids[0]))
+        if order.total_price_l1 is None or order.tax_amount_l1 is None:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"待入账销售原单含税总额及税额必须完整"})
+        permits.extend(_exact_sale_journal_permits(db,scope,day,partner,order.total_price_l1,
+            order.tax_amount_l1,total_cost,source_slot="order"))
+        ar=journal.account_id(scope.gl_ledger_id,ACCOUNTS_RECEIVABLE)
+        permits.extend(_settlement_permits(db,scope,partner,sale,ar))
     else:
         payload=finance.purchase_journal_source(order)
-        permits.extend(_bank_journal_permits(db,scope,day,financial_type=EntityType.PURCHASE_ORDER,
+        permits.extend(journal_layout_permits(db,scope,day,financial_type=EntityType.PURCHASE_ORDER,
             source_type=kind,source_slot="order",source_payload=payload))
         if order.payment_method!=PaymentMethod.PRIVATE_ADVANCE:
-            ap=journal._get_leaf_account_id(scope.gl_ledger_id,ACCOUNTS_PAYABLE)
+            ap=journal.account_id(scope.gl_ledger_id,ACCOUNTS_PAYABLE)
             permits.extend(_settlement_permits(db,scope,partner,sale,ap))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),tuple(permits),
         frozenset({"order","voucher"}),source_refs=frozenset({ref}))
@@ -507,7 +552,7 @@ def _confirm_read(cmd,db,result,scope):
     from models_finance import AccountMove
     sale,order,kind=_load(cmd,db,scope)
     moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=kind,source_id=order.id,
-                                         state="posted",is_reversal=False).all()
+                                         state=AccountMoveState.POSTED,is_reversal=False).all()
     if len(moves)!=1:
         raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"确认实际原单凭证未唯一核实"})
     return (ResultProof("order",RowRef(order.__tablename__,order.id),scope,True,

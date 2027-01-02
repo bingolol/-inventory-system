@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { deriveAmounts } from '../../src/api/invoices'
 import { calculateInvoiceAmounts } from '../../src/utils/invoiceCalc'
 
 // 计算权在后端唯一真相源 utils/price.py（T3/#115）：口径真值由后端
@@ -36,6 +37,36 @@ vi.mock('../../src/api/invoices', () => ({
 }))
 
 describe('calculateInvoiceAmounts（计算权上收后端）', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each([
+    [113, 999, '价税合计', { mode: '价税合计', amount_with_tax: 113, tax_rate: 0.13 }],
+    [999, 100, '不含税金额', { mode: '不含税金额', amount_without_tax: 100, tax_rate: 0.13 }],
+  ])('所选口径只发送一次实际单行请求且保留三金额', async (gross, net, mode, expected) => {
+    expect(await calculateInvoiceAmounts(gross, net, 0.13, mode)).toEqual({
+      amount_without_tax: 100, tax_amount: 13, amount_with_tax: 113,
+    })
+    expect(deriveAmounts).toHaveBeenCalledTimes(1)
+    expect(deriveAmounts).toHaveBeenCalledWith([expected])
+  })
+
+  it.each([
+    [0, 999, '价税合计'], [-1, 999, '价税合计'], ['bad', 999, '价税合计'],
+    [999, 0, '不含税金额'], [999, -1, '不含税金额'], [999, NaN, '不含税金额'],
+    [113, 100, 'invalid'],
+  ])('无效所选口径不借另一分支金额也不请求后端', async (gross, net, mode) => {
+    expect(await calculateInvoiceAmounts(gross, net, 0.13, mode)).toEqual({
+      amount_without_tax: 0, tax_amount: 0, amount_with_tax: 0,
+    })
+    expect(deriveAmounts).not.toHaveBeenCalled()
+  })
+
+  it('后端失败不伪造零值或本地金额', async () => {
+    deriveAmounts.mockRejectedValueOnce(new Error('实际服务不可用'))
+    await expect(calculateInvoiceAmounts(113, 0, 0.13, '价税合计')).rejects.toThrow('实际服务不可用')
+    expect(deriveAmounts).toHaveBeenCalledTimes(1)
+  })
+
   describe('价税合计 mode', () => {
     it('正常计算价税合计 → 不含税金额和税额', async () => {
       const r = await calculateInvoiceAmounts(10100, 0, 0.01, '价税合计')

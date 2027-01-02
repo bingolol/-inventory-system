@@ -47,8 +47,9 @@ def test_no_hasattr_or_optional_methods_on_adapters():
     """适配器不许用 hasattr 探测能力：缺方法就是契约不一致，应当直接失败。"""
     import services.report_assembly as assembly
     import services.report_trace as trace
+    import services.report_trace_snapshot as snapshot
 
-    for module in (assembly, trace):
+    for module in (assembly, trace, snapshot):
         source = inspect.getsource(module)
         assert 'hasattr(source' not in source
         assert 'hasattr(facts' not in source

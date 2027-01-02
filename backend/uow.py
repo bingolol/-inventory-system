@@ -8,6 +8,7 @@
 受影响单据、库存、资金、往来与凭证核对通过才提交；不通过整笔回滚并单独记录
 拒绝原因。嵌套作用域沿用最外层提交点，只在最外层检查完整结果。
 """
+from domain.impact_session import active_uow_session as _active_session, active_impact_session
 
 from contextlib import contextmanager
 from sqlalchemy import event, text
@@ -29,7 +30,6 @@ logger = logging.getLogger("inventory")
 # 用 ContextVar 而不是模块布尔量：sync 路由跑在线程池 worker 里，worker 线程
 # 会被复用，token 级 reset 保证不跨请求泄漏。
 _in_uow = contextvars.ContextVar("in_unit_of_work", default=False)
-_active_session = contextvars.ContextVar("active_unit_of_work_session", default=None)
 _ROLLBACK_ONLY = "_uow_rollback_only_error"
 
 # 提交前检查由上层（命令层）注册，uow 不依赖 services/rules/crud/commands。
@@ -196,15 +196,6 @@ def read_only(db: Session):
 
 
 
-def active_impact_session(connection):
-    """Link an actual SQL execution to the same active Session/physical connection."""
-    from domain.pre_commit_scope import IMPACT_FRAME_KEY, IMPACT_ENVELOPE_KEY
-    db = _active_session.get()
-    if db is None or (db.info.get(IMPACT_FRAME_KEY) is None and db.info.get(IMPACT_ENVELOPE_KEY) is None):
-        return None
-    bound = db.info.get("_uow_physical_connection")
-    actual = connection.connection.dbapi_connection
-    return db if bound is not None and bound is actual else None
 
 
 

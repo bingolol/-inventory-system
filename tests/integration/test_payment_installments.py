@@ -1,4 +1,5 @@
 """费用/采购分期付款、累计应付、幂等与冲红重算回归。"""
+import pytest
 from decimal import Decimal
 
 import models
@@ -76,7 +77,7 @@ def _payment_moves(client, payment_id):
 
 def _create_company_purchase(client, amount="100.00"):
     product_id, _ = api_create_product(client, H, name="虚构分期采购商品")
-    api_create_supplier(client, H, name="虚构分期供应商")
+    supplier_id, _ = api_create_supplier(client, H, name="虚构分期供应商")
     supplier_name = "虚构分期供应商"
     response = client.post("/api/invoices/quick", json={
 
@@ -88,7 +89,7 @@ def _create_company_purchase(client, amount="100.00"):
         "counterparty_name": supplier_name, "seller_name": supplier_name,
         "buyer_name": "虚构公司", "issue_date": "2026-09-28",
         "business_date": "2026-09-28", "purchase_order_action": "auto_create",
-        "payment_method": "company",
+        "payment_method": "company", "partner_id": supplier_id, "purpose": "resale",
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": amount, "tax_rate": "0"}],
     }, headers=H)
@@ -355,6 +356,7 @@ def test_intake_2202_personal_settlement_is_paid_and_blocks_new_payment(client, 
 def test_quick_private_advance_purchase_is_paid_and_blocks_new_payment(client, db):
     bank_id = _seed_bank(client, "500.00")
     product_id, _ = api_create_product(client, H, name="虚构快捷垫付商品")
+    supplier_id, _ = api_create_supplier(client, H, name="虚构快捷供应商")
     response = client.post("/api/invoices/quick", json={
 
         "certification_status": 'n_a',
@@ -366,6 +368,7 @@ def test_quick_private_advance_purchase_is_paid_and_blocks_new_payment(client, d
         "buyer_name": "虚构公司", "issue_date": "2026-09-28",
         "business_date": "2026-09-27", "advance_date": "2026-10-02",
         "purchase_order_action": "auto_create", "payment_method": "private_advance",
+        "partner_id": supplier_id, "purpose": "resale",
         "advancer_name": "虚构快捷垫付人",
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": "100.00", "tax_rate": "0"}],
@@ -400,14 +403,25 @@ def test_purchase_payment_status_cannot_be_set_manually(client, db):
     order_id = _create_company_purchase(client, "100.00")
     response = client.put(f"/api/purchases/{order_id}",
                           json={"payment_status": "paid"}, headers=H)
-    assert response.status_code == 422, response.text
-    assert "累计付款" in response.text, response.text
+    assert response.status_code == 409 and response.json()["error"]["code"] == "ORDER_NOT_EDITABLE", response.text
     assert _purchase(client, order_id)["payment_status"] == "unpaid"
-
+    # The locked public order rejects before the field-level invariant. Check
+    # that invariant directly as a separate defense, without changing any row.
+    from commands.orders._purchase import update_purchase_fields
+    from errors import BusinessError, ErrorCode
+    from helpers import get_account_id
+    with pytest.raises(BusinessError) as field_error:
+        update_purchase_fields(db, get_account_id(), "test", order_id, payment_status="paid")
+    assert field_error.value.code == ErrorCode.VALIDATION_ERROR
+    assert "累计付款" in str(field_error.value)
     assert _pay_purchase(client, order_id, "100.00", bank_id=bank_id).status_code == 200
     response = client.put(f"/api/purchases/{order_id}",
                           json={"payment_status": "unpaid"}, headers=H)
-    assert response.status_code == 422, response.text
+    assert response.status_code == 409 and response.json()["error"]["code"] == "ORDER_NOT_EDITABLE", response.text
+    assert _purchase(client, order_id)["payment_status"] == "paid"
+    with pytest.raises(BusinessError) as field_error:
+        update_purchase_fields(db, get_account_id(), "test", order_id, payment_status="unpaid")
+    assert field_error.value.code == ErrorCode.VALIDATION_ERROR
     assert _purchase(client, order_id)["payment_status"] == "paid"
 
 
@@ -446,9 +460,15 @@ def test_purchase_payment_method_cannot_change_after_payment(client, db):
 
     response = client.put(f"/api/purchases/{order_id}",
                           json={"payment_method": "private_advance"}, headers=H)
-    assert response.status_code == 422, response.text
-    assert "不能直接修改付款方式" in response.text, response.text
+    assert response.status_code == 409 and response.json()["error"]["code"] == "ORDER_NOT_EDITABLE", response.text
     assert _purchase(client, order_id)["payment_method"] == "company"
+    from commands.orders._purchase import update_purchase_fields
+    from errors import BusinessError, ErrorCode
+    from helpers import get_account_id
+    with pytest.raises(BusinessError) as field_error:
+        update_purchase_fields(db, get_account_id(), "test", order_id, payment_method="private_advance")
+    assert field_error.value.code == ErrorCode.VALIDATION_ERROR
+    assert "不能直接修改付款方式" in str(field_error.value)
 
 
 def test_fixed_asset_payment_allows_one_payment_and_blocks_repeat(client, db):

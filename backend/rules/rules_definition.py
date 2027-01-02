@@ -373,12 +373,12 @@ Rule(
 
 Rule(
     id="AS-15",
-    name="冲红凭证日期与原凭证一致",
+    name="冲红凭证日期与原凭证一致，或具有唯一真实固资红票来源",
     source="设计决策 D-8;BR-21",
     trigger="反向凭证(reverse_journal, InventoryEngine.reverse, dispose)",
-    expected_chain="L1(原 AccountMove.date_l1) → L2(反向凭证同日期写入)",
+    expected_chain="L1(原 AccountMove.date_l1 或唯一实际固资红票日期) → L2(反向凭证按已证日期写入)",
     invariants=[
-        "反向 AccountMove.date_l1 == 原凭证 date_l1",
+        "普通反向 AccountMove.date_l1 == 原凭证 date_l1；仅同账唯一完整固资购置红票可用其实际记账日",
         "反向 StockMove.move_date_l1 == 原单据业务日期",
         "处置 FixedAsset.disposal_date 同类处理",
     ],

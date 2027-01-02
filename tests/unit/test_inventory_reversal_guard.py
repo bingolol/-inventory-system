@@ -33,7 +33,7 @@ def seeded(db):
 
 def _inbound(db, pid, source_id=1):
     InventoryEngine(db).inbound(
-        account_id=ACCOUNT_ID, product_id=pid, quantity=5,
+        operator="fixture-stock", account_id=ACCOUNT_ID, product_id=pid, quantity=5,
         unit_price=Decimal("10"), source_type="purchase_order", source_id=source_id,
         move_date=datetime(2026, 6, 1),
     )
@@ -52,7 +52,7 @@ def test_reverse_without_cache_row_raises(seeded):
 
     with pytest.raises(BusinessError) as exc:
         InventoryEngine(db).reverse(
-            account_id=ACCOUNT_ID, product_id=pid, quantity=5,
+            operator="fixture-stock", account_id=ACCOUNT_ID, product_id=pid, quantity=5,
             unit_cost=Decimal("0"), source_type="purchase_order", source_id=1,
             move_date=datetime(2026, 6, 20),
         )
@@ -73,7 +73,7 @@ def test_reverse_with_cache_row_normal_path_unchanged(seeded):
     db.commit()
 
     InventoryEngine(db).reverse(
-        account_id=ACCOUNT_ID, product_id=pid, quantity=5,
+        operator="fixture-stock", account_id=ACCOUNT_ID, product_id=pid, quantity=5,
         unit_cost=Decimal("0"), source_type="purchase_order", source_id=1,
         move_date=datetime(2026, 6, 20),
     )

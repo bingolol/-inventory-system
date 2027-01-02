@@ -1,4 +1,5 @@
 """Exact qualification fact maintenance: non-posting, actual source and scope."""
+from services.qualification_facts import qualification_payload
 from commands.impact_contract import (ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation,
     ObservedWrite, Operation, ResultProof, RowRef, WritePermit, WriteRole)
 from models_finance import EntityQualificationFact as Fact
@@ -14,9 +15,8 @@ def _kind(cmd):
 
 
 def expected_values(cmd):
-    from commands.qualification_commands import _schema_payload
     from crud.finance.qualification import convert_asset_input,_build_asset_text
-    data=_schema_payload(cmd)
+    data=qualification_payload(cmd.changes, create=_kind(cmd) is Operation.INSERT)
     values=data.model_dump()
     amount=values.pop('asset_input_value')
     values['total_assets_yuan']=convert_asset_input(amount,data.asset_input_unit)

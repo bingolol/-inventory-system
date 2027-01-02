@@ -4,93 +4,26 @@ The return allocation engine remains responsible for amounts. No choice of inven
 account or liability account is inferred from today's balance, a default company
 account, or arbitrary parameters to the journal template.
 """
+from enums import InvoiceDirection
 from utils.price import ROUND_HALF_UP
 from collections import defaultdict
 from decimal import Decimal
 
-from account_codes import (
-    ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, INVENTORY_ACCOUNT_CODES,
-    OTHER_PAYABLES, VAT_INPUT,
-)
-from errors import BusinessError, ErrorCode
-from enums import PaymentMethod
+from account_codes import ADMINISTRATIVE_EXPENSES, INVENTORY_ACCOUNT_CODES, VAT_INPUT
 from lineage import reads
 from models import Invoice, Product, PurchaseOrder, ReturnAllocation, StockMove
-from models_finance import AccountMove, AccountMoveLine, LedgerAccount, PurchaseReturn
+from models_finance import AccountMoveLine, LedgerAccount, PurchaseReturn
 from operation_result import EntityType
+from services.purchase_original_source import _invalid
+from services.purchase_original_source import resolve_original_purchase_accounts as resolve_original_purchase_accounts
 from utils import Q2
-
-
-def _invalid(details):
-    return BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={
-        "field": "purchase_return_source", "field_label": "采购退货原单及实际原凭证科目", "details": details,
-    }, ai_instruction="STOP_RETRYING. 核对实际原采购、原凭证、退货来源和垫付/退款情况；不猜科目或另记资金。")
-
-
-@reads(PurchaseOrder.inventory_account_code_l3)
-def resolve_original_purchase_accounts(db, account_id, order_id, *, as_of=None):
-    """One authority for actual original purchase account and counterparty identity.
-
-    Shared source identities may be consumed by precommit checks and the independent
-    auditor; no expected or actual return amount is calculated here.
-    """
-    from finance_integration import get_existing_ledger_id
-    from policy.business_date import as_business_date
-    order = db.query(PurchaseOrder).filter_by(account_id=account_id, id=order_id).one_or_none()
-    ledger = get_existing_ledger_id(db, account_id)
-    if order is None or ledger is None or order.inventory_account_code_l3 not in INVENTORY_ACCOUNT_CODES:
-        raise _invalid("原采购归属或已确认存货用途不明")
-    cutoff=as_business_date(as_of) if as_of is not None else None
-    query=db.query(AccountMove).filter_by(ledger_id=ledger,source_type=EntityType.PURCHASE_ORDER.value,
-                                         source_id=order.id,state="posted")
-    if cutoff is not None:query=query.filter(AccountMove.date_l1<=cutoff)
-    posted=query.all()
-    originals=[m for m in posted if not m.is_reversal]
-    ids={m.id for m in originals}
-    if any(m.is_reversal and (m.reversed_entry_id is None or m.reversed_entry_id not in ids) for m in posted):
-        raise _invalid("原采购反向凭证指向未知原凭证")
-    if ids:
-        reversals=db.query(AccountMove).filter(AccountMove.is_reversal==True,AccountMove.state=="posted",
-                                             AccountMove.reversed_entry_id.in_(ids))
-        if cutoff is not None:reversals=reversals.filter(AccountMove.date_l1<=cutoff)
-        grouped=defaultdict(list)
-        for reversal in reversals:
-            if reversal.ledger_id!=ledger or reversal.date_l1 is None:
-                raise _invalid("原凭证反向归属与期间无法核对")
-            grouped[reversal.reversed_entry_id].append(reversal)
-        if any(len(rows)!=1 for rows in grouped.values()):
-            raise _invalid("原采购存在重复冲红凭证")
-        originals=[m for m in originals if m.id not in grouped]
-    if len(originals) != 1 or originals[0].move_type != EntityType.PURCHASE_ORDER.value:
-        raise _invalid("原采购当前有效原凭证非唯一")
-    move = originals[0]
-    lines = db.query(AccountMoveLine, LedgerAccount).join(
-        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id
-    ).filter(AccountMoveLine.move_id == move.id, LedgerAccount.ledger_id == ledger).all()
-    credits = [(line, account.code) for line, account in lines if line.credit_l2 > 0]
-    if len(lines) != len(move.line_ids) or len(credits) != 1 or credits[0][1] not in (ACCOUNTS_PAYABLE, OTHER_PAYABLES):
-        raise _invalid("原采购贷方付款责任存在歧义或缺少当前账本权威凭证")
-    liability, liability_code = credits[0]
-    expected_liability = OTHER_PAYABLES if order.payment_method == PaymentMethod.PRIVATE_ADVANCE else (
-        ACCOUNTS_PAYABLE if order.payment_method == PaymentMethod.COMPANY else None)
-    if expected_liability != liability_code:
-        raise _invalid("原采购付款方式与已过账原贷方不一致")
-    if liability_code == ACCOUNTS_PAYABLE:
-        if liability.partner_type != "supplier" or liability.partner_id != (order.supplier_id or 0):
-            raise _invalid("原采购供应商与原凭证往来归属冲突")
-    elif liability.partner_type != "advancer":
-        raise _invalid("原个人垫付责任归属冲突")
-    source_debits = {account.code:line.debit_l2 for line, account in lines if line.debit_l2 > 0}
-    if len(source_debits) != sum(line.debit_l2 > 0 for line, _ in lines):
-        raise _invalid("原采购借方科目分组存在歧义")
-    return liability_code, liability.partner_id, liability.partner_type, source_debits
 
 
 @reads(PurchaseOrder.inventory_account_code_l3)
 @reads(Product.track_inventory_l3)
 @reads(StockMove.quantity_l1)
 def resolve_purchase_return_layout(db, source, expected_cost, tax_return, enable_vat_deduction):
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     from policy.business_date import as_business_date
 
     account_id, order_id = source.get("source_account_id"), source.get("original_purchase_id")
@@ -108,10 +41,10 @@ def resolve_purchase_return_layout(db, source, expected_cost, tax_return, enable
         if document is None or as_business_date(document.return_date_l1) != actual_day:
             raise _invalid("实际采购退货来源未关联本原采购")
     elif kind == EntityType.INVOICE.value:
-        red = db.query(Invoice).filter_by(account_id=account_id, id=identity, direction="in",
+        red = db.query(Invoice).filter_by(account_id=account_id, id=identity, direction=InvoiceDirection.IN,
                                             is_red_invoice=True).one_or_none()
         blue = db.query(Invoice).filter_by(account_id=account_id, id=red.related_original_invoice_id,
-                direction="in", related_order_type="purchase_order", related_order_id=order.id).one_or_none() if red else None
+                direction=InvoiceDirection.IN, related_order_type=EntityType.PURCHASE_ORDER.value, related_order_id=order.id).one_or_none() if red else None
         if blue is None or red.booked_date_l1 is None or as_business_date(red.booked_date_l1) != actual_day:
             raise _invalid("红票没有明确同账原蓝票及原采购关系")
     else:
@@ -132,6 +65,15 @@ def resolve_purchase_return_layout(db, source, expected_cost, tax_return, enable
     if (any(item.return_date != actual_day for item in allocations)
             or sum((item.current_cost for item in allocations), Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP) != expected_cost):
         raise _invalid("本次退货成本没有完整原单分摊事实")
+    grouped = group_purchase_return_costs(db, account_id, order, allocations, source_debits)
+    return liability_code, liability_partner_id, liability_partner_type, grouped
+
+
+@reads(PurchaseOrder.inventory_account_code_l3)
+@reads(Product.track_inventory_l3)
+@reads(StockMove.quantity_l1)
+def group_purchase_return_costs(db, account_id, order, allocations, source_debits):
+    """Same exact original-cost grouping for a prepared or persisted allocation."""
     grouped = defaultdict(lambda: Decimal("0.00"))
     ordered_items = {item.product_id: item for item in order.items}
     for allocation in allocations:
@@ -154,7 +96,7 @@ def resolve_purchase_return_layout(db, source, expected_cost, tax_return, enable
         grouped[code] += allocation.current_cost
     if any(amount > source_debits.get(code, 0) for code, amount in grouped.items()):
         raise _invalid("本次分摊金额超原始已确认科目")
-    return liability_code, liability_partner_id, liability_partner_type, dict(grouped)
+    return dict(grouped)
 
 
 def verify_posted_purchase_return_layout(db, move):

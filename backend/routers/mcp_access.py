@@ -2,7 +2,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from account_dep import get_account_id
@@ -10,6 +10,7 @@ from database import get_db
 from errors import BusinessError, ErrorCode
 from ledger_authority import require_authorized_ledger, require_authorized_workspace
 from services import mcp_access
+from schemas.action_receipts import PairingCreatedOut, PairingApprovedOut, PairingGrantListOut
 from uow import unit_of_work
 
 
@@ -25,13 +26,35 @@ class PairingApproval(BaseModel):
     code: str = Field(pattern=r"^[0-9]{8}$")
 
 
-@router.get("")
+class PairingRevocationOut(BaseModel):
+    """Revoked public device identity plus the actual independent local cleanup result."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    pairing_id: str
+    account_id: int
+    ledger_uid: str
+    client_name: str
+    access: str
+    status: Literal["revoked"]
+    local_secret_removed: bool
+
+
+@router.get("", response_model=PairingGrantListOut)
 def grants(db: Session = Depends(get_db), account_id: int = Depends(get_account_id)):
     scope = require_authorized_ledger(db, account_id=account_id)
-    return {"items": mcp_access.owner_grants(db, scope)}
+    public = {"items": mcp_access.owner_grants(db, scope)}
+    try:
+        return PairingGrantListOut.model_validate(public)
+    except ValidationError:
+        # A malformed public projection must not reach FastAPI's generic
+        # validation/error logging: raw inputs may contain device secrets.
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+            "details": "外部助手授权清单未通过公开字段校验，请联系管理员核对。",
+            "reason_code": "mcp_public_grants_invalid",
+        }) from None
 
 
-@router.post("")
+@router.post("", response_model=PairingCreatedOut)
 def create_pairing(payload: PairingRequest, db: Session = Depends(get_db),
                    account_id: int = Depends(get_account_id)):
     result = None
@@ -49,7 +72,7 @@ def create_pairing(payload: PairingRequest, db: Session = Depends(get_db),
         raise
 
 
-@router.post("/{pairing_id}/approve")
+@router.post("/{pairing_id}/approve", response_model=PairingApprovedOut)
 def approve_pairing(pairing_id: str, payload: PairingApproval, db: Session = Depends(get_db),
                     account_id: int = Depends(get_account_id)):
     with unit_of_work(db):
@@ -60,7 +83,7 @@ def approve_pairing(pairing_id: str, payload: PairingApproval, db: Session = Dep
     return result
 
 
-@router.delete("/{pairing_id}")
+@router.delete("/{pairing_id}", response_model=PairingRevocationOut)
 def revoke(pairing_id: str, db: Session = Depends(get_db)):
     with unit_of_work(db):
         scope = require_authorized_workspace(db, write=True, admin_only=False, check_password=True)

@@ -224,7 +224,7 @@ class TestIndividualBusinessMixedScenario:
         assert amounts["1405"] == (Decimal("0.00"), Decimal("755.00"))
 
         # ── 增值税申报口径：发票销售额 + 未开票销售额 ──
-        from commands.tax_declaration_commands import compute_vat_declaration_facts
+        from services.tax_declaration_reads import compute_vat_declaration_facts
         from services.vat_periods import resolve_vat_period
         account_id = get_account_id()
         period = "2026-Q2"

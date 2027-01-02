@@ -285,3 +285,120 @@ def validate_expense_entry(db: Any, account_id: int,
 def resolve_payment_status(expense: ExpenseCreate) -> str:
     """新建费用的付款状态由业务事实决定，不由调用方传入。"""
     return "paid" if expense.payment_method == "private_advance" else "unpaid"
+
+
+def find_replayed_expense(db, account_id, expense):
+    """同账本内同 request_id 已建单时返回该费用行，否则 None。
+
+    幂等判定的唯一实现：派发器的重放钩子与 handler 都调这里，不各写一份查询。
+    """
+    from models import Expense, PersonalAdvance
+
+    if expense is None:
+        return None
+    request_id = (expense.request_id or "").strip() or None
+    if not request_id:
+        return None
+    existing = db.query(Expense).filter(
+        Expense.account_id == account_id,
+        Expense.request_id == request_id,
+    ).first()
+    if existing is None:
+        return None
+
+    before_day = existing.expense_date_l1.date() if existing.expense_date_l1 else None
+    private_changed = False
+    if existing.payment_method == "private_advance":
+        from services.personal_advance_link import LINKED_EXPENSE_TYPE
+        links = db.query(PersonalAdvance).filter_by(account_id=account_id,
+            settled_entity_type=LINKED_EXPENSE_TYPE, settled_entity_id=existing.id).all()
+        if len(links) != 1 or links[0].advance_date_l1 is None or links[0].amount_l2 != existing.amount_l1:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                data={"details": "原费用真实垫付人、日期或关联金额未唯一核实，禁止按同键盲目回执"})
+        linked = links[0]
+        private_changed = (linked.advancer_name != (expense.advancer_name or "").strip()
+                           or linked.advance_date_l1.date() != expense.advance_date)
+    if (private_changed or existing.amount_l1 != expense.amount
+            or before_day != expense.expense_date
+            or existing.category != expense.category
+            or existing.functional_category != expense.functional_category
+            or existing.payment_method != expense.payment_method
+            or (existing.description or "") != expense.description
+            or (existing.image_url or "") != (expense.image_url or "")):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"expense_id": existing.id, "amount": float(existing.amount_l1),
+                  "details": f"费用单 #{existing.id} 已登记 {existing.amount_l1:.2f} 元，"
+                             "与本次提交不同。本次未新增、未修改。"},
+            ai_instruction=(
+                "STOP_RETRYING. 用 list_expenses 核对本账本原费用、原日期、类别、金额和应付状态。"
+                "改口不是第二笔，不要换号重记，也不要说已更新。"
+            ),
+        )
+    return existing
+
+
+
+def expense_journal_source(expense, expense_id=None):
+    """Same input fields/settlement mapping for impact planning and actual journal posting."""
+    from finance_integration import EXPENSE_ACCOUNT_CODE_MAP
+    from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, OTHER_PAYABLES, PAYROLL_PAYABLE
+    from operation_result import EntityType
+
+    expense_code = (EXPENSE_ACCOUNT_CODE_MAP.get(expense.category)
+                    or EXPENSE_ACCOUNT_CODE_MAP.get(expense.functional_category)
+                    or ADMINISTRATIVE_EXPENSES)
+    credit_code = (OTHER_PAYABLES if expense.payment_method == "private_advance"
+                   else PAYROLL_PAYABLE if expense.category == "工资" else ACCOUNTS_PAYABLE)
+    payable_key = credit_code == ACCOUNTS_PAYABLE
+    return {"amount": expense.amount, "date": expense.expense_date,
+            "expense_account_code": expense_code, "credit_account_code": credit_code,
+            "bank_account_id": None, "partner_id": expense_id if payable_key else None,
+            "partner_type": EntityType.EXPENSE.value if payable_key else None,
+            "source_model": EntityType.EXPENSE.value, "source_id": expense_id}
+
+
+
+def require_expense_reversible(db, account_id: int, expense_id: int):
+    """Read original expense, payment-allocation and advance-repayment facts."""
+    from models import Expense
+    from services.personal_advance_link import get_linked_expense_advance
+
+    expense = db.query(Expense).filter(
+        Expense.id == expense_id,
+        Expense.account_id == account_id,
+    ).first()
+    if not expense:
+        raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
+
+    if getattr(expense, "is_reversed", False):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"费用 #{expense_id} 已被冲红，不可重复操作"},
+            ai_instruction="STOP_RETRYING. 该费用已冲红。",
+        )
+
+    from services.expense_payment_allocations import allocated_amount
+    if allocated_amount(db, account_id, expense_id) > 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"费用 #{expense_id} 已通过分摊付款结清或部分结清，请先冲红对应付款再冲红费用",
+                  "expense_id": expense_id},
+            ai_instruction="STOP_RETRYING. 该费用的 2202 已被分摊付款核销，先冲红付款再冲费用。",
+        )
+
+    advance = get_linked_expense_advance(db, account_id, expense_id)
+    if advance:
+        import models
+        # 归属真相源是分配明细（#305）：有活跃分配行即视为有未冲红偿还
+        active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+            models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+            models.PersonalAdvanceRepaymentAllocation.advance_id == advance.id,
+            models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+        ).count()
+        if active_repayments:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "该费用关联的垫付明细存在未冲红偿还，请先冲红偿还记录"},
+                ai_instruction=f"STOP_RETRYING. 请先冲红垫付明细 #{advance.id} 的全部偿还记录。")
+
+    return expense, advance

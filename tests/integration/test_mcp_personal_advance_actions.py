@@ -15,6 +15,8 @@ from errors import BusinessError, ErrorCode
 from helpers import assert_tools_registered, get_account_id, get_entity_id, make_headers
 from models_finance import AccountMove
 from operation_result import EntityType
+from test_support.ledger_binding import discovered_test_selection
+from tests.integration.test_cash_entry_parity import authenticated_cash_mcp  # noqa: F401
 
 H = make_headers(operator="user", account_id=1)
 
@@ -31,17 +33,21 @@ NEW_TOOLS = (
 
 
 @pytest.fixture
-def mcp(client, db):
-    """选中默认账本，返回 (tools 模块, 集成层 db 会话)。"""
-    from mcp_server import account_context, tools
+def mcp(authenticated_cash_mcp, db):
+    """真正登录的合成 MCP 宿主，选定已发现的永久账本身份。"""
+    from mcp_server import tools
 
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                               "instance_id": identity["instance_id"]})
-    try:
-        yield tools, db
-    finally:
-        account_context._current_account_id = 0
+    context = tools.get_connection_context({})
+    assert context["current_account"] is None
+    selection = discovered_test_selection(tools, {
+        "account_id": get_account_id(),
+        "instance_id": context["identity"]["instance_id"],
+    })
+    selected = tools.set_current_account(selection)
+    assert selected["ok"] is True
+    assert selected["current_account"]["id"] == selection["account_id"]
+    assert selected["current_account"]["ledger_uid"] == selection["ledger_uid"]
+    yield tools, db
 
 
 def _advance_id(tools, amount, description):

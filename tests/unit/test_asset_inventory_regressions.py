@@ -17,7 +17,8 @@ from tests.factories import ensure_identity_baseline
 from engine_inventory import InventoryEngine
 from engine_fixed_asset import FixedAssetEngine
 from finance_integration import CHART_OF_ACCOUNTS
-from commands.product_commands import AdjustInventory
+from commands.product_commands import AdjustInventory, CreateProduct
+from commands.finance_commands import CreateOpeningBalance
 from enums import OrderType, PaymentStatus, OrderStatus
 from errors import BusinessError, ErrorCode
 
@@ -84,6 +85,30 @@ def product(db, small_scale_account):
         total_cost_l2=Decimal("10000"), source_type="inventory_adjustment",
         source_id=0, move_date_l1=datetime(2026, 1, 1),
     ))
+    db.commit()
+    return p
+
+
+@pytest.fixture
+def classified_product(db, small_scale_account, ledger, full_accts):
+    """Real allocated opening establishes stock class without treating an old adjustment as an anchor."""
+    p = dispatch(CreateProduct(account_id=1, operator="user", name="已核期初商品", sku="CLASSIFIED-001",
+                               category="库存商品", unit="件", purchase_price=100, sale_price=200,
+                               track_inventory=True), db)
+    assert p.id == 1
+    opening = dispatch(CreateOpeningBalance(
+        account_id=1, operator="user", date="2026-01-01",
+        bank_balance=Decimal("0"), bank_items=[],
+        inventory_value=Decimal("10000"), paid_in_capital=Decimal("10000"),
+        items=[{"product_id": p.id, "quantity": 100, "unit_cost": Decimal("100")}],
+    ), db)
+    db.flush()
+    stock = db.query(StockMove).filter_by(account_id=1, product_id=p.id, source_type="product_opening").one()
+    assert stock.source_id == opening.id and stock.quantity_l1 == 100
+    assert stock.total_cost_l2 == Decimal("10000")
+    voucher = db.query(AccountMove).filter_by(ledger_id=ledger.id, source_type="opening_balance",
+                                              source_id=opening.id, state="posted").one()
+    assert _get_line_map(db, voucher.id)["1405"]["debit"] == Decimal("10000")
     db.commit()
     return p
 
@@ -191,7 +216,7 @@ class TestFix8InventoryAdjustmentAccount:
         assert "1901" in codes
 
     def test_inventory_loss_uses_1901(
-        self, db, small_scale_account, ledger, full_accts, product
+        self, db, small_scale_account, ledger, full_accts, classified_product
     ):
         """盘亏应借 1901 而非 6601"""
         cmd = AdjustInventory(
@@ -216,7 +241,7 @@ class TestFix8InventoryAdjustmentAccount:
         assert "6601" not in lines
 
     def test_inventory_gain_uses_1901(
-        self, db, small_scale_account, ledger, full_accts, product
+        self, db, small_scale_account, ledger, full_accts, classified_product
     ):
         """盘盈应贷 1901 而非 6601"""
         cmd = AdjustInventory(
@@ -253,7 +278,7 @@ class TestFix6ReverseNoneOriginal:
         eng = InventoryEngine(db)
         with pytest.raises(BusinessError) as exc:
             eng.reverse(
-                account_id=1, product_id=1, quantity=5,
+                operator="fixture-stock", account_id=1, product_id=1, quantity=5,
                 unit_cost=Decimal("100"),
                 source_type="sale_order", source_id=99999,  # 不存在的 source_id
             )
@@ -279,7 +304,7 @@ class TestFix6ReverseNoneOriginal:
         # 先入库
         eng = InventoryEngine(db)
         eng.inbound(
-            account_id=1, product_id=1, quantity=20,
+            operator="fixture-stock", account_id=1, product_id=1, quantity=20,
             unit_price=Decimal("100"),
             source_type="purchase_order", source_id=1,
             move_date=datetime(2026, 6, 15),
@@ -288,7 +313,7 @@ class TestFix6ReverseNoneOriginal:
 
         # 红冲入库
         eng.reverse(
-            account_id=1, product_id=1, quantity=5,
+            operator="fixture-stock", account_id=1, product_id=1, quantity=5,
             unit_cost=Decimal("100"),
             source_type="purchase_order", source_id=1,
         )

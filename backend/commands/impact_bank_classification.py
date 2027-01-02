@@ -1,16 +1,16 @@
 """Actual period-scoped cash-flow presentation source, not another cash write."""
-from commands.impact_bank import _day
+from commands.impact_journal import journal_day
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
 )
 from errors import BusinessError, ErrorCode
 from models import BankTransaction, BankTransactionClassification
+from services.bank_classification_source import _classify_item_code, _require_classifiable_transaction
 from operation_result import EntityType, OperationResult, OperationType
 
 
 def _load(cmd, db, account_id):
-    from commands.bank_commands import _require_classifiable_transaction
     _require_classifiable_transaction(cmd, db)
     tx = db.get(BankTransaction, cmd.bank_transaction_id)
     rows = db.query(BankTransactionClassification).filter_by(bank_transaction_id=tx.id).all()
@@ -23,7 +23,6 @@ def _load(cmd, db, account_id):
 
 
 def _claim_matches(cmd, active):
-    from commands.bank_commands import _classify_item_code
     return bool(active and active.cash_flow_item_code_l1 == _classify_item_code(cmd)
                 and active.basis_l1 == (cmd.data.basis or "").strip())
 
@@ -38,10 +37,9 @@ def replay_claim(cmd, db):
 
 
 def _resolve(cmd, db, scope):
-    from commands.bank_commands import _classify_item_code
     tx, active = _load(cmd, db, scope.account_id)
     tx_ref = RowRef("bank_transactions", tx.id); table="bank_transaction_classifications"
-    slots = frozenset({"transaction","classification"}); day=_day(tx.transaction_date_l1)
+    slots = frozenset({"transaction","classification"}); day=journal_day(tx.transaction_date_l1)
     classify = type(cmd).__name__ == "ClassifyBankTransaction"
     if classify and _claim_matches(cmd, active):
         return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),(),slots,
@@ -93,7 +91,7 @@ def _observe(db, records, scope):
         tx=db.get(BankTransaction,tx_id) if type(tx_id) is int else None
         if tx is None or tx.account_id!=scope.account_id:
             errors.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY",table,row));continue
-        writes.append(ObservedWrite(table,row,Operation(op),role,scope,frozenset({_day(tx.transaction_date_l1)}) if role is WriteRole.FACT else frozenset(),rec["changed_fields"],frozenset({RowRef("bank_transactions",tx.id)}),attributes=attrs))
+        writes.append(ObservedWrite(table,row,Operation(op),role,scope,frozenset({journal_day(tx.transaction_date_l1)}) if role is WriteRole.FACT else frozenset(),rec["changed_fields"],frozenset({RowRef("bank_transactions",tx.id)}),attributes=attrs))
     return tuple(writes),tuple(errors)
 
 

@@ -6,9 +6,11 @@ vi.mock('../../src/api/index', () => ({
 
 import {
   fromSurchargeDetail, toSurchargePayload, fromVatDeclarationRow, fromRegistrationRow,
-  fromRegistrationRows, fromVatDeclarationRows,
+  fromRegistrationRows, fromVatDeclarationRows, fromDeclarationVersionRow, declareVAT, declareSurcharge, declareIncomeTax,
 } from '../../src/api/taxDeclaration'
 import { DecodeError } from '../../src/composables/readResource'
+import api from '../../src/api/index'
+import { findSavedDeclarationVersion } from '../../src/composables/useTaxVersionScope'
 
 describe('附加税字段适配器', () => {
   it('缺证字段保持 null，不冒充真实 0', () => {
@@ -108,6 +110,34 @@ describe('VAT 申报行适配器', () => {
   })
 })
 
+describe('实际申报版本读取适配器', () => {
+  const identity={id:7,account_id:11,period:'2026-Q2',is_current:true,supersedes_id:6,
+    declared_at:'2026-07-15T00:00:00',source_evidence:'合成回执',revision_reason:'合成更正'}
+
+  it('按实际VAT版本字段区分建议数、显式零、缺证，同时保留原版本身份',()=>{
+    const raw={...identity,vat_payable_l1:30,declared_vat_l1:0,total_revenue_l1:null}
+    const row=fromDeclarationVersionRow('vat',raw)
+    expect(row).toMatchObject({...identity,vat_suggested:30,vat_declared:0,total_revenue:null})
+    expect(row).not.toHaveProperty('surcharge_declared')
+    expect(raw).not.toHaveProperty('vat_declared')
+    expect(fromDeclarationVersionRow('vat',{...identity,vat_payable_l1:30,declared_vat_l1:null,vat_declared:99}))
+      .toMatchObject({vat_suggested:30,vat_declared:null})
+    expect(fromDeclarationVersionRow('vat',{...identity,vat_declared:99}).vat_declared).toBeNull()
+  })
+
+  it('附加税三项只取权威L1字段，保留真实VAT依据而不从总额或旧业务名猜值',()=>{
+    const raw={...identity,vat_declaration_id:3,urban_construction_tax_l1:0,education_surcharge_l1:1.25,
+      local_education_surcharge_l1:null,total_l1:1.25,local_education_surcharge:99}
+    expect(fromDeclarationVersionRow('surcharge',raw)).toMatchObject({...identity,vat_declaration_id:3,
+      urban_construction_tax:0,education_surcharge:1.25,local_education_surcharge:null})
+    expect(fromDeclarationVersionRow('surcharge',{...identity,vat_declaration_id:3,total_l1:99,
+      urban_construction_tax:99,education_surcharge:0})).toMatchObject({urban_construction_tax:null,
+      education_surcharge:null,local_education_surcharge:null})
+    const income={...identity,tax_supplement_l1:87.84}
+    expect(fromDeclarationVersionRow('income_tax',income)).toBe(income)
+  })
+})
+
 describe('税务列表适配器', () => {
   it('非数组响应显式报错，不折成空列表', () => {
     expect(() => fromRegistrationRows(null)).toThrow(DecodeError)
@@ -131,5 +161,28 @@ describe('缴款登记行适配器', () => {
     expect(row.personal_payment_date).toBeNull()
     expect(row.payer_name).toBe('陈洪亮')
     expect(row.unverified_fields).toEqual(['declared_amount', 'personal_payment_date'])
+  })
+})
+
+
+describe('申报三个实际API的写回执与权威版本回读',()=>{
+  const facts={vat_declared:1,urban_construction_tax:1,education_surcharge:0,local_education_surcharge:0,
+    declared_prepaid_cumulative:0,tax_supplement:1,actual_tax_payable:1,reduction_amount:0,special_business_prepaid:0,source_evidence:'合成实际依据'}
+  it.each([
+    ['增值税','/tax/declare',()=>declareVAT('2026-Q2',facts)],
+    ['附加税','/tax/surcharge-declaration',()=>declareSurcharge('2026-Q2',facts)],
+    ['企业所得税','/tax/income-tax-declaration',()=>declareIncomeTax('2026-Q2',facts)],
+  ])('%s仅按成功信封的精确ID在实际版本列表匹配原次',async (_kind,path,call)=>{
+    const history={id:7,is_current:false},current={id:8,is_current:true}
+    api.post.mockResolvedValueOnce({ok:true,data:{id:7}})
+    const result=await call()
+    expect(api.post.mock.lastCall[0]).toBe(path)
+    expect(findSavedDeclarationVersion([history,current],result)).toBe(history)
+    for(const invalid of [{id:8},{ok:false,data:{id:8}},{ok:true,data:{id:'8'}},{ok:true,data:{id:0}},
+      {ok:true,data:{id:99}},{ok:true,data:null}]){
+      api.post.mockResolvedValueOnce(invalid)
+      expect(findSavedDeclarationVersion([history,current],await call())).toBeNull()
+    }
+    expect(findSavedDeclarationVersion([current,{id:8}],{ok:true,data:{id:8}})).toBeNull()
   })
 })

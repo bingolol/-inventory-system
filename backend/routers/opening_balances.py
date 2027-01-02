@@ -1,5 +1,9 @@
 from decimal import Decimal
 from fastapi import APIRouter, Depends
+from fastapi.encoders import jsonable_encoder
+from schemas.action_receipts import (
+    OpeningBalanceReadOut, OpeningBankBindingOut, OpeningBalanceCreatedOut, OpeningBalancePreviewOut,
+)
 from sqlalchemy.orm import Session
 from database import get_db
 import models
@@ -12,8 +16,6 @@ from commands.finance_commands import CreateOpeningBalance, BindOpeningBankAlloc
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType
-from utils import Q2, to_decimal
-from utils.price import ROUND_HALF_UP
 
 router = APIRouter()
 
@@ -98,11 +100,10 @@ def _build_ob_out(db, opening_balance, journal_move_id=None):
     }
 
 
-@router.post("/preview")
-@reads(models.BankAccount.balance_l4)
+@router.post("/preview", response_model=OpeningBalancePreviewOut, response_model_exclude_unset=True)
 def preview_opening_balance(data: schemas.OpeningBalancePreviewRequest, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     """期初更正前后影响预览（只读）：不落库、不写日志；判断与 POST 提交共用同一入口。"""
-    from services.opening_balance_rebuild import preview_opening_correction
+    from commands.opening_balance_commands import preview_opening_command
     cmd = CreateOpeningBalance(
         account_id=account_id,
         operator=operator,
@@ -124,17 +125,10 @@ def preview_opening_balance(data: schemas.OpeningBalancePreviewRequest, account_
         items=data.items,
         bank_items=data.bank_items,
     )
-    bank_accounts = db.query(models.BankAccount).filter(
-        models.BankAccount.account_id == account_id,
-    ).order_by(models.BankAccount.id.asc()).all()
-    pre_bank_balances = {
-        row.id: to_decimal(row.balance_l4).quantize(Q2, rounding=ROUND_HALF_UP)
-        for row in bank_accounts
-    }
-    return preview_opening_correction(db, account_id, cmd, bank_accounts, pre_bank_balances)
+    return preview_opening_command(db, account_id, cmd)
 
 
-@router.post("")
+@router.post("", response_model=OpeningBalanceCreatedOut)
 def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     """创建期初余额"""
     # M15: 防止全部字段为 0 的静默空期初（通常意味着前端漏传）
@@ -169,6 +163,8 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
         paid_in_capital=data.paid_in_capital,
         retained_earnings=data.retained_earnings,
         force=data.force,
+        expected_current_ids=data.expected_current_ids,
+        expected_preview_fingerprint=data.expected_preview_fingerprint,
         items=data.items,
         bank_items=data.bank_items,
     )
@@ -176,14 +172,16 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
     db.refresh(opening_balance)
     move_ids = _journal_move_ids(db, account_id, [opening_balance.id])
 
-    # 返回 OperationResult 格式
+    # 返回 OperationResult 格式；精确现存事实回读不声称历史确认身份。
+    readback = getattr(opening_balance, "_opening_existing_fact_readback", False) is True
     result = OperationResult(
         operation=OperationType.CREATE,
         entity_type=EntityType.OPENING_BALANCE,
         entity_id=opening_balance.id,
-        summary=f"期初余额创建成功，日期 {opening_balance.date_l1}",
-        ai_hint="期初余额已创建。可以开始录入业务数据。",
-        data=_build_ob_out(db, opening_balance, move_ids.get(opening_balance.id)),
+        summary=("已核对现有同事实期初，未重复登记" if readback else f"期初余额创建成功，日期 {opening_balance.date_l1}"),
+        ai_hint=("仅返回现存事实，不代表验证了历史确认身份" if readback else "期初余额已创建。可以开始录入业务数据。"),
+        data={**_build_ob_out(db, opening_balance, move_ids.get(opening_balance.id)),
+              "existing_fact_readback": readback},
     changes={}, success=True)
     return result.to_dict()
 
@@ -206,15 +204,15 @@ def get_latest_opening_balance(date: str = None, account_id: int = Depends(get_a
     return _build_ob_out(db, opening_balance, move_ids.get(opening_balance.id))
 
 
-@router.get("/{opening_balance_id}")
+@router.get("/{opening_balance_id}", response_model=OpeningBalanceReadOut)
 def get_opening_balance(opening_balance_id: int, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     """获取指定期初余额"""
     opening_balance = crud.get_opening_balance(db, account_id, opening_balance_id)
     move_ids = _journal_move_ids(db, account_id, [opening_balance.id])
-    return _build_ob_out(db, opening_balance, move_ids.get(opening_balance.id))
+    return jsonable_encoder(_build_ob_out(db, opening_balance, move_ids.get(opening_balance.id)))
 
 
-@router.post("/{opening_balance_id}/bind-banks")
+@router.post("/{opening_balance_id}/bind-banks", response_model=OpeningBankBindingOut)
 def bind_opening_bank_allocations(
     opening_balance_id: int,
     data: schemas.OpeningBankBindRequest,

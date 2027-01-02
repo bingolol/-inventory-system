@@ -122,7 +122,7 @@
         </el-form-item>
       </el-form>
       <div class="wb-actions">
-        <el-button type="primary" :loading="translating" :disabled="!importForm.raw_text.trim()"
+        <el-button type="primary" :loading="translating" :disabled="!canParseImport"
           @click="parseImport">解析预览</el-button>
         <span v-if="translated" class="wb-help">
           识别 {{ translated.summary.matched }} 条，未识别 {{ translated.summary.unmatched }} 条
@@ -196,7 +196,7 @@
 
       <template #footer>
         <el-button @click="importVisible = false">取消</el-button>
-        <el-button type="primary" :loading="importing" :disabled="!editItems.length"
+        <el-button type="primary" :loading="importing" :disabled="!canConfirmImport"
           @click="confirmImport">确认导入</el-button>
       </template>
     </el-dialog>
@@ -259,7 +259,7 @@
         <el-button @click="copyDraft">复制正文</el-button>
         <el-button @click="draftVisible = false">取消</el-button>
         <el-button type="primary" :loading="savingDraft"
-          :disabled="!draftForm.title.trim() || !draftForm.body_plain.trim()" @click="saveDraft">
+          :disabled="!canSaveDraft" @click="saveDraft">
           保存草稿
         </el-button>
       </template>
@@ -269,13 +269,16 @@
 
 <script setup>
 import FlowGuidance from './FlowGuidance.vue'
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, shallowRef, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   createReportExplanation, decideReportWarning,
   importReportWarnings, previewReportExplanation, translateReportWarnings,
 } from '../api/reportFill'
 import { handleError } from '../utils/errorHandler'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodeFields, DecodeError } from '../composables/readResource'
+import { createLedgerScope } from '../utils/ledgerScope'
 import {
   CATEGORY_LABELS, CATEGORY_TYPES, COLUMN_LABELS, COLUMN_OPTIONS, DECISION_LABELS,
   SOURCE_LABELS, STATUS_LABELS, STATUS_TYPES, buildRowOptions, checkLabel, copyText,
@@ -302,6 +305,60 @@ const importError = ref('')
 const importForm = reactive({
   source: 'external_tax_page', source_url: '', source_date: '', unit: '元', raw_text: '',
 })
+const authority = createLedgerScope()
+let alive = true, activeParse = null
+const parsedBinding = shallowRef(null)
+function importInput() {
+  return {
+    report_type: props.report?.report_type,
+    period_start: props.report?.period_start,
+    period_end: props.report?.period_end,
+    anchor_key: props.anchorKey,
+    source: importForm.source,
+    source_url: importForm.source_url,
+    source_date: importForm.source_date,
+    unit: importForm.unit,
+    raw_text: importForm.raw_text,
+  }
+}
+const targetKey = () => JSON.stringify([props.report?.report_type, props.report?.period_start,
+  props.report?.period_end, props.anchorKey, props.report?.prepared_fingerprint])
+const importKey = () => JSON.stringify([targetKey(), importInput()])
+const currentImport = binding => alive && binding && importVisible.value &&
+  authority.same(binding.scope) && props.report === binding.report && importKey() === binding.key
+const translation = httpReadResource({
+  // Translation is read-only; the captured input (not a later form) goes to
+  // the exact authorized ledger and report.
+  request: scope => translateReportWarnings(activeParse.input, scope),
+  key: importKey,
+  decode: raw => {
+    const result=decodeFields(raw,{items:'array',unmatched:'array',summary:'object'},{label:'警告解析'})
+    const summary=decodeFields(result.summary,{matched:'number',unmatched:'number'},{label:'警告解析汇总'})
+    if (summary.matched !== result.items.length || summary.unmatched !== result.unmatched.length) {
+      throw new DecodeError('警告解析的行数和汇总不一致，请重新解析')
+    }
+    return result
+  },
+  label: '警告解析',
+})
+function invalidateImportPreview() {
+  activeParse=null
+  translation.invalidate()
+  parsedBinding.value=null
+  translated.value=null
+  editItems.value=[]
+  translating.value=false
+  importError.value=''
+}
+// Any changed raw evidence, source, report snapshot or ledger invalidates the
+// accepted preview immediately. Editing individual reviewed rows is not a
+// change to the input evidence and may still be confirmed.
+watch([importVisible,()=>props.report,importKey,authority.key],invalidateImportPreview,{flush:'sync'})
+onBeforeUnmount(()=>{alive=false;invalidateImportPreview()})
+const canParseImport = computed(()=> importVisible.value && !!props.report &&
+  authority.capture().verified && !!importForm.raw_text?.trim() && !translating.value && !importing.value)
+const canConfirmImport = computed(()=> !!currentImport(parsedBinding.value) &&
+  authority.capture().writable && !translating.value && !importing.value && editItems.value.length>0)
 
 const decisionVisible = ref(false)
 const decisionWarning = ref(null)
@@ -314,6 +371,28 @@ const draftPreview = ref(null)
 const draftOriginalPlain = ref('')
 const savingDraft = ref(false)
 const draftForm = reactive({ title: '', body_plain: '' })
+const draftBinding = shallowRef(null)
+let requestingDraft = null
+const currentDraft = binding => alive && !!binding && binding === requestingDraft &&
+  authority.same(binding.scope) && binding.target === targetKey() &&
+  binding.report === props.report && binding.warnings === props.warnings &&
+  props.warnings.some(row=>row.id===binding.warningId && row.fingerprint===binding.warningFingerprint)
+const canSaveDraft = computed(()=> draftVisible.value && currentDraft(draftBinding.value) &&
+  draftBinding.value.scope.writable && !!draftPreview.value && !savingDraft.value &&
+  !!draftForm.title.trim() && !!draftForm.body_plain.trim())
+function invalidateDraft() {
+  requestingDraft=null
+  draftBinding.value=null
+  draftWarning.value=null
+  draftPreview.value=null
+  draftOriginalPlain.value=''
+  draftForm.title=''
+  draftForm.body_plain=''
+  draftVisible.value=false
+}
+watch([authority.key,targetKey,()=>props.report,()=>props.warnings],invalidateDraft,{flush:'sync'})
+watch(draftVisible, visible=>{if(!visible)invalidateDraft()},{flush:'sync'})
+
 
 const rowOptions = computed(() => buildRowOptions(props.report))
 const filteredWarnings = computed(() => (props.warnings || []).filter(warning => {
@@ -338,36 +417,35 @@ function traceParams(warning) {
 }
 
 function openImport() {
-  importVisible.value = true
-  translated.value = null
-  editItems.value = []
-  importError.value = ''
+  invalidateImportPreview()
   Object.assign(importForm, {
     source: 'external_tax_page', source_url: '', source_date: '', unit: '元', raw_text: '',
   })
+  importVisible.value = true
 }
 
 async function parseImport() {
-  if (!props.report || !importForm.raw_text.trim()) return
+  if (!canParseImport.value) return
+  invalidateImportPreview()
+  const binding = {scope:authority.capture(), report:props.report,
+    target:targetKey(), key:importKey(), input:importInput()}
+  activeParse=binding
   translating.value = true
-  importError.value = ''
   try {
-    translated.value = await translateReportWarnings({
-      report_type: props.report.report_type,
-      period_start: props.report.period_start,
-      period_end: props.report.period_end,
-      anchor_key: props.anchorKey,
-      source: importForm.source,
-      source_url: importForm.source_url,
-      source_date: importForm.source_date,
-      unit: importForm.unit,
-      raw_text: importForm.raw_text,
-    })
-    editItems.value = translated.value.items.map(item => ({ ...item }))
-  } catch (error) {
-    importError.value = handleError(error, { defaultMsg: '解析警告失败，请检查粘贴内容' }).message
+    const accepted=await translation.reload()
+    if (activeParse !== binding || !currentImport(binding)) return
+    if (!accepted) {
+      importError.value=translation.errorMessage.value || '解析警告失败，请检查粘贴内容'
+      return
+    }
+    translated.value=translation.data.value
+    editItems.value=translated.value.items.map(item => ({ ...item }))
+    parsedBinding.value=binding
   } finally {
-    translating.value = false
+    if (activeParse === binding) {
+      activeParse=null
+      translating.value=false
+    }
   }
 }
 
@@ -377,6 +455,7 @@ function applyRowOption(item) {
 }
 
 function addBlankItem() {
+  if (!currentImport(parsedBinding.value) || importing.value) return
   editItems.value.push({
     row_code: '', column_code: 'period_amount', field_label: '',
     current_value: '', expected_value: '', unit: importForm.unit, source_text: '',
@@ -389,20 +468,22 @@ function removeItem(index) {
 }
 
 async function confirmImport() {
-  if (!props.report) return
-  const payload = warningImportPayload(editItems.value, {
-    source: importForm.source,
-    report_type: props.report.report_type,
-    period_start: props.report.period_start,
-    period_end: props.report.period_end,
-    anchor_key: props.anchorKey,
-    source_url: importForm.source_url,
-    source_date: importForm.source_date,
-  })
+  if (!canConfirmImport.value) return
+  const binding=parsedBinding.value
+  const payload = warningImportPayload(editItems.value, binding.input)
   importing.value = true
   importError.value = ''
   try {
-    const result = await importReportWarnings(payload)
+    const result = await importReportWarnings(payload,binding.scope.api)
+    if (!currentImport(binding) || parsedBinding.value !== binding) {
+      // The original request may already have committed. Never mark a new
+      // source/period as imported or close its dialogue from this response.
+      if (alive && authority.same(binding.scope)) {
+        if (targetKey() === binding.target && (result.created?.length || result.duplicates?.length)) emit('changed')
+        ElMessage.warning('原次导入结果请在原属期核对；当前内容须重新解析，不要重复导入。')
+      }
+      return
+    }
     const parts = [`新建 ${result.created.length} 条`, `重复 ${result.duplicates.length} 条`]
     if (result.invalid.length) parts.push(`未导入 ${result.invalid.length} 条`)
     if (result.invalid.length) {
@@ -419,9 +500,12 @@ async function confirmImport() {
     importVisible.value = false
     emit('changed')
   } catch (error) {
-    importError.value = handleError(error, { defaultMsg: '导入警告失败' }).message
+    if (currentImport(binding) && parsedBinding.value === binding)
+      importError.value = handleError(error, { defaultMsg: '导入警告失败' }).message
+    else if (alive && authority.same(binding.scope))
+      ElMessage.warning('原次导入结果待核，请回原属期确认，不要重复导入。')
   } finally {
-    importing.value = false
+    if (alive) importing.value = false
   }
 }
 
@@ -454,24 +538,32 @@ async function submitDecision() {
 }
 
 async function openDraft(warning) {
-  draftWarning.value = warning
-  draftForm.title = ''
-  draftForm.body_plain = ''
-  draftPreview.value = null
+  if(savingDraft.value)return
+  invalidateDraft()
+  const scope=authority.capture()
+  if(!scope.verified || !props.warnings.some(row=>row.id===warning.id))return
+  const binding={scope,target:targetKey(),report:props.report,warnings:props.warnings,warningId:warning.id,warningFingerprint:warning.fingerprint}
+  requestingDraft=binding
+  draftWarning.value=warning
   try {
-    const preview = await previewReportExplanation({ warning_id: warning.id })
-    draftPreview.value = preview
-    draftOriginalPlain.value = preview.body_plain
-    draftForm.title = preview.title
-    draftForm.body_plain = preview.body_plain
-    draftVisible.value = true
+    const raw = await previewReportExplanation({ warning_id: binding.warningId },scope.api)
+    if(!currentDraft(binding))return
+    const preview=decodeFields(raw,{title:'string',body_plain:'string',body_markdown:'string',
+      target_key:'string',rule_ids:'array',source_refs:'array'},{label:'说明草稿预览'})
+    draftBinding.value=binding
+    draftPreview.value=preview
+    draftOriginalPlain.value=preview.body_plain
+    draftForm.title=preview.title
+    draftForm.body_plain=preview.body_plain
+    draftVisible.value=true
   } catch (error) {
-    handleError(error, { defaultMsg: '生成说明草稿失败' })
+    if(currentDraft(binding))handleError(error, { defaultMsg: '生成说明草稿失败' })
   }
 }
 
 async function saveDraft() {
-  if (!draftWarning.value || !draftPreview.value) return
+  if(!canSaveDraft.value)return
+  const binding=draftBinding.value
   savingDraft.value = true
   try {
     await createReportExplanation({
@@ -480,26 +572,29 @@ async function saveDraft() {
       body_markdown: draftForm.body_plain === draftOriginalPlain.value
         ? draftPreview.value.body_markdown : plainToMarkdown(draftForm.body_plain),
       body_plain: draftForm.body_plain,
-      warning_id: draftWarning.value.id,
+      warning_id: binding.warningId,
       rule_ids: draftPreview.value.rule_ids,
       source_refs: draftPreview.value.source_refs,
-    })
+    },binding.scope.api)
+    if(!currentDraft(binding))return
     ElMessage.success('说明草稿已保存（未确认）；请到“说明草稿”页确认')
     draftVisible.value = false
     emit('changed')
   } catch (error) {
-    handleError(error, { defaultMsg: '保存说明草稿失败' })
+    if(currentDraft(binding))handleError(error, { defaultMsg: '保存说明草稿失败' })
   } finally {
     savingDraft.value = false
   }
 }
 
 async function copyDraft() {
+  if(!draftVisible.value || !currentDraft(draftBinding.value))return
+  const binding=draftBinding.value
   try {
     await copyText(draftForm.body_plain)
-    ElMessage.success('已复制说明正文')
+    if(currentDraft(binding))ElMessage.success('已复制说明正文')
   } catch (error) {
-    handleError(error, { defaultMsg: '复制失败' })
+    if(currentDraft(binding))handleError(error, { defaultMsg: '复制失败' })
   }
 }
 </script>

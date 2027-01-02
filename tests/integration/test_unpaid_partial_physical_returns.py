@@ -97,11 +97,35 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
             expected_on_return = order_price - net_amount
             facts=dict(order_id=oid,return_date="2026-09-12",reason="虚构同批实物部分退回，未收亦未付款",
                        items=[dict(product_id=pid,quantity=qty)])
+
+            def pending_tokens():
+                response = client.get("/api/confirm/pending",headers=h)
+                assert response.status_code == 200,response.text
+                return {row["confirm_token"] for row in response.json()["pending"]}
+
+            # Old clients without a fixed original intent must not make an approval
+            # card or a return. Purchase source-fact preview also needs that identity.
+            no_cards = pending_tokens()
+            rejected = await call(tool,dict(facts))
+            assert rejected["ok"] is False and rejected["error"]["code"]=="VALIDATION_ERROR",rejected
+            assert rejected["error"]["data"]["field"]=="idempotency_key",rejected
+            assert rejected["error"]["ai_instruction"].startswith("STOP_RETRYING.")
+            assert "confirm_token" not in rejected and snapshot(docs+money)==before
+            assert pending_tokens()==no_cards
+            if kind=="purchase":
+                rejected_preview=await call(tool,dict(facts,dry_run=True))
+                assert rejected_preview["ok"] is False and rejected_preview["error"]["code"]=="VALIDATION_ERROR",rejected_preview
+                assert rejected_preview["error"]["data"]["field"]=="idempotency_key",rejected_preview
+                assert "confirm_token" not in rejected_preview and pending_tokens()==no_cards
+                assert snapshot(docs+money)==before
+            # Same actual business intent through preview, approval and any retries.
+            facts["idempotency_key"]=f"synthetic-unpaid-original-return-{kind}"
             preview = await good(tool,**facts,dry_run=True)
             assert preview["dry_run"] and snapshot(docs+money)==before
             pending = await call(tool,facts)
-            assert pending["status"]=="pending_confirmation" and snapshot(docs+money)==before
+            assert pending["status"]=="pending_confirmation" and snapshot(docs+money)==before,pending
             token = pending["confirm_token"]
+            assert pending_tokens()==no_cards|{token}
             preapproval = await call(tool,dict(facts,confirm_token=token))
             assert preapproval["status"]=="pending_confirmation" and preapproval["confirm_token"]==token
             assert snapshot(docs+money)==before
@@ -137,10 +161,20 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
             portal=await good(details,order_id=oid)
             assert D(str(portal["order"]["total_price"]))==D(order_price)
             after = snapshot(docs+money)
-            # 旧令牌不能二次放行。新一轮待确认不等于原业务已重放或可以再确认。
+            # 已消费的令牌不授权第二笔；同一稳定键/事实只能读回精确原次。
+            assert result["idempotent_replay"] is False
+            cards_after= pending_tokens()
+            assert token not in cards_after
             again=await call(tool,dict(facts,confirm_token=token))
-            assert again.get("status")=="pending_confirmation" or not again.get("ok"),again
-            assert again.get("confirm_token")!=token and snapshot(docs+money)==after
+            assert again["ok"] is True and again["idempotent_replay"] is True,again
+            assert again["return_receipt"]==result["return_receipt"]
+            assert again["return_receipt"]["return_id"]==ret_id
+            assert "confirm_token" not in again and snapshot(docs+money)==after
+            assert pending_tokens()==cards_after
+            changed=await call(tool,dict(facts,reason="不同实际退货事实",confirm_token=token))
+            assert changed["ok"] is False and changed["error"]["code"]=="DUPLICATE_ENTRY",changed
+            assert "confirm_token" not in changed and pending_tokens()==cards_after
+            assert snapshot(docs+money)==after
             for start, stop, opening, current, closing, adjustment in (
                 ("2026-09-10", "2026-09-11", 0, order_price, order_price, None),
                 ("2026-09-10", "2026-09-12", 0, net_amount, net_amount, expected_on_return),

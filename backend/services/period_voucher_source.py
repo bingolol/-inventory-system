@@ -1,5 +1,7 @@
 """Actual accounting period source identity, separate from any tax declaration."""
+from domain.period_close_accounts import PERIOD_INCOME_CODES, PERIOD_EXPENSE_CODES
 from datetime import date,datetime
+from enums import AccountMoveState
 from errors import BusinessError,ErrorCode
 from models_finance import AccountPeriod,AccountMove,AccountMoveLine,LedgerAccount,AccountPartialReconcile
 from operation_result import EntityType
@@ -70,7 +72,6 @@ def validate_reopen_original(db,ledger_id,period,move,period_id=None):
         raise invalid('正式反月结仅处理尚未申报的明确月度VAT减免原券')
     # No ordinary tax or settlement voucher, cash, inventory, or unrelated
     # account may be disguised as a period-close reversal.
-    from engine_period_close import PeriodCloseEngine
     from account_codes import VAT_SMALL_SCALE,NON_OPERATING_INCOME,PROFIT_FOR_YEAR,PROFIT_DISTRIBUTION
     lines=db.query(AccountMoveLine,LedgerAccount).join(LedgerAccount,LedgerAccount.id==AccountMoveLine.ledger_account_id).filter(
         AccountMoveLine.move_id==move.id,LedgerAccount.ledger_id==ledger_id).all()
@@ -79,7 +80,7 @@ def validate_reopen_original(db,ledger_id,period,move,period_id=None):
         raise invalid('原结转凭证明细或总账归属不完整')
     if move.source_type==EntityType.PERIOD_CLOSE.value:
         allowed=lambda code: code==PROFIT_FOR_YEAR or any(code.startswith(prefix)
-            for prefix in PeriodCloseEngine.INCOME_CODES+PeriodCloseEngine.EXPENSE_CODES)
+            for prefix in PERIOD_INCOME_CODES+PERIOD_EXPENSE_CODES)
         valid=all(allowed(code) for code in codes)
     elif move.source_type==EntityType.YEAR_CLOSE.value:
         valid=len(codes)==2 and set(codes)=={PROFIT_FOR_YEAR,PROFIT_DISTRIBUTION}
@@ -98,7 +99,7 @@ def validate_reopen_original(db,ledger_id,period,move,period_id=None):
     if db.query(AccountPartialReconcile.id).filter(
         (AccountPartialReconcile.debit_move_id.in_(ids))|(AccountPartialReconcile.credit_move_id.in_(ids))).first():
         raise invalid('原期间凭证存在核销关系，需正式核对，禁止暗拆')
-    reversals=db.query(AccountMove).filter_by(reversed_entry_id=move.id,state='posted',is_reversal=True).all()
+    reversals=db.query(AccountMove).filter_by(reversed_entry_id=move.id,state=AccountMoveState.POSTED,is_reversal=True).all()
     if len(reversals)>1 or any(r.ledger_id!=ledger_id or r.date_l1!=end or
             r.source_type!=move.source_type or r.source_id!=move.source_id for r in reversals):
         raise invalid('原期间凭证存在冲红来源或期间冲突')

@@ -14,12 +14,12 @@ pytestmark = pytest.mark.golden
 
 from main import app
 from database import get_db, Base, init_db
-import database, models
-from golden_helpers import make_engine, _get_id
+import database
+from golden_helpers import _get_id
+from test_support.db_builder import make_temp_file_db
 from independent_accounting_engine import calculate, Facts, Purchase, Sale, CashFlow
 from helpers import field
 
-_engine, _SessionLocal = make_engine()
 ACCT_ID = 1
 HEADERS = {"X-Account-ID": str(ACCT_ID), "X-Operator": "user"}
 
@@ -28,38 +28,32 @@ class TestSmallScaleTrade:
 
     @pytest.fixture(autouse=True)
     def setup(self, monkeypatch):
+        _engine, _SessionLocal, _cleanup = make_temp_file_db("golden_005_")
         monkeypatch.setattr(database, '_engine', _engine)
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
-        Base.metadata.create_all(bind=_engine)
         init_db()
         from factories import ensure_default_account
-        db = _SessionLocal()
-        try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            if acc:
-                acc.taxpayer_type_l3 = "small_scale"    # §1.3: 小规模纳税人
-                acc.enable_vat_deduction = False         # §1.3: 不可抵扣
-                db.commit()
-        finally:
-            db.close()
+        with _SessionLocal() as db:
+            ensure_default_account(db, taxpayer_type="small_scale")
         def _get_db():
             db = _SessionLocal()
             try:
                 yield db
             finally:
                 db.close()
-        app.dependency_overrides[get_db] = _get_db
-        yield
-        Base.metadata.drop_all(bind=_engine)
-        app.dependency_overrides.clear()
+        monkeypatch.setitem(app.dependency_overrides, get_db, _get_db)
+        try:
+            yield
+        finally:
+            Base.metadata.drop_all(bind=_engine)
+            _cleanup()
 
     def test_small_scale_buy_sell(self, client):
         c = client
         s = {}
 
         # ═══ L1 业务事实 ═══
-        # 独立假设：小规模纳税人销售货物按 3% 征收率，但系统 enable_vat_deduction=False 时不价税分离
+        # 本用例的合成普票票面税率明确为0，进项不抵扣；不以此证明政策免征已正确计算。
         BANK_OPEN = Decimal("10000")
         QTY = Decimal("10")
         UC = Decimal("100")
@@ -70,7 +64,7 @@ class TestSmallScaleTrade:
         r = c.post("/api/bank-accounts", json={
             "bank_name": "测试银行", "account_number": "62220200001", "balance": 0,
         }, headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
@@ -83,7 +77,7 @@ class TestSmallScaleTrade:
             "tax_payable": 0, "long_term_borrowings": 0,
             "paid_in_capital": float(BANK_OPEN), "retained_earnings": 0,
         }, headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # ── 基础数据 ──
         r = c.post("/api/products", json={
@@ -92,15 +86,15 @@ class TestSmallScaleTrade:
             "unit": "件", "purchase_price": 100, "sale_price": 200,
             "min_stock": 0, "track_inventory": True,
         }, headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         s["product_id"] = _get_id(r, "product")
 
         r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "供应商A"}, headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         s["supplier_id"] = _get_id(r, "supplier")
 
         r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name": "客户A"}, headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         s["customer_id"] = _get_id(r, "customer")
 
         # ═══ Step 1: 进项发票驱动采购10件 §1.3（发票驱动路径，替代已停用的 POST /api/purchases）═══
@@ -111,9 +105,9 @@ class TestSmallScaleTrade:
             "invoice_no": "INV-G05-IN", "direction": "in", "invoice_type": "ordinary",
             "seller_name": "供应商A", "buyer_name": "本公司",
             "amount_with_tax": float(QTY * UC), "tax_rate": 0, "tax_amount": 0,
-            "counterparty_name": "供应商A", "issue_date": "2026-01-05",
+            "counterparty_name": "供应商A", "partner_id": s["supplier_id"], "issue_date": "2026-01-05",
             "business_date": "2026-01-05",
-            "purchase_order_action": "auto_create",
+            "purchase_order_action": "auto_create", "purpose": "resale",
             "payment_method": "company",
             "items": [{"product_id": s["product_id"], "quantity": int(QTY),
                        "unit_price": float(UC), "tax_rate": 0}],
@@ -128,7 +122,7 @@ class TestSmallScaleTrade:
             "related_entity_id": s["purchase_id"], "amount": float(QTY * UC),
             "payment_date": "2026-01-06", "bank_account_id": s["bank_id"],
         }, headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # ═══ Step 2: 销项发票驱动销售5件 §5.1 §7.1（发票驱动路径，替代已停用的 POST /api/sales）═══
         r = c.post("/api/invoices/quick", json={
@@ -138,7 +132,7 @@ class TestSmallScaleTrade:
             "invoice_no": "INV-G05-OUT", "direction": "out", "invoice_type": "ordinary",
             "seller_name": "本公司", "buyer_name": "客户A",
             "amount_with_tax": float(SQTY * UP), "tax_rate": 0, "tax_amount": 0,
-            "counterparty_name": "客户A", "issue_date": "2026-01-10",
+            "counterparty_name": "客户A", "partner_id": s["customer_id"], "issue_date": "2026-01-10",
             "business_date": "2026-01-10",
             "sale_order_action": "auto_create",
             "items": [{"product_id": s["product_id"], "quantity": int(SQTY),
@@ -154,7 +148,7 @@ class TestSmallScaleTrade:
             "related_entity_id": s["sale_id"], "amount": float(SQTY * UP),
             "receipt_date": "2026-01-12", "bank_account_id": s["bank_id"],
         }, headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # ═══ Step 3: 月结 §7.1 §84 ═══
         r = c.post("/api/finance/month-close", json={"period": "2026-01"}, headers=HEADERS)
@@ -174,12 +168,12 @@ class TestSmallScaleTrade:
 
         # ═══ L3 报表 API 验证 ═══
         r = c.get("/api/financial-reports/balance-sheet?date=2026-01-31", headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         bs = r.json()
 
         r = c.get("/api/financial-reports/income-statement"
                   "?start_date=2026-01-01&end_date=2026-01-31", headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         pl = r.json()
 
         tol = Decimal("0.05")

@@ -1,0 +1,82 @@
+{
+  "amount": "0.00",
+  "unit": "元",
+  "period": "2026-07-01~2026-09-30",
+  "statement": "balance_sheet",
+  "statement_label": "资产负债表（会小企01表）",
+  "line": {
+    "code": "BS-4",
+    "label": "应收账款",
+    "row": 4
+  },
+  "column": "end_amount",
+  "formula": "应收账款",
+  "components": [],
+  "difference": {
+    "amount": "0.00",
+    "reason": null
+  },
+  "unexplained_balance": "0.00",
+  "unknowns": [
+    {
+      "code": "no_components",
+      "item": "应收账款",
+      "amount": null,
+      "message": "该报表行有取数键，但本期没有可列示的逐笔组成项；空白或0不代表已经核对"
+    }
+  ],
+  "rules": [
+    {
+      "id": "RULE-PENDING",
+      "requested_ids": [],
+      "title": "规则待补充",
+      "source": "",
+      "source_clause": "",
+      "effective_period": "",
+      "status": "missing",
+      "gap_reason": "知识库没有该报表行的生效规则",
+      "conditions": {},
+      "targets": [],
+      "version": null,
+      "document_no": "",
+      "url": "",
+      "review_date": ""
+    }
+  ],
+  "tax_rule_ids": [],
+  "source_summary": "无逐笔来源",
+  "source_links": [],
+  "comparison": {
+    "current_period": "2026-07-01~2026-09-30",
+    "current_label": "期末",
+    "prior_label": "年初",
+    "readonly": true,
+    "note": "变化解释只读：不改变金额，也不自动生成结论。",
+    "available": true,
+    "basis": "year_start",
+    "basis_label": "期末 vs 年初",
+    "prior_period": "2026-01-01",
+    "current_amount": "0.00",
+    "prior_amount": "0.00",
+    "change_amount": "0.00",
+    "change_direction": "unchanged",
+    "prior_source": "report_snapshot",
+    "prior_source_label": "报表年初列",
+    "prior_version_id": null,
+    "component_changes": [],
+    "component_change_total": null,
+    "unexplained_change": null,
+    "attribution_status": "pending",
+    "attribution_note": "变化归因待补充：本行没有逐笔组成项，无法说明变化由哪些业务造成。",
+    "historical": [],
+    "historical_note": null
+  },
+  "baseline_diff": null,
+  "warnings": [],
+  "explanation_drafts": [],
+  "status": "unknown",
+  "coverage_status": "unknown",
+  "anchor_key": "quarterly:2026-07-01:2026-09-30",
+  "version_id": null,
+  "report_fingerprint": "acf77ad448ff48c3b9c958cc290578bca593c5729890532cec5bc303fd4e771e"
+}

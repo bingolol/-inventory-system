@@ -33,4 +33,4 @@ class FactRecordInput(FactQuery):
     # 取值唯一入口 enums.EvidenceSourceType，校验 pattern 由它派生，不在这里抄值集。
     source_type: str = Field(..., pattern=EVIDENCE_SOURCE_TYPE_PATTERN)
     source_detail: str = Field(default='', max_length=2000)
-    confirmed: bool = True
+    confirmed: bool = Field(..., strict=True, description='是否已经核对确认；必须显式提供，未核对为 false')

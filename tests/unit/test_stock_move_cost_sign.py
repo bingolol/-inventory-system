@@ -72,30 +72,30 @@ def mixed_ledger(seeded):
     db, pid, eng = seeded
     # 1) 采购入库 10 件 @100 → +10 / 1000
     eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9001,
-                move_date=_dt(1))
+                operator="fixture-stock", move_date=_dt(1))
     # 2) 销售出库 4 件 → -4 / 400
-    eng.outbound(ACCOUNT_ID, pid, 4, "sale_order", 9002, move_date=_dt(2))
+    eng.outbound(ACCOUNT_ID, pid, 4, "sale_order", 9002, operator="fixture-stock", move_date=_dt(2))
     # 3) 销售红冲 2 件（override，冲回出库）→ +2 / 200
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", 9002,
-                total_cost_override=Decimal("200"), move_date=_dt(3))
+                operator="fixture-stock", total_cost_override=Decimal("200"), move_date=_dt(3))
     # 4) 采购退货 1 件（override，冲回入库）→ -1 / 100
     eng.reverse(ACCOUNT_ID, pid, 1, Decimal("100"), "purchase_order", 9001,
-                total_cost_override=Decimal("100"), move_date=_dt(4))
+                operator="fixture-stock", total_cost_override=Decimal("100"), move_date=_dt(4))
     # 5) 销售出库 2 件 → -2 / 200
-    eng.outbound(ACCOUNT_ID, pid, 2, "sale_order", 9003, move_date=_dt(5))
+    eng.outbound(ACCOUNT_ID, pid, 2, "sale_order", 9003, operator="fixture-stock", move_date=_dt(5))
     # 6) 销售红冲 1 件（无 override，冲回出库）→ +1 / 100
-    eng.reverse(ACCOUNT_ID, pid, 1, Decimal("100"), "sale_order", 9003, move_date=_dt(6))
+    eng.reverse(ACCOUNT_ID, pid, 1, Decimal("100"), "sale_order", 9003, operator="fixture-stock", move_date=_dt(6))
     # 7) 盘盈入库 3 件 → +3 / 300
     eng.inbound(ACCOUNT_ID, pid, 3, Decimal("100"), "inventory_adjustment", 777,
-                move_date=_dt(7))
+                operator="fixture-stock", move_date=_dt(7))
     # 8) 盘盈冲红（无 override，冲回入库）→ -3 / 300
     eng.reverse(ACCOUNT_ID, pid, 3, Decimal("100"), "inventory_adjustment", 777,
-                move_date=_dt(8))
+                operator="fixture-stock", move_date=_dt(8))
     # 9) 盘亏出库 2 件 → -2 / 200
-    eng.outbound(ACCOUNT_ID, pid, 2, "inventory_adjustment", 888, move_date=_dt(9))
+    eng.outbound(ACCOUNT_ID, pid, 2, "inventory_adjustment", 888, operator="fixture-stock", move_date=_dt(9))
     # 10) 盘亏冲红（无 override，冲回出库）→ +2 / 200
     eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "inventory_adjustment", 888,
-                 move_date=_dt(10))
+                 operator="fixture-stock", move_date=_dt(10))
     db.flush()
     return db, pid, eng
 
@@ -183,8 +183,8 @@ def test_正常流水三处数值不变(seeded):
     """无冲红账本：改动前后逐条数值一致，锁死不误伤正常场景。"""
     db, pid, eng = seeded
     eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9101,
-                move_date=_dt(1))
-    eng.outbound(ACCOUNT_ID, pid, 4, "sale_order", 9102, move_date=_dt(2))
+                operator="fixture-stock", move_date=_dt(1))
+    eng.outbound(ACCOUNT_ID, pid, 4, "sale_order", 9102, operator="fixture-stock", move_date=_dt(2))
     db.flush()
 
     moves = _rows(db)
@@ -219,13 +219,13 @@ def test_零数量带符号流水三处同数(seeded):
     """
     db, pid, eng = seeded
     eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9201,
-                move_date=_dt(1))
+                operator="fixture-stock", move_date=_dt(1))
     # 补票增值（GT-D07 小规模形状：发票 1100 > 采购 1000）→ qty=0、成本 +100
     eng.adjust_value(ACCOUNT_ID, pid, Decimal("100"), "purchase_invoice_supplement",
-                     9202, move_date=_dt(2))
+                     9202, operator="fixture-stock", move_date=_dt(2))
     # 第二张票 950 < 1000 → 冲减 50 → qty=0、成本 −50
     eng.adjust_value(ACCOUNT_ID, pid, Decimal("-50"), "purchase_invoice_supplement",
-                     9203, move_date=_dt(3))
+                     9203, operator="fixture-stock", move_date=_dt(3))
     db.flush()
 
     zero_moves = [m for m in _rows(db) if m.quantity_l1 == 0]
@@ -233,7 +233,7 @@ def test_零数量带符号流水三处同数(seeded):
         ("0", "100.00"), ("0", "-50.00")]
 
     # accessor（唯一 L2 聚合实现）：零数量按带符号成本参与聚合
-    from reports.inventory import stock_components
+    from domain.stock_valuation import stock_components
     aggregates, _ = stock_components(_rows(db))
     assert aggregates[pid] == (Decimal("10"), Decimal("1050.00"))
 
@@ -256,9 +256,9 @@ def test_审计净额判定零数量调整按带符号口径(seeded):
     """
     db, pid, eng = seeded
     eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9301,
-                move_date=_dt(1))
+                operator="fixture-stock", move_date=_dt(1))
     eng.adjust_value(ACCOUNT_ID, pid, Decimal("100"), "inventory_adjustment",
-                     9302, move_date=_dt(2))
+                     9302, operator="fixture-stock", move_date=_dt(2))
     db.add(models.OperationLog(
         account_id=ACCOUNT_ID, operation="adjust", entity_type="inventory",
         entity_id=pid, detail="测试库存价值调整 9302", operator="user",

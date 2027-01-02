@@ -55,11 +55,17 @@ class LedgerBindingMiddleware:
             return
         uid = headers.get(LEDGER_UID_HEADER)
         path_id = account_id_from_path(path)
+        # Every route below /api/accounts/ names a ledger. FastAPI accepts
+        # integer spellings such as +2 and 2.0, so an unrecognized path must
+        # not fall back to the selected header's authority.
+        invalid_account_path = path.startswith("/api/accounts/") and (
+            path_id is None or path.split("/", 4)[3] != str(path_id)
+        )
         offered_revision = headers.get("x-ledger-revision")
         ledger_revision = parse_account_id(offered_revision)
         header_id = parse_account_id(headers.get("X-Account-ID"))
         try:
-            if (header_id is None or (path_id is not None and path_id != header_id)
+            if (invalid_account_path or header_id is None or (path_id is not None and path_id != header_id)
                     or (offered_revision is not None and ledger_revision is None)):
                 raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
             retire = method == "DELETE" and path == f"/api/accounts/{header_id}"

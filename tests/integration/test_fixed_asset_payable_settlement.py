@@ -230,9 +230,26 @@ def test_delete_asset_locked_by_middleware(client, db):
     """固定资产不可删除（系统锁定走处置），垫付明细只能随资产生命周期管理。"""
     asset_id = _create_asset(client, payment_method="private_advance",
                              advancer_name="虚构垫付人")
+    from models import FixedAsset, OperationLog, PersonalAdvance
+    from test_support.auth import TEST_ADMIN_USERNAME
+
+    log = db.query(OperationLog).filter_by(
+        account_id=1, entity_type="fixed_asset", entity_id=asset_id, operation="create",
+    ).one()
+    assert log.operator == TEST_ADMIN_USERNAME
+
+    def snapshot():
+        return {
+            model.__tablename__: db.execute(model.__table__.select().order_by(model.id)).all()
+            for model in (FixedAsset, PersonalAdvance, AccountMove, AccountMoveLine, OperationLog)
+        }
+
+    before = snapshot()
+    db.rollback()
     response = client.delete(f"/api/fixed-assets/{asset_id}", headers=H)
     assert response.status_code == 403, response.text
     assert "READONLY_DATA" in response.text, response.text
+    assert snapshot() == before
 
 
 def test_dispose_keeps_advance_detail_repayable(client, db):

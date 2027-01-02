@@ -198,7 +198,6 @@ doc-type: reference
 |------|------|
 | `_ledger_helpers.py` | `business_lp()` 读业务凭证，`internal_lp()` 读内部结转 |
 | `_snapshot.py` | `LedgerSnapshot` 集中查询层，避免冗余 SQL |
-| `_profit.py` | 累计利润计算（`compute_cumulative_profit`，所得税基数） |
 | `balance_sheet.py` / `income_statement.py` / `cash_flow.py` | 三张报表的查询入口 |
 | `tax_declarations.py` | 增值税/附加税/所得税申报查询 |
 | `fixed_assets.py` / `intangible_assets.py` | 资产查询 |
@@ -211,6 +210,7 @@ doc-type: reference
 | `base.py` | `DomainModel(ABC, Generic[TModel])` 基类 |
 | `money.py` | `Money` 值对象（自动 quantize 2 位，重载运算符） |
 | `inventory_classification.py` | `require_inventory_classification`（库存分类准入校验） |
+| `profit_basis.py` | 损益科目分类与累计税基利润（`compute_cumulative_profit`）；独立核对只共享科目集合 |
 | `sale_order.py` | `SaleOrderDomain` + `SaleOrderLine`（状态机 + 验证） |
 | `product_kind.py` | `ProductLike` / `is_service_product` / `should_track_inventory` / `purchase_account_code` / `sale_cogs_amount`（实体→1405 / 服务→6601） |
 
@@ -236,7 +236,6 @@ doc-type: reference
 | `engine_intangible_asset.py` | `IntangibleAssetEngine(BaseAssetEngine)` | `record_amortization` / `batch_amortize` |
 | `engine_income_tax.py` | `IncomeTaxEngine` | `calculate(account_id, period) -> IncomeTaxResult` |
 | `finance_integration.py` | 函数模块 | `post_journal`（带 `source_model+source_id` 重复防御）/ `reverse_journal` / `post_bank_fee_journal` |
-| `finance_orchestrator.py` | `FinanceOrchestrator` | `record_sale_order_completed` / `reverse_sale_order` / `batch_depreciate` / `close_period` |
 
 #### `reports/` — 声明式报表引擎
 

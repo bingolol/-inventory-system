@@ -12,8 +12,9 @@ from typing import Optional, List
 
 import models
 from models import FixedAsset, FixedAssetDepreciation
+from domain.ledger_sign import signed_by_side
 from errors import BusinessError, ErrorCode
-from enums import ACTIVE_ASSET_STATUSES, FlowBusinessKind, TransactionType
+from enums import AccountMoveState, ACTIVE_ASSET_STATUSES, FlowBusinessKind, TransactionType
 from finance_integration import get_existing_ledger_id, post_journal
 from domain.fixed_asset_disposal import parse_disposal_date, validate_disposal_funding
 from cost_engine import straight_line_depreciation
@@ -21,9 +22,10 @@ from utils.price import quantize
 from lineage import writes, derives, reads
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
-from account_codes import ACCUMULATED_DEPRECIATION, BANK_DEPOSITS, FIXED_ASSETS
+from account_codes import ACCUMULATED_DEPRECIATION, FIXED_ASSETS
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
+from services.fixed_asset_disposal_evidence import read_fixed_asset_disposal_receipt
 
 
 class FixedAssetEngine(BaseAssetEngine):
@@ -111,54 +113,6 @@ class FixedAssetEngine(BaseAssetEngine):
             dep_year == asset.start_date_l1.year and dep_month <= asset.start_date_l1.month
         ))
 
-    @reads(AccountMoveLine.debit_l2)
-    @reads(AccountMoveLine.credit_l2)
-    @reads(models.BankTransaction.amount_l1)
-    @reads(models.BankTransaction.transaction_date_l1)
-    def _existing_disposal_receipt(self, asset_id, amount, disposal_date, bank_account_id):
-        ledger_id = get_existing_ledger_id(self.db, self.account_id)
-        if ledger_id is None:
-            return None
-        moves = self.db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger_id,
-            AccountMove.source_type == EntityType.FIXED_ASSET_DISPOSAL.value,
-            AccountMove.source_id == asset_id,
-            AccountMove.is_reversal.is_(False), AccountMove.state == "posted",
-        ).all()
-        if len(moves) != 1 or moves[0].date_l1 != disposal_date:
-            return None
-        move = moves[0]
-        if self.db.query(AccountMove.id).filter(
-            AccountMove.ledger_id == ledger_id, AccountMove.reversed_entry_id == move.id,
-            AccountMove.is_reversal.is_(True), AccountMove.state == "posted",
-        ).first() is not None:
-            return None
-        lines = self.db.query(AccountMoveLine).join(
-            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
-        ).filter(AccountMoveLine.move_id == move.id, LedgerAccount.ledger_id == ledger_id,
-                 LedgerAccount.code == BANK_DEPOSITS).all()
-        if sum((row.debit_l2 - row.credit_l2 for row in lines), Decimal("0")) != amount:
-            return None
-        txs = self.db.query(models.BankTransaction).filter(
-            models.BankTransaction.account_id == self.account_id,
-            models.BankTransaction.source_type == EntityType.FIXED_ASSET_DISPOSAL.value,
-            models.BankTransaction.source_id == asset_id,
-            models.BankTransaction.is_reversed.is_(False),
-        ).all()
-        if amount == 0:
-            if txs:
-                return None
-            bank_tx_id = None
-        else:
-            if not (len(txs) == 1 and txs[0].bank_account_id == bank_account_id
-                    and txs[0].transaction_type == TransactionType.INFLOW
-                    and txs[0].amount_l1 == amount
-                    and txs[0].transaction_date_l1.date() == disposal_date):
-                return None
-            bank_tx_id = txs[0].id
-        return {"asset_id": asset_id, "voucher_id": move.id,
-                "bank_transaction_id": bank_tx_id, "replayed": True}
-
     def prepare_disposal(self, asset_id, disposal_price, disposal_date, bank_account_id, *, lock=False):
         """One canonical precondition and original-source check; preview has no writes."""
         disposal_date = parse_disposal_date(disposal_date)
@@ -180,7 +134,8 @@ class FixedAssetEngine(BaseAssetEngine):
         if disposal_price > 0:
             BankEngine(self.db, self.account_id).require_account(bank_account_id, lock=lock)
         if asset.status == "报废":
-            previous = self._existing_disposal_receipt(asset_id, disposal_price, disposal_date, bank_account_id)
+            previous = read_fixed_asset_disposal_receipt(
+                self.db, self.account_id, asset_id, disposal_price, disposal_date, bank_account_id)
             if previous is not None:
                 return asset, disposal_price, disposal_date, previous
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -212,7 +167,6 @@ class FixedAssetEngine(BaseAssetEngine):
     def current_depreciation_basis(self, asset, as_of=None):
         """Actual depreciation chain and related posted journal, never card cache."""
         from rules.runtime_checks import require_fixed_asset_cache_matches
-        from domain.ledger_sign import signed_by_side
         from utils.period import period_end_date
         from datetime import date
         ledger_id = get_existing_ledger_id(self.db, self.account_id)
@@ -234,11 +188,11 @@ class FixedAssetEngine(BaseAssetEngine):
                 raise bad()
             original = self.db.query(AccountMove).filter_by(ledger_id=ledger_id,
                 source_type=self.depreciation_source_model, source_id=row.id,
-                state="posted", is_reversal=False).all()
+                state=AccountMoveState.POSTED, is_reversal=False).all()
             if len(original) != 1 or original[0].date_l1 != end or not isinstance(end,date):
                 raise bad()
             move=original[0]
-            if self.db.query(AccountMove.id).filter_by(reversed_entry_id=move.id, state="posted", is_reversal=True).first():
+            if self.db.query(AccountMove.id).filter_by(reversed_entry_id=move.id, state=AccountMoveState.POSTED, is_reversal=True).first():
                 raise bad()
             lines = self.db.query(AccountMoveLine, LedgerAccount).join(
                 LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
@@ -322,7 +276,7 @@ class FixedAssetEngine(BaseAssetEngine):
             # 处置固定资产属于投资活动现金流（CAS 31），分类由引擎按业务事实派生（#216）
             bank_tx = BankEngine(self.db, self.account_id).record_transaction(
                 bank_account_id=bank_account_id,
-                transaction_type="inflow",
+                transaction_type=TransactionType.INFLOW,
                 amount=disposal_price,
                 transaction_date=disposal_date,
                 description=f"固定资产处置款: {asset.name}",

@@ -1,9 +1,11 @@
 """Synthetic actual entrypoint: an archive read is not a new formal export."""
 from tests.factories import create_version,headers
 from tests.fixtures.report_xls_template import build_template
+from tests.fixtures.report_export_preconditions import save_prior_year_for_export
 
 
 def test_saved_report_new_export_rechecks_same_period_gate_but_original_file_is_readable(client,fresh_tables):
+    save_prior_year_for_export(client, headers())
     version=create_version(client)
     version_id=version['id']
     files={'template':('合成模板.xls',build_template())}

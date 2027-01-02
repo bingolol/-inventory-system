@@ -175,16 +175,8 @@ def schema_problems(conn) -> list[str]:
     return problems
 
 
-# 保持调度器/接口使用一个权威入口；惰性导入以避免基础身份与授权策略的模块环。
-def require_authorized_ledger(db, *, account_id, authority=None, write=False, check_write_intent=False):
-    from ledger_authority import require_authorized_ledger as authorize
-    return authorize(db, account_id=account_id, authority=authority, write=write,
-                     check_write_intent=check_write_intent)
 
 
-def require_gl_ledger_owner(db, scope, gl_ledger_id):
-    from ledger_authority import require_gl_ledger_owner as require_owner
-    return require_owner(db, scope, gl_ledger_id)
 
 
 def normal_ledger_filter():
@@ -200,3 +192,9 @@ def retirement_absence_sql(account_alias: str) -> str:
         raise ValueError("unknown account alias")
     return ("NOT EXISTS (SELECT 1 FROM deleted_ledger_identities AS retired "
             f"WHERE retired.account_id={account_alias}.id)")
+
+
+def get_normal_account(db, account_id):
+    """Read the active identity without importing CRUD or authorization orchestration."""
+    from models import Account
+    return db.query(Account).filter(Account.id == account_id, normal_ledger_filter()).first()

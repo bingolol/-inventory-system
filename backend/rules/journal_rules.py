@@ -209,6 +209,9 @@ def enforce_journal_rules(db, move_id: int) -> None:
         # posted lines to the exact original order/voucher and return allocation.
         from services.purchase_return_source import verify_posted_purchase_return_layout
         verify_posted_purchase_return_layout(db, move)
+    if move is not None and move.move_type in (EntityType.INVENTORY_GAIN.value, EntityType.INVENTORY_LOSS.value):
+        from services.inventory_adjustment_source import verify_posted_adjustment_account
+        verify_posted_adjustment_account(db, move)
     violations = check_journal_rule(db, move_id)
     if violations:
         summary = "; ".join(f"[{v.rule_id}] {v.message}" for v in violations)
@@ -469,22 +472,22 @@ def _register_default_rules():
         description="以前年度冲回后结转必须借以前年度损益调整(6901)、贷未分配利润(3004)",
     ))
 
-    # 库存盘亏/盘盈过渡：1901 与 1405 之间的两行镜像
+    # 库存盘亏/盘盈过渡：1901 与实际存货科目之间的两行镜像（运行时核真实来源）
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_LOSS, name="库存盘亏过渡",
         patterns=[
-            AccountPattern(must_have_debit=[PENDING_PROPERTY_GAINS_LOSSES], must_have_credit=[INVENTORY_GOODS],
+            AccountPattern(must_have_debit=[PENDING_PROPERTY_GAINS_LOSSES], must_have_credit=[INVENTORY_GOODS, RAW_MATERIALS],
                            condition="盘亏待审批", must_not_have=[]),
         ],
-        description="盘亏过渡必须借待处理财产损溢(1901)、贷库存商品(1405)",
+        description="盘亏过渡必须借待处理财产损溢(1901)、贷原存货科目(1403/1405)",
     ))
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_GAIN, name="库存盘盈过渡",
         patterns=[
-            AccountPattern(must_have_debit=[INVENTORY_GOODS], must_have_credit=[PENDING_PROPERTY_GAINS_LOSSES],
+            AccountPattern(must_have_debit=[INVENTORY_GOODS, RAW_MATERIALS], must_have_credit=[PENDING_PROPERTY_GAINS_LOSSES],
                            condition="盘盈待审批", must_not_have=[]),
         ],
-        description="盘盈过渡必须借库存商品(1405)、贷待处理财产损溢(1901)",
+        description="盘盈过渡必须借原存货科目(1403/1405)、贷待处理财产损溢(1901)",
     ))
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_LOSS_APPROVED, name="库存盘亏审批转销",

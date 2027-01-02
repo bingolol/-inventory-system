@@ -68,6 +68,8 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
             tax_amount=invoice.tax_amount_l1,
             amount_with_tax=invoice.amount_with_tax_l1,
             counterparty_name=invoice.counterparty_name,
+            seller_name=invoice.seller_name,
+            buyer_name=invoice.buyer_name,
             issue_date=invoice.issue_date_l1,
             pdf_path=invoice.pdf_path,
             certification_status=invoice.certification_status_l3,

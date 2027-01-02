@@ -11,6 +11,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 import models
 from models import Inventory, Product, StockMove
+from crud.base import require_explicit_operator
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils import Q2
@@ -19,6 +20,8 @@ from utils.price import MONEY_QUANT, line_amount_from
 from lineage import writes, derives, reads
 from rules import enforce_rules
 from cost_engine import stock_reversal_cost, weighted_average
+from domain.stock_valuation import stock_move_delta, stock_day_balances, invalid_stock_balance
+from policy.business_date import as_business_date
 
 
 class InventoryEngine:
@@ -92,7 +95,7 @@ class InventoryEngine:
     @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
     def inbound(self, account_id: int, product_id: int, quantity: int,
                 unit_price: Decimal, source_type: str, source_id: int,
-                operator: str = "user",
+                operator: str,
                 move_date: datetime = None,
                 force: bool = False, adjustment_identity=None) -> dict:
         """采购入库/调整入库
@@ -102,6 +105,7 @@ class InventoryEngine:
 
         返回: {"product_id", "quantity", "total_cost", "tax_amount", "total_amount"}
         """
+        require_explicit_operator(operator)
         product = self._get_product(account_id, product_id)
         if not product.track_inventory_l3:
             return {"product_id": product_id, "quantity": quantity,
@@ -130,30 +134,40 @@ class InventoryEngine:
                     "total_cost": total_cost, "tax_amount": tax_amount,
                     "total_amount": total_amount}
 
+        move_date = move_date or self._get_move_date(source_type, source_id)
         inv = self.db.query(models.Inventory).filter(
             models.Inventory.account_id == account_id,
             models.Inventory.product_id == product_id,
         ).with_for_update().first()
+        moves = self._stock_moves(account_id, product_id)
+        old_qty, old_value, _ = self._current_pool(account_id, product_id, moves)
+        dated, has_later = self._require_dated_change(
+            product, move_date, moves, new_qty, total_cost, "入库",
+        )
         if not inv:
             inv = models.Inventory(account_id=account_id, product_id=product_id, quantity_l4=0)
             self.db.add(inv)
             self.db.flush()
 
-        old_qty = Decimal(str(inv.quantity_l4))
-        old_value = Decimal(str(inv.total_value_l4))
-
         self._require_absorbable_empty_pool(product, old_qty, old_value, "入库")
         avg_cost = weighted_average(old_qty + new_qty, old_value + total_cost)
+        move_average = avg_cost
+        if has_later:
+            day = as_business_date(move_date)
+            dated_qty, dated_value, _ = self._movement_pool(
+                [move for move_day, move in dated if move_day <= day], product_id,
+            )
+            move_average = weighted_average(dated_qty + new_qty, dated_value + total_cost)
 
         move = models.StockMove(
             product_id=product_id,
             account_id=account_id,
             quantity_l1=new_qty,
-            unit_cost_l2=avg_cost,
+            unit_cost_l2=move_average,
             total_cost_l2=total_cost,
             source_type=source_type,
             source_id=source_id,
-            move_date_l1=move_date or self._get_move_date(source_type, source_id),
+            move_date_l1=move_date,
             **self._adjustment_identity_fields(source_type,adjustment_identity),
         )
         self.db.add(move)
@@ -179,15 +193,16 @@ class InventoryEngine:
     @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
     def adjust_value(self, account_id: int, product_id: int, delta_value: Decimal,
                      source_type: str, source_id: int,
-                     operator: str = "user",
+                     operator: str,
                      move_date: datetime = None) -> Decimal:
         """纯价值调整（数量不变），用于补票价税分离等只改存货成本的事件（GT-D07）。
 
         StockMove 的常规约定是「方向只由 quantity 符号表达、金额取绝对值」；
         本方法是唯一例外：quantity_l1=0，total_cost_l2 带符号（正=增值、负=减值），
-        reports.inventory.stock_components 对零数量流水按带符号成本聚合。
+        domain.stock_valuation.stock_components 对零数量流水按带符号成本聚合。
         调整后账面价值为负直接拒绝，不让缓存出现负资产。
         """
+        require_explicit_operator(operator)
         delta_value = Decimal(str(delta_value)).quantize(Q2, rounding=ROUND_HALF_UP)
         product = self._get_product(account_id, product_id)
         if not product.track_inventory_l3 or delta_value == 0:
@@ -221,9 +236,14 @@ class InventoryEngine:
                 data={"field": missing, "field_label": "存货账面价值/数量",
                       "product_id": product_id},
             )
-        old_value = Decimal(str(inv.total_value_l4))
+        move_date = move_date or self._get_move_date(source_type, source_id)
+        moves = self._stock_moves(account_id, product_id)
+        quantity, old_value, _ = self._current_pool(account_id, product_id, moves)
+        dated, has_later = self._require_dated_change(
+            product, move_date, moves, Decimal("0"), delta_value, "价值调整",
+        )
         new_value = old_value + delta_value
-        if new_value < 0:
+        if invalid_stock_balance(quantity, new_value):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": (
@@ -231,15 +251,20 @@ class InventoryEngine:
                     "补票成本调整会让存货出现负值；请先核对出库/退货时点"
                 )},
             )
-        quantity = Decimal(str(inv.quantity_l4))
-        average_cost = ((new_value / quantity).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
-                        if quantity > 0 else Decimal("0"))
+        average_cost = weighted_average(quantity, new_value)
+        move_average = average_cost
+        if has_later:
+            day = as_business_date(move_date)
+            dated_qty, dated_value, _ = self._movement_pool(
+                [move for move_day, move in dated if move_day <= day], product_id,
+            )
+            move_average = weighted_average(dated_qty, dated_value + delta_value)
 
         self.db.add(models.StockMove(
             product_id=product_id,
             account_id=account_id,
             quantity_l1=Decimal("0"),
-            unit_cost_l2=average_cost,
+            unit_cost_l2=move_average,
             total_cost_l2=delta_value,
             source_type=source_type,
             source_id=source_id,
@@ -270,7 +295,7 @@ class InventoryEngine:
     @reads(Product.track_inventory_l3)
     def outbound(self, account_id: int, product_id: int, quantity: int,
                  source_type: str, source_id: int,
-                 operator: str = "user",
+                 operator: str,
                  move_date: datetime = None, adjustment_identity=None) -> Decimal:
         """销售出库/调整出库
 
@@ -279,6 +304,7 @@ class InventoryEngine:
         3. 更新 Inventory 缓存
         4. 返回 unit_cost（用于 COGS 计算）
         """
+        require_explicit_operator(operator)
         product = self._get_product(account_id, product_id)
         if not product.track_inventory_l3:
             return Decimal("0")
@@ -301,17 +327,20 @@ class InventoryEngine:
     @writes(StockMove.move_date_l1)
     @derives(Inventory.quantity_l4, from_fields=[StockMove.quantity_l1])
     @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
+    @derives(Inventory.average_cost_l4, from_fields=[StockMove.quantity_l1, StockMove.total_cost_l2])
     def _record_outbound(self, account_id: int, product_id: int, quantity: int,
                          source_type: str, source_id: int,
-                         operator: str = "user",
+                         operator: str,
                          move_date: datetime = None, adjustment_identity=None) -> Decimal:
         """执行出库写操作（无幂等检查，被 outbound / force_outbound 共用）"""
+        require_explicit_operator(operator)
         product = self._get_product(account_id, product_id)
         if not product.track_inventory_l3:
             return Decimal("0")
 
+        move_date = move_date or self._get_move_date(source_type, source_id)
         inv, unit_cost, out_qty, out_cost, book_value, remaining_qty, cost_basis = self.prepare_outbound_cost(
-            account_id, product, quantity)
+            account_id, product, quantity, move_date=move_date)
 
         move = models.StockMove(
             product_id=product_id,
@@ -321,7 +350,7 @@ class InventoryEngine:
             total_cost_l2=out_cost,
             source_type=source_type,
             source_id=source_id,
-            move_date_l1=move_date or self._get_move_date(source_type, source_id),
+            move_date_l1=move_date,
             cost_basis_json=cost_basis,
             **self._adjustment_identity_fields(source_type,adjustment_identity),
         )
@@ -333,6 +362,8 @@ class InventoryEngine:
             inv.average_cost_l4 = Decimal("0")
         else:
             inv.total_value_l4 = (book_value - out_cost).quantize(Q2, rounding=ROUND_HALF_UP)
+            if cost_basis and cost_basis["rule"] == "dated_outbound":
+                inv.average_cost_l4 = Decimal(cost_basis["average_cost"])
         self.db.flush()
 
         # AS-03 库存账面价值一致性校验(Inventory.total_value == Σ StockMove.total_cost)
@@ -350,66 +381,116 @@ class InventoryEngine:
         return {"adjustment_request_key":key,"adjustment_request_fingerprint":fingerprint,
                 "adjustment_target_quantity":target,"adjustment_approved_requested":approved}
 
+    def _stock_moves(self, account_id, product_id):
+        self._get_product(account_id, product_id)
+        return self.db.query(StockMove).filter_by(
+            account_id=account_id, product_id=product_id).order_by(StockMove.id).all()
+
     @reads(StockMove.quantity_l1)
     @reads(StockMove.total_cost_l2)
-    def current_cost_basis(self, account_id, product_id):
-        """Actual posted movement sequence; current cache is a check, never an input.
-
-        Reconstruct the existing moving-average update semantics in physical
-        append order: an ordinary outbound retains the preceding average, an
-        inbound/value adjustment/reversal updates the weighted pool. A new,
-        proven empty product has known zero quantity, value and cost.
-        """
-        from reports.inventory import stock_components
-        from rules.runtime_checks import require_inventory_cache_matches
-        self._get_product(account_id, product_id)
-        moves = self.db.query(StockMove).filter_by(
-            account_id=account_id, product_id=product_id).order_by(StockMove.id).all()
+    @reads(StockMove.move_date_l1)
+    def _movement_pool(self, moves, product_id):
+        """Replay the existing locked moving-average append convention."""
         quantity = value = average = Decimal("0")
+        latest_day = None
         for move in moves:
             if move.quantity_l1 is None or move.total_cost_l2 is None or not move.source_type:
                 raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                     data={"field_label": f"商品 #{product_id} 原库存流水 {move.id} 数量/成本/来源"})
-            # The same canonical signed movement aggregation as inventory reports.
-            aggregates, _ = stock_components([move])
-            delta_qty, delta_value = aggregates[product_id]
+            delta_qty, delta_value = stock_move_delta(move)
             quantity += delta_qty
             value += delta_value
-            if quantity < 0 or value < 0 or (quantity == 0 and value != 0):
+            if invalid_stock_balance(quantity, value):
                 raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
                     data={"details": f"商品 #{product_id} 原流水 #{move.id} 存在负数或零数量残值，需先核对原库存成本"})
+            day = as_business_date(move.move_date_l1) if move.move_date_l1 is not None else None
+            inserted_before_existing_day = day is not None and latest_day is not None and day < latest_day
             if quantity == 0:
                 average = Decimal("0")
-            elif delta_qty >= 0 or move.source_type.endswith("_reversal"):
+            elif delta_qty >= 0 or move.source_type.endswith("_reversal") or inserted_before_existing_day:
                 average = weighted_average(quantity, value)
+            if day is not None and (latest_day is None or day > latest_day):
+                latest_day = day
+        return quantity, value, average
+
+    def _current_pool(self, account_id, product_id, moves):
+        from rules.runtime_checks import require_inventory_cache_matches
+        quantity, value, average = self._movement_pool(moves, product_id)
         require_inventory_cache_matches(self.db, account_id, product_id,
             quantity=quantity, value=value, average=average, has_history=bool(moves))
         return quantity, value, average
 
-    def prepare_outbound_cost(self, account_id, product, quantity):
-        """Shared L1/L2 source for impact planning and actual outbound."""
-        product_id = product.id
-        inv = self.db.query(Inventory).filter_by(
-            account_id=account_id, product_id=product_id).with_for_update().one_or_none()
-        if inv is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": f"商品 {product.name} 无库存记录"})
-        current_qty, book_value, unit_cost = self.current_cost_basis(account_id, product_id)
-        requested = Decimal(str(quantity))
-        if (not requested.is_finite() or requested<=0 or requested!=requested.to_integral_value()
-                or not current_qty.is_finite() or current_qty!=current_qty.to_integral_value()):
+    def current_cost_basis(self, account_id, product_id):
+        """Actual movement sequence; current cache is a check, never an input."""
+        return self._current_pool(account_id, product_id, self._stock_moves(account_id, product_id))
+
+    @reads(StockMove.move_date_l1)
+    def _dated_rows(self, moves, product_id):
+        """Actual same-book movement dates, never registration time or today."""
+        rows = []
+        for move in moves:
+            if move.move_date_l1 is None:
+                raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field_label": f"商品 #{product_id} 原库存流水 #{move.id} 的业务日期"})
+            rows.append((as_business_date(move.move_date_l1), move))
+        return rows
+
+    def _require_dated_change(self, product, move_date, moves, quantity_delta,
+                              value_delta, action, *, dated=None):
+        """Permit backdating only when later facts have fixed source amounts.
+
+        Later outflows, reversals and adjustments depend on the old cost pool.
+        They must not be silently repriced by inserting an earlier movement.
+        """
+        day = as_business_date(move_date)
+        if dated is None:
+            dated = self._dated_rows(moves, product.id)
+        later = [move for move_day, move in dated if move_day > day]
+
+        def invalid(details):
+            return BusinessError(
+                code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                data={"product_id": product.id, "business_date": day.isoformat(), "action": action,
+                      "details": details},
+                ai_instruction="STOP_RETRYING. 核对实际业务日期及后续已记成本；不修改原日期或自动重算历史。")
+
+        if later and any(move.source_type != EntityType.PURCHASE_ORDER.value
+               or move.quantity_l1 is None or move.quantity_l1 <= 0
+               or move.total_cost_l2 is None for move in later):
+            raise invalid(f"商品 {product.name} 在业务日期 {day} 后已有非单纯采购入库的库存事实，"
+                          "无法证明本次操作不改变其已记成本；请先核对并走正式历史更正。")
+        deltas = [(move_day, *stock_move_delta(move)) for move_day, move in dated]
+        deltas.append((day, quantity_delta, value_delta))
+        for balance_day, qty, value in stock_day_balances(deltas):
+            if not invalid_stock_balance(qty, value):
+                continue
+            # Preserve the original precise residual proof when today's
+            # operation itself would leave an empty pool with a book value.
+            # Earlier bad balances or any later facts still hit the temporal
+            # guard; this only makes the existing rejection more informative.
+            if not later and balance_day == day:
+                self._require_absorbable_empty_pool(product, qty, value, action)
+            raise invalid(f"商品 {product.name} 本次回填后的历史库存存在负量、负值或零数量残值，未记账。")
+        # Even a current-day change must not leave a negative value with
+        # positive quantity. A one-cent tolerance in a higher-level guard is
+        # not permission to create an impossible physical inventory balance.
+        return dated, bool(later)
+
+    def require_current_stocktake_date(self, account_id, product_id, day):
+        """An absolute count cannot silently use stock after its observation day."""
+        dated = self._dated_rows(self._stock_moves(account_id, product_id), product_id)
+        if any(move_day > day for move_day, _ in dated):
             raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
-                data={"details": f"商品 {product.name} 实际库存和出库数量必须为可核实整数，不截断数量"})
-        if current_qty < requested:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": f"库存不足: {product.name} 当前库存{current_qty}, 需要出库{quantity}"})
-        out_qty = requested
-        computed_cost = line_amount_from(out_qty, unit_cost)
+                data={"details": f"商品 #{product_id} 盘点日期 {day} 后已有库存流水，"
+                                 "不能以今天的库存和成本反推原盘点差额。请核对历史盘点及其后原始业务。"},
+                ai_instruction="STOP_RETRYING. 保留实际盘点日期及原流水，不自动修改日期或重算已记成本。")
+
+    @staticmethod
+    def _outbound_terms(current_qty, book_value, unit_cost, requested):
+        """Same tail/cap convention for the current and dated source pools."""
+        computed_cost = line_amount_from(requested, unit_cost)
         book_value = book_value.quantize(Q2, rounding=ROUND_HALF_UP)
-        # The inventory cache's real model column is SQLite INTEGER.
-        remaining_qty = int(current_qty - out_qty)
-        # 清空库存时按剩余可结转成本结转，消除分批出库累计的舍入尾差；
-        # 未清空但按均价计算的金额已超过账面余值时，以账面余值为上限，库存余值不为负。
+        remaining_qty = int(current_qty - requested)
         if remaining_qty == 0:
             out_cost = book_value
             rule = "last_outbound_remaining_value"
@@ -420,7 +501,7 @@ class InventoryEngine:
         if out_cost != computed_cost:
             cost_basis = {
                 "rule": rule,
-                "quantity": str(out_qty),
+                "quantity": str(requested),
                 "average_cost": str(unit_cost),
                 "computed_cost": str(computed_cost),
                 "remaining_value": str(book_value),
@@ -428,15 +509,83 @@ class InventoryEngine:
                 "rounding_tail": str((out_cost - computed_cost).quantize(Q2, rounding=ROUND_HALF_UP)),
                 "rounding": "ROUND_HALF_UP/0.01",
             }
-            # 单价保留六位，销售凭证和整行冲回都取实际结转金额。
-            if out_qty > 0:
-                unit_cost = (out_cost / out_qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
+            if requested > 0:
+                unit_cost = (out_cost / requested).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
+        return unit_cost, out_cost, book_value, remaining_qty, cost_basis
 
-        return inv, unit_cost, out_qty, out_cost, book_value, remaining_qty, cost_basis
+    def _safe_dated_outbound(self, product, requested, move_date, moves, book_value, remaining_qty):
+        """Do not borrow later inventory or alter already recorded cost chains.
+
+        Only a provably compatible insertion before subsequent fixed-price
+        purchase receipts is admitted; later dependent outflows, returns and
+        value adjustments require explicit historical correction, not rewrites.
+        """
+        day = as_business_date(move_date)
+        dated = self._dated_rows(moves, product.id)
+        later = [move for move_day, move in dated if move_day > day]
+        if not later:
+            return None
+        earlier = [move for move_day, move in dated if move_day <= day]
+        dated_qty, dated_value, dated_average = self._movement_pool(earlier, product.id)
+
+        def invalid(details):
+            return BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                data={"product_id": product.id, "business_date": day.isoformat(),
+                      "details": details},
+                ai_instruction="STOP_RETRYING. 核对实际业务日期、当日库存和后续已记成本；不借用未来库存，不改原日期重试。")
+
+        if dated_qty != dated_qty.to_integral_value():
+            raise invalid(f"商品 {product.name} 在业务日期 {day} 的库存数量不是可核实整数。")
+        if dated_qty < requested:
+            raise invalid(f"商品 {product.name} 在业务日期 {day} 仅有 {dated_qty} 件库存，"
+                          f"本次需 {requested} 件；不能借用后来入库。")
+        dated_unit, dated_cost, _, _, rounding_basis = self._outbound_terms(
+            dated_qty, dated_value, dated_average, requested)
+        self._require_dated_change(
+            product, move_date, moves, -requested, -dated_cost, "出库", dated=dated,
+        )
+        # Later purchases have fixed source amounts. They do not need rewriting;
+        # the final pool must be recalculated after the historical outbound.
+        resulting_average = weighted_average(Decimal(remaining_qty), book_value - dated_cost)
+        basis = {
+            "rule": "dated_outbound",
+            "business_date": day.isoformat(),
+            "dated_average_cost": str(dated_average),
+            "booked_cost": str(dated_cost),
+            "average_cost": str(resulting_average),
+        }
+        if rounding_basis:
+            basis["dated_rounding_basis"] = rounding_basis
+        return dated_unit, dated_cost, basis
+
+    def prepare_outbound_cost(self, account_id, product, quantity, *, move_date):
+        """Shared actual date and L1/L2 cost source for planning and posting."""
+        product_id = product.id
+        inv = self.db.query(Inventory).filter_by(
+            account_id=account_id, product_id=product_id).with_for_update().one_or_none()
+        if inv is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": f"商品 {product.name} 无库存记录"})
+        moves = self._stock_moves(account_id, product_id)
+        current_qty, book_value, current_average = self._current_pool(account_id, product_id, moves)
+        requested = Decimal(str(quantity))
+        if (not requested.is_finite() or requested<=0 or requested!=requested.to_integral_value()
+                or not current_qty.is_finite() or current_qty!=current_qty.to_integral_value()):
+            raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                data={"details": f"商品 {product.name} 实际库存和出库数量必须为可核实整数，不截断数量"})
+        if current_qty < requested:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": f"库存不足: {product.name} 当前库存{current_qty}, 需要出库{quantity}"})
+        unit_cost, out_cost, book_value, remaining_qty, cost_basis = self._outbound_terms(
+            current_qty, book_value, current_average, requested)
+        dated = self._safe_dated_outbound(product, requested, move_date, moves, book_value, remaining_qty)
+        if dated is not None:
+            unit_cost, out_cost, cost_basis = dated
+        return inv, unit_cost, requested, out_cost, book_value, remaining_qty, cost_basis
 
     def force_outbound(self, account_id: int, product_id: int, quantity: int,
                        source_type: str, source_id: int,
-                       operator: str = "user",
+                       operator: str,
                        move_date: datetime = None) -> Decimal:
         """强制出库（跳过幂等检查），用于 RestoreOrderHandler / 明细更新重建等场景。
 
@@ -452,7 +601,7 @@ class InventoryEngine:
 
     def force_inbound(self, account_id: int, product_id: int, quantity: int,
                       unit_price: Decimal, source_type: str, source_id: int,
-                      operator: str = "user",
+                      operator: str,
                       move_date: datetime = None) -> dict:
         """强制入库（跳过幂等检查），用于订单恢复/明细全量替换后重建库存流水
 
@@ -475,7 +624,7 @@ class InventoryEngine:
     @reads(StockMove.total_cost_l2)
     def reverse(self, account_id: int, product_id: int, quantity: int,
                 unit_cost: Decimal, source_type: str, source_id: int,
-                operator: str = "user",
+                operator: str,
                 source_id_override: Optional[int] = None,
                 force: bool = False,
                 move_date: Optional[datetime] = None,
@@ -496,6 +645,7 @@ class InventoryEngine:
         幂等键 = (source_type_reversal, actual_sid, product_id, cause_source_type, cause_source_id)：
         起因来源不同即为两次独立冲红，互不拦（不同单据表主键取值域重叠，仅靠前三项会撞键）。
         """
+        require_explicit_operator(operator)
         if (cause_source_type is None) != (cause_source_id is None):
             provided = "cause_source_type" if cause_source_type is not None else "cause_source_id"
             missing = "cause_source_id" if cause_source_type is not None else "cause_source_type"
@@ -549,6 +699,18 @@ class InventoryEngine:
             rev_cost = abs(Decimal(str(total_cost_override))).quantize(Q2, rounding=ROUND_HALF_UP)
             if rev_qty != 0:
                 effective_unit_cost = (rev_cost / rev_qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
+        move_date = move_date or self._get_move_date(source_type, source_id)
+        if original.move_date_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field_label": f"商品 #{product_id} 原库存流水 #{original.id} 的业务日期"},
+            )
+        if as_business_date(move_date) < as_business_date(original.move_date_l1):
+            raise BusinessError(
+                code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                data={"product_id": product_id, "business_date": as_business_date(move_date).isoformat(),
+                      "details": "库存冲红日期不能早于原库存流水的业务日期。"},
+            )
         move = models.StockMove(
             product_id=product_id,
             account_id=account_id,
@@ -560,7 +722,7 @@ class InventoryEngine:
             ref_source_id=source_id if source_id_override is not None else None,
             cause_source_type=cause_source_type,
             cause_source_id=cause_source_id,
-            move_date_l1=move_date or self._get_move_date(source_type, source_id),
+            move_date_l1=move_date,
         )
 
         inv = self.db.query(models.Inventory).filter(
@@ -576,18 +738,20 @@ class InventoryEngine:
                 data={"product_id": product_id},
             )
 
-        old_qty = Decimal(str(inv.quantity_l4))
-        old_value = Decimal(str(inv.total_value_l4))
+        moves = self._stock_moves(account_id, product_id)
+        old_qty, old_value, _ = self._current_pool(account_id, product_id, moves)
+        if is_inbound and old_qty < rev_qty:
+            raise BusinessError(
+                code=ErrorCode.INVENTORY_INSUFFICIENT,
+                message=f"库存不足，无法退货。商品: {product.name}，当前库存: {old_qty}，退货数量: {rev_qty}",
+                data={"required": float(rev_qty), "current": float(old_qty)},
+            )
+        self._require_dated_change(
+            product, move_date, moves, rev_qty * sign, rev_cost * sign, "冲红",
+        )
 
         if is_inbound:
             # 采购入库反向 = 采购退货 → 库存减少
-            # 库存不足时拒绝（避免库存负数，符合会计实务）
-            if old_qty < rev_qty:
-                raise BusinessError(
-                    code=ErrorCode.INVENTORY_INSUFFICIENT,
-                    message=f"库存不足，无法退货。商品: {product.name}，当前库存: {old_qty}，退货数量: {rev_qty}",
-                    data={"required": float(rev_qty), "current": float(old_qty)},
-                )
             self._require_absorbable_empty_pool(
                 product, old_qty - rev_qty, old_value - rev_cost, "冲回采购库存",
             )

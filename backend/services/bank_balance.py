@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -29,8 +29,10 @@ from enums import (
     TransactionType,
 )
 from lineage import reads
+from errors import BusinessError, ErrorCode
 from models import BankTransaction
 from models_bank import BankStatement, BankStatementLine
+from services.bank_statement_source import statement_usable, statement_self_consistent
 from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 
@@ -95,44 +97,23 @@ class BankBalanceView:
 
 def _signed_amount(tx: BankTransaction) -> Decimal:
     """资金事件视图下的带符号发生额：流入为正、流出为负，镜像按它自己的方向算。"""
-    amount = to_decimal(tx.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+    try:
+        amount = Decimal(str(tx.amount_l1))
+    except (InvalidOperation, ValueError, TypeError):
+        amount = None
+    if (tx.transaction_type not in (TransactionType.INFLOW, TransactionType.OUTFLOW)
+            or amount is None or not amount.is_finite() or amount <= 0):
+        raise BusinessError(
+            code=ErrorCode.DATA_INTEGRITY_ERROR,
+            data={"details": "该银行账户存在方向或金额无法核实的流水；请核对原始依据，不能计算余额或收支合计。"},
+        )
+    amount = amount.quantize(Q2, rounding=ROUND_HALF_UP)
     return amount if tx.transaction_type == TransactionType.INFLOW else -amount
 
 
 def _order_key(tx: BankTransaction):
     # created_at 为空的存量行没有录入时间可依，退回账内编号（同为插入顺序）
     return (tx.transaction_date_l1, tx.created_at or datetime.min, tx.id)
-
-
-def _usable(statement: BankStatement) -> bool:
-    """依据齐全且已确认才算观察点；存量无依据行不当锚点，也不编造依据。"""
-    return (
-        statement.basis_source_type in EVIDENCE_SOURCE_TYPE_LABELS
-        and bool((statement.basis_source_detail or "").strip())
-        and statement.basis_confirmed is True
-        and (statement.opening_balance_l1 is not None
-             or statement.closing_balance_l1 is not None)
-    )
-
-
-def _self_consistent(db: Session, statement: BankStatement) -> bool:
-    """对账单自身平不平：两端都给了且录了逐行时，期初+Σ发生额必须等于期末。
-
-    只有对账单自己的行参与这个恒等式；账内流水与对账单的差额是未达账项，
-    由银行调节表回答，不在这里当缺陷。
-    """
-    if statement.opening_balance_l1 is None or statement.closing_balance_l1 is None:
-        return True
-    lines = db.query(BankStatementLine.amount_l1).filter(
-        BankStatementLine.statement_id == statement.id,
-    ).all()
-    if not lines:
-        return True
-    total = to_decimal(statement.opening_balance_l1)
-    for (amount,) in lines:
-        total += to_decimal(amount)
-    return total.quantize(Q2, rounding=ROUND_HALF_UP) == to_decimal(
-        statement.closing_balance_l1).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _prior_count(txs: list[BankTransaction], basis: BalanceBasis) -> int:
@@ -164,35 +145,6 @@ def _unknown(status: str, reason: str) -> BankBalanceView:
     return BankBalanceView(status=status, reason=reason, balances={}, basis=None)
 
 
-# 余额四字段由计算结果填，其余字段按 schema 自己的别名从流水行取，不在这里手抄第二份映射
-_BALANCE_FIELDS = frozenset({
-    "balance_after", "balance_status", "balance_basis", "balance_order_basis",
-})
-
-
-def transaction_payload(db: Session, account_id: int, tx: BankTransaction,
-                        view: Optional[BankBalanceView] = None,
-                        authority: Optional[dict] = None) -> dict:
-    """银行流水响应载荷的唯一装配入口：列表与创建后共用，余额不透传录入顺序缓存。
-
-    传入 view 可复用整页一次算好的结果；不传就按该流水所属账户现算。
-    最终的 schema 校验留在出口层（routers/commands），序列化失败仍走语义化出口。
-    """
-    from schemas.bank import BankTransactionOut
-
-    if view is None:
-        view = compute_bank_balances(db, account_id, tx.bank_account_id)
-    data = {name: getattr(tx, field.validation_alias or name)
-            for name, field in BankTransactionOut.model_fields.items()
-            if name not in _BALANCE_FIELDS and name != "source_authority"}
-    data.update(view.row_fields(tx.id))
-    if authority is None:
-        from services.bank_source import resolve_bank_sources
-        authority = resolve_bank_sources(db, account_id, [tx])[tx.id]
-    data["source_authority"] = authority
-    return data
-
-
 @reads(BankTransaction.amount_l1)
 @reads(BankTransaction.transaction_date_l1)
 @reads(BankStatement.opening_balance_l1)
@@ -211,11 +163,16 @@ def compute_bank_balances(db: Session, account_id: int, bank_account_id: int) ->
         key=_order_key,
     )
 
+    # Validate all source facts even without a usable balance anchor and before a
+    # paged caller can publish a partial or misleading inflow/outflow summary.
+    for tx in txs:
+        _signed_amount(tx)
+
     statements = db.query(BankStatement).filter(
         BankStatement.account_id == account_id,
         BankStatement.bank_account_id == bank_account_id,
     ).order_by(BankStatement.period_end.desc(), BankStatement.id.desc()).all()
-    candidates = [s for s in statements if _usable(s)]
+    candidates = [s for s in statements if statement_usable(s)]
     if not candidates:
         return _unknown(
             BankBalanceStatus.NO_BASIS,
@@ -225,7 +182,7 @@ def compute_bank_balances(db: Session, account_id: int, bank_account_id: int) ->
 
     bases: list[BalanceBasis] = []
     for statement in candidates:
-        if not _self_consistent(db, statement):
+        if not statement_self_consistent(db, statement):
             return _unknown(
                 BankBalanceStatus.BASIS_INCONSISTENT,
                 f"对账单 #{statement.id} 自身不平：期初余额加逐行发生额不等于期末余额，"

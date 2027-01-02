@@ -4,6 +4,7 @@ Bank statement observations, balance caches and the reconciliation engine's
 computed book amounts are never substituted for the independent expectation.
 The only shared contract with those reads is persisted source ownership.
 """
+from domain.ledger_sign import signed_by_side
 from utils.price import ROUND_HALF_UP
 from collections import Counter,defaultdict
 from decimal import Decimal
@@ -11,8 +12,7 @@ from decimal import Decimal
 from account_codes import BANK_DEPOSITS
 from enums import TransactionType
 from operation_result import EntityType
-from services.bank_source import resolve_bank_voucher_owners
-from services.bank_voucher_source import KNOWN
+from services.bank_voucher_source import KNOWN, resolve_bank_voucher_owners
 from source_ref import SourceRef
 
 _ZERO = Decimal("0")
@@ -238,7 +238,7 @@ def bank_book_evidence(ctx):
             continue
         debit = sum((_amount(line.debit_l2) for line in lines), _ZERO)
         credit = sum((_amount(line.credit_l2) for line in lines), _ZERO)
-        amount = debit - credit
+        amount = signed_by_side(debit, credit, "net")
         if debit and credit:
             ambiguous_moves.add(move.id)
         actual_total += amount

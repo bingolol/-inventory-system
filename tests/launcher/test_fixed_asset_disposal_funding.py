@@ -1,24 +1,25 @@
 """Actual synthetic-engine disposal funding and period gate regression."""
+import logging
 import hashlib
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
 
-from test_support.runtime import OwnedTestWorkspace
+from test_support.runtime import run_owned_synthetic_child
 
+
+logger = logging.getLogger(__name__)
 
 def test_fixed_asset_disposal_funding_and_period_gate():
-    root = Path(__file__).resolve().parents[2]
-    with OwnedTestWorkspace() as work:
-        env = work.environment()
-        env["PYTHONPATH"] = os.pathsep.join(str(root / rel) for rel in ("backend", "tests", "."))
-        proc = subprocess.run([sys.executable, "-B", __file__, "--synthetic-child"], cwd=root,
-                              env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
-        assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = run_owned_synthetic_child(__file__)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # These are emitted only after actual HTTP/stdio checks complete.
+    assert "DISPOSAL_EXACT_REPLAY_AND_MISMATCH" in proc.stderr
+    assert "ACTUAL_STDIO_DISPOSAL_APPROVED" in proc.stderr
+    assert "CLOSED_REJECT_NO_WRITES" in proc.stderr
 
 
 def _synthetic_child():
@@ -51,13 +52,13 @@ def _synthetic_child():
     with IsolatedTestClient(app,token_provider=lambda:{"Authorization":"Bearer "+token}) as c:
         def req(method,route,aid=11,expected=200,**kw):
             r=c.request(method,"/api"+route,headers={"X-Account-ID":str(aid),"X-Operator":"user"},**kw)
-            print(method,route,aid,r.status_code,flush=True)
+            logger.info('%s %s %s %s', method, route, aid, r.status_code)
             if expected is not None:assert r.status_code==expected,r.text
             return r
         bank=req("POST","/bank-accounts",json={"bank_name":"合成到账A","account_number":"SYNTH-A","balance":0}).json()["id"]
         b2=req("POST","/bank-accounts",aid=22,json={"bank_name":"合成到账B","account_number":"SYNTH-B","balance":0}).json()["id"]
-        def asset(tag):
-            return req("POST","/fixed-assets",json={"depreciation_method":"年限平均法","accumulated_depreciation":0,"status":"在用","asset_code":"FA-"+tag,"name":"合成"+tag,"category":"电子设备","original_value":"600","salvage_rate":"0.05","useful_life":36,"start_date":"2026-04-30","tax_rate":"0","payment_method":"company"}).json()["id"]
+        def asset(tag, aid=11):
+            return req("POST","/fixed-assets",aid=aid,json={"depreciation_method":"年限平均法","accumulated_depreciation":0,"status":"在用","asset_code":"FA-"+tag,"name":"合成"+tag,"category":"电子设备","original_value":"600","salvage_rate":"0.05","useful_life":36,"start_date":"2026-04-30","tax_rate":"0","payment_method":"company"}).json()["id"]
         def dispose(id,price,day="2026-06-10",bank_id=None,expected=200):
             p={"disposal_price":price,"disposal_date":day}
             if bank_id is not None:p["bank_account_id"]=bank_id
@@ -91,13 +92,13 @@ def _synthetic_child():
         verify_receipt(replay,pos,True,100)
         assert (first["voucher_id"],first["bank_transaction_id"])==(replay["voucher_id"],replay["bank_transaction_id"])
         changed=dispose(pos,101,bank_id=bank,expected=None);assert changed.status_code>=400 and snap()==prior
-        print("DISPOSAL_EXACT_REPLAY_AND_MISMATCH",flush=True)
+        logger.info('%s', "DISPOSAL_EXACT_REPLAY_AND_MISMATCH")
         zero=asset("zero");zr=dispose(zero,0).json();verify_receipt(zr,zero,False,0)
         assert inspect(zero)==("报废",Decimal(0),Decimal(0),0)
         for label,price,day,account in (("missing_bank",100,"2026-06-10",None),("early",100,"2026-04-01",bank),("negative",-1,"2026-06-10",None),("foreign_bank",100,"2026-06-10",b2)):
             target=asset(label);prior=snap();r=dispose(target,price,day,account,expected=None)
             assert r.status_code>=400 and snap()==prior and inspect(target)==("在用",Decimal(0),Decimal(0),0),(label,r.text)
-            print("REJECT_NO_WRITES",label,r.status_code,r.json()["error"]["code"],flush=True)
+            logger.info('%s %s %s %s', "REJECT_NO_WRITES", label, r.status_code, r.json()["error"]["code"])
         # MCP uses the same actual facts and approval route; no synthetic approval bypass.
         import asyncio
         from mcp import ClientSession, StdioServerParameters
@@ -137,17 +138,36 @@ def _synthetic_child():
                     assert not err and done.get("ok"),done
                     verify_receipt(done["result"],mcpasset,False,29)
                     assert inspect(mcpasset)==("报废",Decimal(29),Decimal(29),1)
-                    print("ACTUAL_STDIO_DISPOSAL_APPROVED",flush=True)
+                    logger.info('%s', "ACTUAL_STDIO_DISPOSAL_APPROVED")
         asyncio.run(mcp_dispose())
         closeasset=asset("closed")
+        other_asset=asset("foreign-closed-control", aid=22)
         closed=req("POST","/finance/month-close",json={"period":"2026-06","require_confirm":True},expected=None)
-        print("CLOSE",closed.status_code,closed.json().get("error"),flush=True)
+        logger.info('%s %s %s', "CLOSE", closed.status_code, closed.json().get("error"))
         assert closed.status_code==200,closed.text
-        prior=snap();r=dispose(closeasset,0,expected=409);assert r.json()["error"]["code"]=="PERIOD_CLOSED" and snap()==prior
-        print("CLOSED_REJECT_NO_WRITES",flush=True)
+        assert closed.json()["status"]=="ok" and closed.json()["closed_state"]["closed"] is True,closed.text
+        # The exact old 6/10 request comes before the now genuinely posted
+        # 6/30 monthly depreciation, not from corrupt or hypothetical history.
+        with database.SessionLocal() as db:
+            row=db.query(models.FixedAssetDepreciation).filter_by(account_id=11,asset_id=closeasset,period="2026-06").one()
+            move=db.query(AccountMove).filter_by(source_type="fixed_asset_depreciation",source_id=row.id,
+                                                state="posted",is_reversal=False).one()
+            from datetime import date
+            assert row.amount_l2>0 and move.date_l1==date(2026,6,30)
+        prior=snap()
+        foreign=dispose(other_asset,0,expected=404)
+        assert foreign.json()["error"]["code"]=="FIXED_ASSET_NOT_FOUND", foreign.text
+        assert snap()==prior
+        r=dispose(closeasset,0,expected=409)
+        assert r.json()["error"]["code"]=="PERIOD_CLOSED", r.text
+        after=snap()
+        assert after==prior, sorted(k for k in prior.keys() | after.keys() if prior.get(k)!=after.get(k))
+        assert inspect(closeasset)==("在用",Decimal(0),Decimal(0),0)
+        logger.info('%s', "CLOSED_REJECT_NO_WRITES")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if sys.argv[1:] == ["--synthetic-child"]:
         _synthetic_child()
     else:

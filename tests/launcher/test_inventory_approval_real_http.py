@@ -1,4 +1,5 @@
 """Actual web API: inventory gain/loss approval, replay and transaction integrity."""
+import logging
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
@@ -8,6 +9,8 @@ import sys
 
 import httpx
 import pytest
+logger = logging.getLogger(__name__)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from run_isolated_browser_tests import (
     OwnedTestWorkspace, ROOT, reserve_port, build_identity, start_child, wait_for_identity,
@@ -57,7 +60,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=int(sys.argv[1]),timeout_keep_alive=7
                 yield api
         except BaseException:
             if log.exists():
-                print(log.read_text(encoding="utf-8",errors="replace"))
+                logger.error('%s', log.read_text(encoding="utf-8",errors="replace"))
             raise
         finally:
             if child.poll() is None:

@@ -37,7 +37,7 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field, replace
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from operation_result import EntityType
 
@@ -70,10 +70,25 @@ class ConfirmationDecl:
     require_all_operators: bool = False
     # 当前只供全额原子收款：业务键只用来拦相互冲突的卡，批准仍绑定完整快照。
     reuse_exact_pending: bool = False
+    # Optional business-owned read-only proof; the confirmation gate only binds and compares it.
+    target_stamp: Optional[Callable[[Any, Any], str | None]] = None
+    # A formally approved parent may cover an exactly-once child only under
+    # the central transaction's existing source and effect obligations.
+    # New-source children are explicit: their durable identity is created by
+    # the same approved composite, not borrowed from an existing record.
+    approved_existing_source_children: frozenset[str] = frozenset()
+    approved_new_source_children: frozenset[str] = frozenset()
 
     def __post_init__(self):
         if not self.summary or not self.summary.strip():
             raise RuntimeError("确认声明必须写清「要对什么做什么」，不能留空")
+        if self.target_stamp is not None and not callable(self.target_stamp):
+            raise RuntimeError("确认原业务证据须由可调用的只读回调提供")
+        existing = self.approved_existing_source_children
+        new = self.approved_new_source_children
+        if (not isinstance(existing, frozenset) or not isinstance(new, frozenset)
+                or existing & new or any(not isinstance(name, str) or not name.strip() for name in existing | new)):
+            raise RuntimeError("父审批覆盖的子业务必须以互斥的确切名称集合声明")
 
 
 # 不可逆命令的确认登记表：命令名 → 摘要模板。
@@ -281,30 +296,17 @@ def target_detail(db: Any, cmd: Any) -> str:
 
 
 def confirmation_target_stamp(db, cmd) -> str | None:
-    """高风险批准绑定原登记或原结算事实；不回传证据正文。"""
-    if type(cmd).__name__ in {"ApplyReceiptReconciliation", "RevertReceiptReconciliation"}:
-        from commands.receivable_reconciliation_commands import actual_confirmation_stamp
-        return actual_confirmation_stamp(db, cmd)
-    if type(cmd).__name__ == "ReopenPeriod" or (type(cmd).__name__=="MonthEndClose" and cmd.force):
-        from hashlib import sha256
-        from services.accounting_periods import prepare_reopen_targets
-        ledger,row,moves=prepare_reopen_targets(db,cmd.account_id,cmd.period,include_monthly_exemption=type(cmd).__name__=="ReopenPeriod")
-        actual={"ledger_id":ledger.id,"period":cmd.period,"period_id":row.id if row else None,
-                "period_state":row.state if row else None,"cost_closed":row.cost_closed if row else None,
-                "profit_closed":row.profit_closed if row else None,
-                "source_vouchers":sorted((m.id,m.date_l1.isoformat(),m.source_type,m.source_id) for m in moves)}
-        return sha256(json.dumps(actual,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
-    if type(cmd).__name__ != "ConvertTaxPaymentRegistration":
+    """Ask this command's declaration for its actual business proof, if required."""
+    declaration = confirmation_template(cmd)
+    if declaration is None or declaration.target_stamp is None:
         return None
-    from hashlib import sha256
+    return declaration.target_stamp(db, cmd)
 
-    row, columns = _target(db, cmd)
-    if row is None:
-        return None
-    fields = (*columns, "source_evidence", "declared_source_evidence", "verification_status",
-              "date_relation_note", "status")
-    facts = {name: _plain(getattr(row, name, None)) for name in fields}
-    return sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+def confirmation_facts_digest(facts: dict) -> str:
+    """Stable digest of exact JSON-compatible facts; never infer business fields."""
+    from hashlib import sha256
+    return sha256(json.dumps(_plain(facts), ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def pending_summary(cmd: Any, db: Any, declaration: ConfirmationDecl) -> str:
@@ -490,6 +492,13 @@ class PendingCommandStore:
 
     TABLE = "pending_command_confirms"
 
+    @staticmethod
+    def _dml_table():
+        from sqlalchemy import column, table
+        return table("pending_command_confirms", column("token"), column("command_name"),
+                     column("summary"), column("payload"), column("account_id"),
+                     column("operator"), column("created_at"), column("approved_at"), schema="main")
+
     def __init__(self) -> None:
         # 记录「在哪个库上建过表」而不是布尔值：测试与多工作区会切库，
         # 布尔缓存会让新库里没有表却以为已建好（no such table）。
@@ -522,7 +531,7 @@ class PendingCommandStore:
         return _engine.connect()
 
     def put(self, record: PendingCommand) -> None:
-        from middleware.confirm_middleware import _bypass_write_guard
+        from database import control_table_write
         from sqlalchemy import text
 
         # created_at 缺值（0.0）时补当前时间：0 会被 get() 的过期判定当成早已过期，
@@ -532,31 +541,18 @@ class PendingCommandStore:
             record.created_at = time.time()
 
         self._ensure_table()
-        with _bypass_write_guard(), self._engine_connect() as conn:
-            conn.execute(text("DELETE FROM " + self.TABLE + " WHERE token = :t"),
+        with self._engine_connect() as conn, control_table_write(conn, self.TABLE):
+            conn.execute(self._dml_table().delete().where(text("token = :t")),
                          {"t": record.token})
             self._insert(conn, record)
             conn.commit()
 
     def _insert(self, conn, record: PendingCommand) -> None:
-        from sqlalchemy import text
-
-        conn.execute(text(
-            "INSERT INTO " + self.TABLE + " "
-            "(token, command_name, summary, payload, account_id, operator, "
-            " created_at, approved_at) "
-            "VALUES (:token, :name, :summary, :payload, :account_id, :operator, "
-            "        :ca, :approved_at)"
-        ), {
-            "token": record.token,
-            "name": record.command_name,
-            "summary": record.summary,
-            "payload": json.dumps(record.payload, ensure_ascii=False),
-            "account_id": record.account_id,
-            "operator": record.operator,
-            "ca": record.created_at,
-            "approved_at": record.approved_at,
-        })
+        conn.execute(self._dml_table().insert().values(
+            token=record.token, command_name=record.command_name, summary=record.summary,
+            payload=json.dumps(record.payload, ensure_ascii=False),
+            account_id=record.account_id, operator=record.operator,
+            created_at=record.created_at, approved_at=record.approved_at))
 
     @staticmethod
     def _scoped_key(payload: Any) -> str | None:
@@ -571,7 +567,7 @@ class PendingCommandStore:
     def resolve_scoped(self, candidate: PendingCommand, presented_token: str | None) -> PendingCommand | None:
         """复用、申请或原子消费仅限 opt-in 命令；None 表示本轮明确消费已批准的原卡。"""
         from errors import BusinessError, ErrorCode
-        from middleware.confirm_middleware import _bypass_write_guard
+        from database import control_table_write
         from sqlalchemy import text
 
         key = self._scoped_key(candidate.payload)
@@ -579,7 +575,7 @@ class PendingCommandStore:
             raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
 
         self._ensure_table()
-        with _bypass_write_guard(), self._engine_connect() as conn:
+        with self._engine_connect() as conn, control_table_write(conn, self.TABLE):
             # SQLite 跨进程串行：查旧卡、插新卡或消费已批卡必须是同一个写事务。
             conn.execute(text("BEGIN IMMEDIATE"))
             now = time.time()
@@ -645,16 +641,7 @@ class PendingCommandStore:
                 raise BusinessError(code=ErrorCode.CONFIRMATION_SUMMARY_CHANGED, data={"state": state})
 
             if matched is not None and matched.approved:
-                require_live_approval(conn, matched)
-                result = conn.execute(text(
-                    "DELETE FROM " + self.TABLE + " WHERE token = :token AND command_name = :name"
-                    " AND account_id = :account_id AND operator = :operator AND created_at = :created"
-                    " AND approved_at = :approved AND approved_at > 0 AND created_at >= :cutoff"
-                ), {"token": matched.token, "name": matched.command_name, "account_id": matched.account_id,
-                    "operator": matched.operator, "created": matched.created_at,
-                    "approved": matched.approved_at, "cutoff": time.time() - TOKEN_TTL})
-                if result.rowcount != 1:
-                    raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
+                self._consume_approved(conn, matched)
                 conn.commit()
                 return None
 
@@ -664,6 +651,53 @@ class PendingCommandStore:
                 return matched or exact[0]
 
             candidate.created_at = now
+            self._insert(conn, candidate)
+            conn.commit()
+            return candidate
+
+    def _consume_approved(self, conn, record: PendingCommand) -> None:
+        """Consume only the exact live approved card, inside the caller's write lock."""
+        from errors import BusinessError, ErrorCode
+        from sqlalchemy import text
+
+        require_live_approval(conn, record)
+        result = conn.execute(self._dml_table().delete().where(text(
+            "token = :token AND command_name = :name"
+            " AND account_id = :account_id AND operator = :operator AND created_at = :created"
+            " AND approved_at = :approved AND approved_at > 0 AND created_at >= :cutoff"
+        )), {"token": record.token, "name": record.command_name, "account_id": record.account_id,
+            "operator": record.operator, "created": record.created_at,
+            "approved": record.approved_at, "cutoff": time.time() - TOKEN_TTL})
+        if result.rowcount != 1:
+            raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
+
+    def resolve_presented(self, candidate: PendingCommand, presented_token: str | None) -> PendingCommand | None:
+        """Ordinary cards do not deduplicate by business key, but consume under the same lock."""
+        from errors import BusinessError, ErrorCode
+        from database import control_table_write
+        from sqlalchemy import text
+
+        self._ensure_table()
+        with self._engine_connect() as conn, control_table_write(conn, self.TABLE):
+            conn.execute(text("BEGIN IMMEDIATE"))
+            record = self.get(presented_token, connection=conn) if presented_token else None
+            if record is not None and record.payload.get("_ledger_uid") != candidate.payload.get("_ledger_uid"):
+                raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
+            if (record is not None and record.command_name == candidate.command_name
+                    and record.account_id == candidate.account_id and record.operator == candidate.operator
+                    and record.payload == candidate.payload):
+                if record.summary != candidate.summary:
+                    raise BusinessError(code=ErrorCode.CONFIRMATION_SUMMARY_CHANGED,
+                                        data={"state": "approved" if record.approved else "pending"})
+                if record.approved:
+                    self._consume_approved(conn, record)
+                    conn.commit()
+                    return None
+                conn.commit()
+                return record
+            # Missing/consumed or changed command: a fresh, unapproved card,
+            # never reuse the old approval. Preserve the ordinary-card policy.
+            candidate.created_at = time.time()
             self._insert(conn, candidate)
             conn.commit()
             return candidate
@@ -690,15 +724,13 @@ class PendingCommandStore:
         只写批准时间，不执行命令：执行仍由调用方带令牌重试完成，两条入口
         （前端/MCP）共用同一条落地路径，后端不必按 payload 重建命令。
         """
-        from middleware.confirm_middleware import _bypass_write_guard
+        from database import control_table_write
         from sqlalchemy import text
 
         self._ensure_table()
-        with _bypass_write_guard(), self._engine_connect() as conn:
-            result = conn.execute(text(
-                "UPDATE " + self.TABLE + " SET approved_at = :now "
-                "WHERE token = :t AND approved_at <= 0"
-            ), {"now": time.time(), "t": token})
+        with self._engine_connect() as conn, control_table_write(conn, self.TABLE):
+            result = conn.execute(self._dml_table().update().values(approved_at=time.time())
+                                  .where(text("token = :t AND approved_at <= 0")), {"t": token})
             conn.commit()
             return result.rowcount > 0
 
@@ -730,25 +762,24 @@ class PendingCommandStore:
         )
 
     def remove(self, token: str) -> None:
-        from middleware.confirm_middleware import _bypass_write_guard
+        from database import control_table_write
         from sqlalchemy import text
 
         self._ensure_table()
-        with _bypass_write_guard(), self._engine_connect() as conn:
-            conn.execute(text("DELETE FROM " + self.TABLE + " WHERE token = :t"),
+        with self._engine_connect() as conn, control_table_write(conn, self.TABLE):
+            conn.execute(self._dml_table().delete().where(text("token = :t")),
                          {"t": token})
             conn.commit()
 
     def purge_expired(self) -> None:
         """清掉已过期的记录：没人重试的待确认不会再被取用，留着只会越积越多。"""
-        from middleware.confirm_middleware import _bypass_write_guard
+        from database import control_table_write
         from sqlalchemy import text
 
         self._ensure_table()
-        with _bypass_write_guard(), self._engine_connect() as conn:
-            conn.execute(text(
-                "DELETE FROM " + self.TABLE + " WHERE :now - created_at > :ttl"
-            ), {"now": time.time(), "ttl": TOKEN_TTL})
+        with self._engine_connect() as conn, control_table_write(conn, self.TABLE):
+            conn.execute(self._dml_table().delete().where(text(":now - created_at > :ttl")),
+                         {"now": time.time(), "ttl": TOKEN_TTL})
             conn.commit()
 
     def list_pending(self, *, connection=None, scope=None, requestor_only=False) -> list[dict]:

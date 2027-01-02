@@ -5,6 +5,9 @@
 不写在 schema 里。这里跑真实 stdio 服务，防止派生自 Pydantic 的 schema 回潮。
 """
 import asyncio
+from contextlib import closing
+import json
+import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 import sys
@@ -17,6 +20,8 @@ import pytest
 from errors import BusinessError
 from schemas.finance import VATDeclarationOut
 from services.finance_entry import build_vat_declaration
+from test_support.runtime import OwnedTestWorkspace
+from workspace import workspace_db_path
 
 
 # (工具名, schema 内路径, 是否可空)：11 个业务日期字段 + 同形的无票销售到账日
@@ -39,17 +44,43 @@ DATE_FIELDS = (
 )
 
 
-def _live_tool_schemas(tmp_path):
+def _live_tool_schemas():
     async def inspect():
-        params = StdioServerParameters(
-            command=sys.executable, args=["-B", "-m", "mcp_server.server"],
-            cwd=str(Path(__file__).resolve().parents[2]),
-            env={"INVENTORY_WORKSPACE": str(tmp_path), "PYTHONUTF8": "1"},
-        )
-        async with stdio_client(params) as (reader, writer):
-            async with ClientSession(reader, writer) as session:
-                await session.initialize()
-                return {tool.name: tool.inputSchema for tool in (await session.list_tools()).tools}
+        # Public tools/list is supported before login. Use a real owned *empty*
+        # workspace and keep the child anonymous; do not manufacture a ledger or
+        # token just to pass the server's normal workspace check.
+        with OwnedTestWorkspace() as work:
+            env = work.environment()
+            env.update({"INVENTORY_MCP_ACCESS_TOKEN": "", "INVENTORY_MCP_PAIRING_ID": "", "PYTHONUTF8": "1"})
+            params = StdioServerParameters(
+                command=sys.executable, args=["-B", "-m", "mcp_server.server"],
+                cwd=str(Path(__file__).resolve().parents[2]), env=env,
+            )
+            async with stdio_client(params) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    initialized = await session.initialize()
+                    assert initialized.serverInfo.name == "inventory-mcp"
+                    tools = (await session.list_tools()).tools
+                    schemas = {tool.name: tool.inputSchema for tool in tools}
+                    assert schemas and len(schemas) == len(tools)
+
+                    # Listing the contract is public, but discovering actual
+                    # business context may not silently authenticate an empty host.
+                    denied = await session.call_tool("get_connection_context", {})
+                    assert denied.isError
+                    error = json.loads(denied.content[0].text)
+                    assert error["error"]["code"] == "AUTH_REQUIRED"
+            # The real subprocess may initialize schema, but must not create
+            # a user, account, GL posting or business operation for schema inspection.
+            path = Path(workspace_db_path(work.root))
+            assert path.is_file() and path.parent == work.root
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                assert db.execute("SELECT count(*) FROM accounts").fetchone() == (0,)
+                assert db.execute("SELECT count(*) FROM users").fetchone() == (0,)
+                assert db.execute("SELECT count(*) FROM user_tokens").fetchone() == (0,)
+                assert db.execute("SELECT count(*) FROM account_moves").fetchone() == (0,)
+                assert db.execute("SELECT count(*) FROM operation_logs").fetchone() == (0,)
+            return schemas
 
     return asyncio.run(inspect())
 
@@ -60,8 +91,8 @@ def _at(schema, path):
     return schema
 
 
-def test_stdio_calendar_contract(tmp_path):
-    tools = _live_tool_schemas(tmp_path)
+def test_stdio_calendar_contract():
+    tools = _live_tool_schemas()
     formats = FormatChecker()
 
     for tool, path, nullable in DATE_FIELDS:
@@ -83,7 +114,7 @@ def test_stdio_calendar_contract(tmp_path):
         assert check.is_valid(None) == nullable
 
 
-def test_no_tool_declares_date_time(tmp_path):
+def test_no_tool_declares_date_time():
     """所有工具的 inputSchema 不得再出现 format: date-time；新增日期字段同样按日期声明。"""
 
     def walk(node):
@@ -101,7 +132,7 @@ def test_no_tool_declares_date_time(tmp_path):
             return found
         return []
 
-    offenders = {name: walk(schema) for name, schema in _live_tool_schemas(tmp_path).items()}
+    offenders = {name: walk(schema) for name, schema in _live_tool_schemas().items()}
     assert {name: hits for name, hits in offenders.items() if hits} == {}
 
 

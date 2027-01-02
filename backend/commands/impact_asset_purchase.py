@@ -1,9 +1,10 @@
 """New fixed asset purchase: actual card identity, posted payable and optional private advance."""
 from decimal import Decimal
 
+from enums import AccountMoveState
 import models
 from account_codes import FIXED_ASSETS, OTHER_PAYABLES
-from commands.impact_bank import _day
+from commands.impact_journal import journal_day
 from commands.impact_contract import ImpactDecl, ImpactKind, ImpactPlan, Operation, ResultProof, RowRef, WritePermit, WriteRole
 from commands.impact_expense import journal_plan, linked_advance_permits, observe_linked_sources
 from errors import BusinessError, ErrorCode
@@ -16,12 +17,12 @@ ADVANCE=models.PersonalAdvance.__tablename__
 
 
 def _resolve(cmd,db,scope):
-    from commands.fixed_asset_commands import asset_purchase_source
-    from engine_journal import JournalEngine
+    from services.fixed_asset_facts import asset_purchase_source
+    from services.journal_layout import JournalLayoutBuilder
     source,name=asset_purchase_source(cmd,db)
     data=cmd.data
-    day=_day(data.start_date)
-    engine=JournalEngine(db)
+    day=journal_day(data.start_date)
+    engine=JournalLayoutBuilder(db)
     layout=engine.asset_purchase_layout(source,FIXED_ASSETS)
     slots={"asset","voucher"}
     attrs=(("asset_code",data.asset_code),("name",data.name),("category",data.category),
@@ -58,14 +59,14 @@ def _read_result(cmd,db,result,scope):
     proofs=[ResultProof("asset",RowRef(ASSET,result.id),scope,asset is not None)]
     if asset is None:return tuple(proofs)
     moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=SOURCE,
-        source_id=asset.id,is_reversal=False,state="posted").all()
-    if len(moves)!=1 or moves[0].date_l1!=_day(cmd.data.start_date):
+        source_id=asset.id,is_reversal=False,state=AccountMoveState.POSTED).all()
+    if len(moves)!=1 or moves[0].date_l1!=journal_day(cmd.data.start_date):
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"新资产缺少唯一同日同账采购凭证"})
     proofs.append(ResultProof("voucher",RowRef("account_moves",moves[0].id),scope,True))
     advance=get_linked_asset_advance(db,scope.account_id,asset.id)
     if advance is not None:
         proofs.append(ResultProof("advance",RowRef(ADVANCE,advance.id),scope,True,
-            _day(advance.advance_date_l1)==asset.start_date_l1 and advance.advancer_name==cmd.advancer_name.strip()))
+            journal_day(advance.advance_date_l1)==asset.start_date_l1 and advance.advancer_name==cmd.advancer_name.strip()))
     return tuple(proofs)
 
 

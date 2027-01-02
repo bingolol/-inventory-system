@@ -1,167 +1,100 @@
-"""#332 红冲带固定资产发票时资产卡片去向的真覆盖
-
-现状语义（以实现为准，逐条注明依据）：
-- POST /api/invoices/{id}/reverse → ReverseInvoice（backend/commands/orders/
-  _invoice.py:1312）→ resolve_reversal 按 related_order_type 分发
-  （backend/commands/orders/_cascade.py:64-78）；
-- related_order_type="fixed_asset" 走 _cascade_fixed_asset
-  （_cascade.py:396-420）：
-  1. 资产卡片保留、不删除，original_value 不变；
-  2. reverse_fixed_asset_purchase_journal 冲红采购凭证——先试
-     fixed_asset_purchase 再试 fixed_asset 两种来源（finance_integration.py:251-265），
-     命中即借贷互换生成 is_reversal=True 的红字凭证，原凭证保留
-     （finance_integration.py:182-250）；
-  3. 资产状态标记为「已冲红」（_cascade.py:413；合法取值见
-     models.py FixedAsset.status 注释「在用/停用/报废/已冲红」）；
-  4. 资产卡片不存在时跳过并记「资产卡片 #id 不存在，跳过」
-     （_cascade.py:417-418）；
-  5. 红票覆盖原票时原票 is_reversed=True（_invoice.py:1315-1320）。
-
-既有 tests/integration/test_invoice_with_fixed_asset.py::test_reverse_invoice_keeps_asset
-只断言资产「还在列表里」；本文件钉住上述 1-5 的具体语义。
-
-注意：固定资产不允许物理删除（backend/routers/fixed_assets.py:137-144），
-退出走处置流程，不在本文件射程。
-"""
-import pytest
+"""Real HTTP fixed-asset invoice reversal: exact original, retained card and voucher mirror."""
 from decimal import Decimal
+from datetime import date
+from collections import Counter
 
-from test_support.http_client import IsolatedTestClient as TestClient
+import pytest
 
-from main import app
-from database import get_db, Base
-import database
 import models
-from models_finance import AccountMove
-from helpers import get_entity_id
+from factories import api_create_product, api_create_supplier
+from helpers import get_entity_id, make_headers
+from models_finance import AccountMove, AccountMoveLine
+from test_support.reconciliation_fixtures import business_snapshot
+from tests.integration.test_purchase_invoice_linked_advance_result import _physical, _snapshot
 
-from test_support.db_builder import make_temp_file_db
-test_engine, TestingSessionLocal, _db_cleanup = make_temp_file_db("invrev_")
+H = make_headers(account_id=1)
+pytestmark = pytest.mark.integration
 
 
 def _extract_data(resp_json):
-    if isinstance(resp_json, dict) and "entity" in resp_json and isinstance(resp_json.get("entity"), dict):
-        ent = resp_json["entity"]
-        if "data" in ent:
-            return ent["data"]
+    if isinstance(resp_json, dict) and "entity" in resp_json and isinstance(resp_json["entity"], dict):
+        if "data" in resp_json["entity"]:
+            return resp_json["entity"]["data"]
     if isinstance(resp_json, dict) and "data" in resp_json:
         return resp_json["data"]
     return resp_json
 
 
-@pytest.fixture(autouse=True)
-def setup_db(monkeypatch):
-    monkeypatch.setattr(database, '_engine', test_engine)
-    monkeypatch.setattr(database, 'SessionLocal', TestingSessionLocal)
-    Base.metadata.create_all(bind=test_engine)
-
-    from factories import ensure_default_account
-    _db = TestingSessionLocal()
-    try:
-        ensure_default_account(_db)
-    finally:
-        _db.close()
-
-    def override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    app.dependency_overrides[get_db] = override_get_db
-    yield
-    Base.metadata.drop_all(bind=test_engine)
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture(autouse=True)
-def disable_readonly_middleware(monkeypatch):
-    from middleware.readonly_middleware import ReadonlyMiddleware
-    original_call = ReadonlyMiddleware.__call__
-
-    async def fake_call(self, scope, receive, send):
-        if scope.get("type") != "http":
-            return await original_call(self, scope, receive, send)
-        return await self.app(scope, receive, send)
-
-    monkeypatch.setattr(ReadonlyMiddleware, '__call__', fake_call)
-
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        c.headers.update({"X-Operator": "user"})
-        yield c
-
-
 def _create_product(client):
-    resp = client.post("/api/products", json={
-        "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-        "name": "测试商品", "sku": "TEST-SKU-REV", "category": "测试",
-        "unit": "个", "purchase_price": 100, "sale_price": 200,
-    }, headers={"X-Account-ID": "1"})
-    assert resp.status_code == 200, resp.text
-    return get_entity_id(resp.json())
+    identity, _ = api_create_product(client, H, name="合成固定资产商品")
+    return identity
 
 
 def _create_asset_invoice(client, pid, invoice_no="FA-INV-REV-001"):
-    """quick 入口创建带固定资产的进项票（CreateInvoiceWithFixedAsset），
-    采购凭证以 fixed_asset_purchase 为 source_type 落账（_invoice.py:1189）。"""
+    """正式联合创建进项原票与资产；真实同账供应商，价税行与票面一致。"""
+    supplier_name = f"合成供应商-{invoice_no}"
+    supplier_id, _ = api_create_supplier(client, H, name=supplier_name)
     body = {
         "certification_status": "n_a",
         "is_red_invoice": False,
         "invoice_no": invoice_no,
         "direction": "in",
         "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_with_tax": 11300,
-        "tax_amount": 1300,
-        "counterparty_name": "供应商R",
-        "seller_name": "供应商R",
+        "tax_rate": "0.13",
+        "amount_with_tax": "11300.00",
+        "tax_amount": "1300.00",
+        "counterparty_name": supplier_name,
+        "seller_name": supplier_name,
         "buyer_name": "测试公司",
+        "partner_id": supplier_id,
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
-                   "tax_amount": 1300, "amount_with_tax": 11300}],
-        "purchase_order_action": "auto_create",
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.13",
+                   "tax_amount": "1300.00", "amount_with_tax": "11300.00"}],
         "fixed_asset": {
             "depreciation_method": "年限平均法", "accumulated_depreciation": 0,
-            "status": "在用", "tax_rate": 0, "payment_method": "company",
-            "asset_code": "FA-REV-001",
+            "asset_status": "在用", "category": "电子设备",
+            "asset_code": f"FA-{invoice_no}",
             "asset_name": "红冲去向测试设备",
-            "salvage_rate": 0.05,
+            "salvage_rate": "0.05",
             "useful_life": 60,
             "start_date": "2026-06-19",
         },
     }
-    resp = client.post("/api/invoices/quick", json=body, headers={"X-Account-ID": "1"})
+    resp = client.post("/api/invoices/quick", json=body, headers=H)
     assert resp.status_code == 200, resp.text
     data = _extract_data(resp.json())
     return get_entity_id(resp.json()), data["fixed_asset"]["id"]
 
 
 def _create_red_invoice(client, orig_invoice_id, asset_id, invoice_no="FA-INV-REV-RED"):
-    """独立录入红字固定资产发票（形态照抄既有
-    test_invoice_with_fixed_asset.py::test_reverse_invoice_keeps_asset）。"""
+    """实际红票登记，明确整单开票错误，不另建资产、不推断退款。"""
+    found = client.get(f"/api/invoices/{orig_invoice_id}", headers=H)
+    assert found.status_code == 200, found.text
+    blue = _extract_data(found.json())
+    assert blue["related_order_type"] == "fixed_asset" and blue["related_order_id"] == asset_id
     body = {
         "invoice_no": invoice_no,
         "direction": "in",
         "invoice_type": "ordinary",
-        "amount_without_tax": -10000,
-        "tax_amount": -1300,
-        "amount_with_tax": -11300,
-        "tax_rate": 0.13,
-        "counterparty_name": "测试供应商",
-        "seller_name": "测试供应商",
+        "amount_without_tax": "-10000.00",
+        "tax_amount": "-1300.00",
+        "amount_with_tax": "-11300.00",
+        "tax_rate": "0.13",
+        "counterparty_name": blue["counterparty_name"],
+        # Synthetic invoice parties were explicitly set when creating the blue invoice;
+        # the read DTO does not expose separate seller_name / buyer_name fields.
+        "seller_name": blue["counterparty_name"],
         "buyer_name": "测试公司",
         "issue_date": "2026-06-20",
         "related_order_id": asset_id,
         "related_order_type": "fixed_asset",
         "is_red_invoice": True,
         "related_original_invoice_id": orig_invoice_id,
+        "change_type": "correction",
         "certification_status": "n_a",
+        "items": [],
     }
-    resp = client.post("/api/invoices", json=body, headers={"X-Account-ID": "1"})
+    resp = client.post("/api/invoices", json=body, headers=H)
     assert resp.status_code in (200, 201), resp.text
     return get_entity_id(resp.json())
 
@@ -173,120 +106,125 @@ def _moves(db, asset_id):
     ).all()
 
 
-def test_reverse_fixed_asset_invoice_marks_asset_reversed_keeps_card(client):
-    """红冲带资产的进项票：卡片保留 + 状态「已冲红」 + 凭证冲红 + 原票标记。
+def _line_amounts(db, move_id):
+    return Counter((line.ledger_account_id, line.debit_l2, line.credit_l2)
+                   for line in db.query(AccountMoveLine).filter_by(move_id=move_id))
 
-    钉的是 _cascade.py:396-420 与 _invoice.py:1315-1320 的现状语义。
-    """
+
+def _business_rows(db):
+    """完整物理业务行，不把真实失败/认证审计日志当业务写入。"""
+    return tuple((name, rows) for name, rows in _snapshot(db)
+                 if name not in {"operation_logs", "auth_audit_logs", "user_tokens"})
+
+
+def test_reverse_fixed_asset_invoice_marks_asset_reversed_keeps_card(client, db, fresh_tables):
+    """红冲带资产的进项票：原卡与原券保留，状态与实际红票日同步。"""
     pid = _create_product(client)
     invoice_id, asset_id = _create_asset_invoice(client, pid)
     red_invoice_id = _create_red_invoice(client, invoice_id, asset_id)
+    before = business_snapshot(db)
+    original, = _moves(db, asset_id)
+    original_id = original.id
+    original_lines = _line_amounts(db, original_id)
+    assert original.state == "posted" and not original.is_reversal
+    assert original.date_l1 == date(2026, 6, 19)
 
     resp = client.post(f"/api/invoices/{invoice_id}/reverse",
-                       json={"red_invoice_id": red_invoice_id, "reason": "测试冲红"},
-                       headers={"X-Account-ID": "1"})
+                       json={"red_invoice_id": red_invoice_id, "reason": "测试冲红"}, headers=H)
     assert resp.status_code == 200, resp.text
-    data = _extract_data(resp.json())
-    # 5. 级联消息：冲红固定资产凭证 + 资产卡片标记已冲红（_cascade.py:414）
-    cascade = data["cascade"]
-    assert any("标记已冲红" in msg for msg in cascade), cascade
-    assert any(str(asset_id) in msg for msg in cascade), cascade
+    cascade = _extract_data(resp.json())["cascade"]
+    assert any(f"实际原购入资产#{asset_id}按红票实际日期冲红" in msg for msg in cascade), cascade
 
-    db = TestingSessionLocal()
-    try:
-        db.expire_all()
-        # 1. 资产卡片保留、原值不变（_cascade_fixed_asset 只改 status）
-        asset = db.query(models.FixedAsset).filter(models.FixedAsset.id == asset_id).one()
-        assert asset.original_value_l1 == Decimal("11300.00"), (
-            f"级联不改资产原值（enable_vat_deduction=False，ordinary 票原值=含税额），实际 {asset.original_value_l1}")
-        # 3. 状态标记「已冲红」（_cascade.py:413；models.py status 注释四种取值）
-        assert asset.status == "已冲红"
-
-        # 2. 凭证冲红：正向凭证保留，另生成 is_reversal=True 红字凭证
-        #   （finance_integration.py:182-250；创建时 source_type=fixed_asset_purchase，
-        #    _invoice.py:1189）
-        moves = _moves(db, asset_id)
-        positive = [m for m in moves if not m.is_reversal]
-        reversal = [m for m in moves if m.is_reversal]
-        assert len(positive) >= 1, "正向采购凭证必须保留（冲红是新增红字，不是删除）"
-        assert len(reversal) >= 1, "必须生成 is_reversal=True 的红字凭证"
-        assert any(m.source_type == "fixed_asset_purchase" for m in reversal), (
-            f"红字凭证来源应为 fixed_asset_purchase，实际 {[m.source_type for m in reversal]}")
-
-        # 5. 原票标记已冲红（_invoice.py:1315-1320 red_covers_original）
-        orig = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
-        assert orig.is_reversed is True
-        red = db.query(models.Invoice).filter(models.Invoice.id == red_invoice_id).one()
-        assert red.is_red_invoice is True
-    finally:
-        db.close()
+    db.expire_all()
+    asset = db.query(models.FixedAsset).filter_by(account_id=1, id=asset_id).one()
+    assert asset.original_value_l1 == Decimal("11300.00")
+    assert asset.status == "已冲红"
+    moves = _moves(db, asset_id)
+    positive = [m for m in moves if not m.is_reversal]
+    reversal = [m for m in moves if m.is_reversal]
+    assert len(positive) == len(reversal) == 1
+    assert positive[0].id == original_id and positive[0].state == "posted"
+    assert _line_amounts(db, original_id) == original_lines
+    red_move = reversal[0]
+    assert red_move.source_type == "fixed_asset_purchase"
+    assert red_move.reversed_entry_id == original_id and red_move.ledger_id == original.ledger_id
+    assert red_move.date_l1 == date(2026, 6, 20) and red_move.state == "posted"
+    assert _line_amounts(db, red_move.id) == Counter({
+        (account, credit, debit): count for (account, debit, credit), count in original_lines.items()
+    })
+    orig = db.get(models.Invoice, invoice_id)
+    red = db.get(models.Invoice, red_invoice_id)
+    assert orig.is_reversed and red.is_red_invoice and red.booked_date_l1 == red_move.date_l1
+    assert orig.related_order_id == red.related_order_id == asset_id
+    assert orig.amount_with_tax_l1 == Decimal("11300.00") and red.amount_with_tax_l1 == Decimal("-11300.00")
+    after = business_snapshot(db)
+    assert after["stock"] == before["stock"] and after["bank"] == before["bank"]
+    assert after["bank_txs"] == before["bank_txs"] and after["payments"] == before["payments"]
+    assert after["net"] == {}
 
 
-def test_reverse_fixed_asset_invoice_missing_asset_card_skips(client):
-    """资产卡片不存在：级联跳过不炸、记「资产卡片 #id 不存在，跳过」
-    （_cascade.py:417-418）。该分支针对的是票在资产没了的数据不一致
-    （API 层建票会校验 link 目标存在，_invoice.py:292 validate_link_target），
-    所以原票/红票直插 DB 构造。
-
-    钉的语义：跳过是显式记录，不是静默；资产表无对应行可验证。
-    """
-    db = TestingSessionLocal()
-    missing_asset_id = 99999
-    try:
-        orig = models.Invoice(
-            account_id=1, invoice_no="FA-INV-GHOST", invoice_code="",
-            direction="in", invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.13"),
-            amount_without_tax_l1=Decimal("10000.00"),
-            tax_amount_l1=Decimal("1300.00"),
-            amount_with_tax_l1=Decimal("11300.00"),
-            counterparty_name="供应商G", seller_name="供应商G", buyer_name="测试公司",
-            issue_date_l1=__import__("datetime").date(2026, 6, 19),
-            related_order_type="fixed_asset", related_order_id=missing_asset_id,
-            is_red_invoice=False, related_original_invoice_id=None,
-            certification_status_l3="n_a",
-            change_type_l1="normal",
-            review_status_l1="not_required",
-        )
-        db.add(orig)
-        db.commit()
-        red = models.Invoice(
-            account_id=1, invoice_no="FA-INV-GHOST-RED", invoice_code="",
-            direction="in", invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.13"),
-            amount_without_tax_l1=Decimal("-10000.00"),
-            tax_amount_l1=Decimal("-1300.00"),
-            amount_with_tax_l1=Decimal("-11300.00"),
-            counterparty_name="供应商G", seller_name="供应商G", buyer_name="测试公司",
-            issue_date_l1=__import__("datetime").date(2026, 6, 20),
-            related_order_type="fixed_asset", related_order_id=missing_asset_id,
-            is_red_invoice=True, related_original_invoice_id=orig.id,
-            certification_status_l3="n_a",
-            change_type_l1="correction",
-            review_status_l1="not_required",
-        )
-        db.add(red)
-        db.commit()
-        orig_id, red_id = orig.id, red.id
-    finally:
-        db.close()
+def test_reverse_fixed_asset_invoice_missing_asset_card_skips(client, db, fresh_tables):
+    """旧原件确有原票原券但缺资产卡：正式拒绝，不能跳过缺证后标记原票已冲。"""
+    pid = _create_product(client)
+    orig_id, asset_id = _create_asset_invoice(client, pid)
+    red_id = _create_red_invoice(client, orig_id, asset_id)
+    asset = db.get(models.FixedAsset, asset_id)
+    original, = _moves(db, asset_id)
+    assert asset.status == "在用" and original.state == "posted" and not original.is_reversal
+    original_id = original.id
+    original_engine = db.get_bind()
+    original_rows = _physical(original_engine)
+    db.load_history((asset, None))
+    assert db.get_bind() is not original_engine
+    assert _physical(original_engine) == original_rows
+    assert db.get(models.FixedAsset, asset_id) is None
+    assert db.get(models.Invoice, orig_id).related_order_id == asset_id
+    before = _business_rows(db)
 
     resp = client.post(f"/api/invoices/{orig_id}/reverse",
-                       json={"red_invoice_id": red_id, "reason": "资产已不存在的红冲"},
-                       headers={"X-Account-ID": "1"})
-    assert resp.status_code == 200, resp.text
-    data = _extract_data(resp.json())
-    cascade = data["cascade"]
-    assert any(f"资产卡片 #{missing_asset_id} 不存在，跳过" in msg for msg in cascade), cascade
+                       json={"red_invoice_id": red_id, "reason": "资产已不存在的红冲"}, headers=H)
+    assert resp.status_code == 422, resp.text
+    error = resp.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert "原票关联业务不属于当前账套" in error["data"]["details"]
+    assert _business_rows(db) == before
+    assert db.get(models.FixedAsset, asset_id) is None
+    orig = db.get(models.Invoice, orig_id)
+    red = db.get(models.Invoice, red_id)
+    assert not orig.is_reversed and red.booked_date_l1 is None
+    survivor, = _moves(db, asset_id)
+    assert survivor.id == original_id and survivor.state == "posted" and not survivor.is_reversal
+    assert _physical(original_engine) == original_rows
 
-    db = TestingSessionLocal()
-    try:
-        # 资产表确实没有该行；也无凭证生成（无资产可冲）
-        assert db.query(models.FixedAsset).filter(
-            models.FixedAsset.id == missing_asset_id).one_or_none() is None
-        assert _moves(db, missing_asset_id) == []
-        # 原票仍按红票覆盖标记（_invoice.py:1315-1320，与资产级联无关）
-        orig = db.query(models.Invoice).filter(models.Invoice.id == orig_id).one()
-        assert orig.is_reversed is True
-    finally:
-        db.close()
+
+def test_reverse_fixed_asset_invoice_missing_original_voucher_leaves_every_fact(client, db, fresh_tables):
+    """原卡仍存在但原券真实来源丢失：须专用凭证链拒绝，原事实不变。"""
+    pid = _create_product(client)
+    orig_id, asset_id = _create_asset_invoice(client, pid)
+    red_id = _create_red_invoice(client, orig_id, asset_id)
+    original, = _moves(db, asset_id)
+    original_id = original.id
+    original_engine = db.get_bind()
+    original_rows = _physical(original_engine)
+    db.load_history((original, {"source_id": None}))
+    assert db.get_bind() is not original_engine
+    assert _physical(original_engine) == original_rows
+    missing_source = db.get(AccountMove, original_id)
+    assert missing_source.state == "posted" and missing_source.source_id is None
+    assert db.get(models.FixedAsset, asset_id).status == "在用"
+    assert _moves(db, asset_id) == []
+    before = _business_rows(db)
+    response = client.post(f"/api/invoices/{orig_id}/reverse",
+                           headers=H, json={"red_invoice_id": red_id, "reason": "旧原券来源缺失"})
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "JOURNAL_REVERSAL_INVALID"
+    assert error["data"]["details"] == "原固定资产购置凭证不唯一或日期不明"
+    assert _business_rows(db) == before
+    assert db.get(models.FixedAsset, asset_id).status == "在用"
+    assert db.get(models.FixedAsset, asset_id).original_value_l1 == Decimal("11300.00")
+    assert not db.get(models.Invoice, orig_id).is_reversed
+    assert db.get(models.Invoice, red_id).booked_date_l1 is None
+    assert db.get(AccountMove, original_id).source_id is None
+    assert not db.query(AccountMove).filter_by(reversed_entry_id=original_id).count()
+    assert _physical(original_engine) == original_rows

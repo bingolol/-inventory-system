@@ -44,6 +44,8 @@ const ElTableColumnStub = {
 const stubs = {
   StatCards: true,
   RecurringExpenseGaps: true,
+  DraftAttachmentPicker: true,
+  RecordAttachmentButton: true,
   PageHeader: { template: '<div><slot name="actions" /></div>' },
   FilterBar: { template: '<div><slot /><slot name="extra-actions" /></div>' },
   FormGroup: { template: '<div><slot /></div>' },
@@ -296,5 +298,83 @@ describe('费用页冲红提示仍需处理的资金', () => {
     expect(warningSpy).not.toHaveBeenCalled()
     expect(successSpy).toHaveBeenCalledWith('费用已冲红')
     wrapper.unmount()
+  })
+})
+
+const actualExpensePayload={category:'房租',functional_category:'管理费用',amount:'321.00',
+  expense_date:'2026-09-10',payment_method:'company',description:'虚构费用'}
+const receiptFor=(data)=>({success:true,operation:'create',entity_type:'expense',entity_id:7,
+  data:{id:7,account_id:11,request_id:data.request_id}})
+const pendingExpense=()=>Object.keys(localStorage).find(key=>key.startsWith('pending-expense:'))
+async function openExpenseReceipt(){
+  localStorage.clear()
+  const wrapper=await mountExpenses();await flushPromises()
+  const state=wrapper.vm.$.setupState
+  await state.openCreateDialog();await flushPromises()
+  expect(state.dialogVisible).toBe(true)
+  const scope=state.expenseAuthority.capture()
+  return {wrapper,state,scope,create:()=>state.createExpenseWithAttachment(actualExpensePayload,scope.api,scope)}
+}
+describe('具名费用创建真实回执',()=>{
+  it.each([
+    ['失败回执',(r)=>({...r,success:false})],
+    ['非正ID',(r)=>({...r,entity_id:-1,data:{...r.data,id:-1}})],
+    ['回执ID不一致',(r)=>({...r,data:{...r.data,id:9}})],
+    ['异账回执',(r)=>({...r,data:{...r.data,account_id:22}})],
+  ])('%s不得清除原次待核编号',async(_name,change)=>{
+    const {wrapper,create}=await openExpenseReceipt()
+    try{
+      expensesApi.createExpense.mockImplementationOnce(async data=>change(receiptFor(data)))
+      let rejected=false
+      try{await create()}catch(e){rejected=true;expect(e.message).toContain('费用回执待核')}
+      const key=pendingExpense()
+      expect(rejected).toBe(true)
+      expect(key).toBeTruthy()
+      expect(localStorage.getItem(key)).toBe(expensesApi.createExpense.mock.calls[0][0].request_id)
+    }finally{wrapper.unmount()}
+  })
+  it('真实同原次回执结束等待，不重复保存', async()=>{
+    const {wrapper,create}=await openExpenseReceipt()
+    try{
+      expensesApi.createExpense.mockImplementationOnce(async data=>receiptFor(data))
+      const result=await create()
+      expect(result.entity_id).toBe(7)
+      expect(expensesApi.createExpense).toHaveBeenCalledTimes(1)
+      expect(pendingExpense()).toBeUndefined()
+    }finally{wrapper.unmount()}
+  })
+  it('疑似重复仅按同一请求编号及人工确认的精确原单重试',async()=>{
+    const {wrapper,create}=await openExpenseReceipt()
+    try{
+      expensesApi.createExpense.mockRejectedValueOnce({response:{data:{error:{
+        code:'EXPENSE_DUPLICATE_SUSPECTED',data:{expense_id:77,window_seconds:60}
+      }}}})
+      vi.spyOn(ElMessageBox,'confirm').mockResolvedValueOnce('confirm')
+      expensesApi.createExpense.mockImplementationOnce(async data=>receiptFor(data))
+      await create()
+      const [first,second]=expensesApi.createExpense.mock.calls
+      expect(first[0].request_id).toBe(second[0].request_id)
+      expect(second[0].confirm_duplicate_expense_id).toBe(77)
+      expect(second[1]).toEqual(first[1])
+      expect(pendingExpense()).toBeUndefined()
+    }finally{wrapper.unmount()}
+  })
+  it('疑似重复确认迟到且切换账套不能提交旧次',async()=>{
+    const {wrapper,state,create}=await openExpenseReceipt()
+    try{
+      expensesApi.createExpense.mockRejectedValueOnce({response:{data:{error:{
+        code:'EXPENSE_DUPLICATE_SUSPECTED',data:{expense_id:77}
+      }}}})
+      let confirm
+      const wait=new Promise(resolve=>{confirm=resolve})
+      vi.spyOn(ElMessageBox,'confirm').mockReturnValueOnce(wait)
+      const result=create().catch(error=>error)
+      await flushPromises()
+      state.accountStore.setCurrentAccount(22)
+      confirm('confirm')
+      expect((await result).cancelled).toBe(true)
+      expect(expensesApi.createExpense).toHaveBeenCalledTimes(1)
+      expect(pendingExpense()).toBeTruthy()
+    }finally{wrapper.unmount()}
   })
 })

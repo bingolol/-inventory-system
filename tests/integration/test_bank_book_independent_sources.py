@@ -4,8 +4,10 @@ from decimal import Decimal
 import pytest
 
 from helpers import get_entity_id, make_headers
-from models import BankTransaction
+from models import BankTransaction, OpeningBalance, OpeningBalanceBankAllocation
 from models_finance import AccountMove
+from tests.integration.test_bank_source_convergence import _snap
+from tests.integration.test_purchase_invoice_linked_advance_result import _physical
 
 pytestmark = pytest.mark.integration
 H = make_headers(account_id=1, operator="user")
@@ -48,7 +50,7 @@ def test_real_two_bank_entries_stay_in_their_own_book_and_cutoff(client, db):
     a, b = _bank(client, "A"), _bank(client, "B")
     tx_a = _entry(client, a, 100, "2026-07-01")
     tx_b = _entry(client, b, 200, "2026-08-01")
-    from services.bank_source import resolve_bank_voucher_owners
+    from services.bank_voucher_source import resolve_bank_voucher_owners
     moves = db.query(AccountMove).filter_by(source_type="bank_entry", is_reversal=False).all()
     owners = resolve_bank_voucher_owners(db, 1, moves, None)
     assert {(int(fact["source_ref"]["source_id"]), fact["bank_account_id"], fact["status"])
@@ -88,8 +90,37 @@ def test_unallocated_old_opening_is_not_silently_assigned_to_first_bank(client, 
                           "accumulated_depreciation", "intangible_assets_original", "accumulated_amortization",
                           "accounts_payable", "tax_payable", "long_term_borrowings", "retained_earnings"), 0)
     body.update(date="2026-01-01", bank_balance="100", paid_in_capital="100", force=False)
-    _post(client, "/opening-balances", body)
+    # The live write must reject missing source. No financial or source facts move.
+    before = _snap(db)
+    denied = client.post("/api/opening-balances", json=body, headers=H)
+    assert denied.status_code == 422, denied.text
+    error = denied.json()["error"]
+    assert error["code"] == "TRUTH_SOURCE_FIELD_MISSING"
+    assert error["data"]["field"] == "bank_items"
+    assert _snap(db) == before
+
+    # Create the real opening voucher with independently stated allocation, then a
+    # real later bank entry. A historical copy lacks the old allocation fact only.
+    opening_id = get_entity_id(_post(client, "/opening-balances", {
+        **body, "bank_items": [{"bank_account_id": a, "amount": "100"}],
+    }))
     _entry(client, b, 200, "2026-07-01")
+    _, complete = _read(client, "2026-07-31")
+    actual = _rows(complete)
+    assert (actual[a]["expected"], actual[a]["actual"]) == ("100.00", "100.00")
+    assert (actual[b]["expected"], actual[b]["actual"]) == ("200.00", "200.00")
+    assert complete["total"]["expected"] == complete["total"]["actual"] == "300.00"
+    opening = db.get(OpeningBalance, opening_id)
+    allocation = db.query(OpeningBalanceBankAllocation).filter_by(opening_balance_id=opening_id).one()
+    assert opening.bank_allocation_status == "allocated"
+    assert allocation.bank_account_id == a and allocation.amount_l1 == Decimal("100")
+    original_engine = db.get_bind()
+    original_rows = _physical(original_engine)
+    db.load_history((opening, {"bank_allocation_status": None}), (allocation, None))
+    assert db.get_bind() is not original_engine
+    assert _physical(original_engine) == original_rows
+    assert db.get(OpeningBalance, opening_id).bank_allocation_status is None
+    assert db.query(OpeningBalanceBankAllocation).filter_by(opening_balance_id=opening_id).count() == 0
     _, checked = _read(client, "2026-07-31")
     assert checked["total"]["expected"] == checked["total"]["actual"] == "300.00"
     rows = _rows(checked)
@@ -99,3 +130,31 @@ def test_unallocated_old_opening_is_not_silently_assigned_to_first_bank(client, 
     assert any(row["source_type"] == "opening_balance" and row["bank_account_id"] is None
                for row in checked["unassigned_sources"])
     assert checked["status"] == "needs_review"
+    assert _physical(original_engine) == original_rows
+
+
+def test_real_book_net_signs_with_fee_and_reversal(client, db):
+    """A debit and a credit in the same bank must net, not become both positive."""
+    a = _bank(client, "signed")
+    deposit_id = _entry(client, a, 100, "2026-07-01")
+    fee_id = get_entity_id(_post(client, "/bank/entry", {
+        "entry_type": "bank_fee", "amount": 37, "transaction_date": "2026-07-02",
+        "bank_account_id": a, "description": "合成手续费原始流水",
+    }))
+    assert fee_id != deposit_id
+    _, checked = _read(client, "2026-07-31")
+    row = _rows(checked)[a]
+    assert (row["expected"], row["actual"], checked["total"]["actual"]) == ("63.00", "63.00", "63.00")
+    before = db.query(AccountMove).filter_by(
+        source_type="bank_entry", source_id=fee_id, is_reversal=False, state="posted",
+    ).one()
+    before_id = before.id
+    _post(client, f"/bank-transactions/{fee_id}/reverse", {})
+    db.expire_all()
+    after = db.query(AccountMove).filter_by(
+        source_type="bank_entry", source_id=fee_id, is_reversal=True, state="posted",
+    ).one()
+    assert after.reversed_entry_id == before_id
+    _, checked = _read(client, "2026-07-31")
+    row = _rows(checked)[a]
+    assert (row["expected"], row["actual"], checked["total"]["actual"]) == ("100.00", "100.00", "100.00")

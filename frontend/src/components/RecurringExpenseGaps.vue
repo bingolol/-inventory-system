@@ -8,7 +8,10 @@
       <template #title>{{ error }}</template>
       读取失败时无法判断本月是否有漏录，不能当作"没有漏录"。
     </el-alert>
-    <template v-else>
+    <el-alert v-else-if="loading" :closable="false">
+      <template #title>正在读取实际周期费用计划，暂不能判断是否有漏录</template>
+    </el-alert>
+    <template v-else-if="ready">
       <ul v-if="pending.length" class="rg-list">
         <li v-for="item in pending" :key="item.plan_id" class="rg-item">
           <span class="rg-cat">{{ item.category }}</span>
@@ -18,9 +21,9 @@
           <span class="rg-actions">
             <el-button link type="primary" size="small" @click="goExpense">去登记费用</el-button>
             <el-button link type="primary" size="small" data-testid="link-expense"
-                       @click="openLinkDialog(item)">关联已有费用</el-button>
-            <el-button link size="small" @click="mark(item, 'not_applicable')">本月不适用</el-button>
-            <el-button link size="small" @click="mark(item, 'missing')">本月确认未发生</el-button>
+                       :disabled="!writable" @click="openLinkDialog(item)">关联已有费用</el-button>
+            <el-button link size="small" :disabled="!writable" @click="mark(item, 'not_applicable')">本月不适用</el-button>
+            <el-button link size="small" :disabled="!writable" @click="mark(item, 'missing')">本月确认未发生</el-button>
           </span>
         </li>
       </ul>
@@ -39,7 +42,7 @@
           </span>
           <span v-if="item.cancellable" class="rg-actions">
             <el-button link type="warning" size="small" data-testid="unlink-expense"
-                       @click="cancelLink(item)">撤销关联</el-button>
+                       :disabled="!writable" @click="cancelLink(item)">撤销关联</el-button>
           </span>
           <span class="rg-impact">{{ item.impact }}</span>
         </li>
@@ -119,28 +122,83 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import expensesApi from '../api/expenses'
 import { handleError, parseError } from '../utils/errorHandler'
 import { newRequestId } from '../utils/requestId'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodeFields, DecodeError } from '../composables/readResource'
+import { createLedgerScope } from '../utils/ledgerScope'
 
 const props = defineProps({
   period: { type: String, default: '' },
 })
 
-const router = useRouter()
-const data = ref(null)
-const loading = ref(false)
-const error = ref('')
-// 防串期：旧请求晚到直接丢弃
-let requestSeq = 0
+const router = useRouter(), authority = createLedgerScope()
+let alive = true
 
-const pending = computed(() => (data.value?.items || []).filter(i => i.state === 'pending'))
-const linked = computed(() => (data.value?.items || []).filter(i => i.state === 'expense_linked'))
+function decodeGaps(raw) {
+  const label = '周期费用缺漏'
+  const result = decodeFields(raw, {
+    period:'string', items:'array', total:'number', pending_count:'number', coverage_note:'string',
+  }, {label})
+  if (result.period !== props.period || !result.coverage_note.trim() || !Number.isInteger(result.total)
+      || result.total !== result.items.length || !Number.isInteger(result.pending_count)) {
+    throw new DecodeError('周期费用缺漏响应的属期或合计不一致，请重新读取')
+  }
+  const ids = new Set()
+  for (const item of result.items) {
+    decodeFields(item, {
+      plan_id:'number', category:'string', amount_kind_label:'string', state:'string', impact:'string',
+    }, {label})
+    if (!Number.isInteger(item.plan_id) || item.plan_id <= 0 || ids.has(item.plan_id)
+        || !('amount' in item) || (item.amount !== null && !Number.isFinite(item.amount))
+        || !['pending','expense_linked','not_applicable','missing'].includes(item.state)) {
+      throw new DecodeError('周期费用计划的编号、金额或真实判定状态待核')
+    }
+    ids.add(item.plan_id)
+    if (item.state === 'expense_linked') {
+      if (!['auto','explicit'].includes(item.link_source) || !('voucher' in item)
+          || (item.link_source === 'explicit' && item.cancellable !== true)
+          || (item.link_source === 'auto' && item.cancellable === true)) {
+        throw new DecodeError('周期费用的原关联来源待核')
+      }
+      if (item.voucher !== null) {
+        decodeFields(item.voucher, {id:'number', name:'string'}, {label})
+        if (!Number.isInteger(item.voucher.id) || item.voucher.id <= 0) throw new DecodeError('原费用凭证编号待核')
+      }
+    }
+  }
+  if (result.pending_count !== result.items.filter(item => item.state === 'pending').length) {
+    throw new DecodeError('周期费用待处理数量不一致，请重新读取')
+  }
+  return result
+}
+
+const resource = httpReadResource({
+  request: scope => expensesApi.getRecurringGaps(props.period, scope),
+  decode: decodeGaps, key: () => props.period, label: '周期费用缺漏',
+})
+const ready = computed(() => resource.status.value === 'success' && resource.data.value?.period === props.period)
+const loading = computed(() => resource.status.value === 'loading' ||
+  (resource.status.value === 'success' && !ready.value))
+const error = resource.errorMessage
+const data = computed(() => ready.value ? resource.data.value : null)
+const writable = computed(() => authority.capture().writable)
+const pending = computed(() => data.value ? data.value.items.filter(i => i.state === 'pending') : [])
+const linked = computed(() => data.value ? data.value.items.filter(i => i.state === 'expense_linked') : [])
 const note = computed(() => data.value?.coverage_note || '')
 const visible = computed(() => !!props.period)
+
+function scopeFor(item, state) {
+  const scope = authority.capture()
+  if (!alive || !scope.verified || !scope.writable || !ready.value ||
+      !data.value?.items.includes(item) || item.state !== state) return null
+  return {scope, period:props.period}
+}
+const current = binding => alive && binding && authority.same(binding.scope) && props.period === binding.period
 
 function formatAmount(amount) {
   // 金额未知显示"金额未知"，不显示 0
@@ -158,36 +216,24 @@ function goVoucher(voucherId) {
 }
 
 async function mark(item, state) {
+  const binding = scopeFor(item, 'pending')
+  if (!binding) return
   try {
     await expensesApi.markRecurringPeriod({
-      plan_id: item.plan_id, period: props.period, state, notes: '',
-    })
+      plan_id: item.plan_id, period: binding.period, state, notes: '',
+    }, binding.scope.api)
+    if (!current(binding)) return
     ElMessage.success(state === 'not_applicable' ? '已标记本月不适用' : '已标记本月确认未发生')
     await load()
   } catch (e) {
-    handleError(e, { defaultMsg: '标记失败' })
+    if (current(binding)) handleError(e, { defaultMsg: '标记失败' })
   }
 }
 
-async function load() {
-  if (!props.period) { data.value = null; return }
-  const seq = ++requestSeq
-  loading.value = true
-  try {
-    const result = await expensesApi.getRecurringGaps(props.period)
-    if (seq !== requestSeq) return
-    data.value = result ?? null
-    error.value = ''
-  } catch (e) {
-    if (seq !== requestSeq) return
-    data.value = null
-    error.value = e?.response?.data?.error?.message || e?.message || '周期费用计划读取失败'
-  } finally {
-    if (seq === requestSeq) loading.value = false
-  }
+function load() {
+  if (!props.period) { resource.invalidate(); return Promise.resolve(false) }
+  return resource.reload()
 }
-
-watch(() => props.period, load, { immediate: true })
 
 // ── 关联已有费用弹窗 ──
 const LINK_DIALOG_INITIAL = {
@@ -198,6 +244,8 @@ const LINK_DIALOG_INITIAL = {
   submitting: false, lastBody: null,
 }
 const linkDialog = ref({ ...LINK_DIALOG_INITIAL })
+let linkBinding = null
+const linkCurrent = binding => current(binding) && linkBinding === binding && linkDialog.value.visible
 
 const checkedRows = computed(() => linkDialog.value.rows.filter(r => r.checked))
 const checkedCount = computed(() => checkedRows.value.length)
@@ -245,9 +293,13 @@ function coveragePeriods(plan, currentPeriod) {
 }
 
 async function openLinkDialog(item) {
+  const binding = scopeFor(item, 'pending')
+  if (!binding) return
+  linkBinding = binding
   linkDialog.value = { ...LINK_DIALOG_INITIAL, visible: true, loading: true }
   try {
-    const plans = (await expensesApi.getRecurringPlans()) ?? []
+    const plans = (await expensesApi.getRecurringPlans(binding.scope.api)) ?? []
+    if (!linkCurrent(binding)) return
     const plan = plans.find(p => p.id === item.plan_id)
     if (!plan) {
       linkDialog.value.loading = false
@@ -256,17 +308,19 @@ async function openLinkDialog(item) {
     }
     // getExpenses(params) 直接收 axios 的 params 对象：{ category, page_size }；
     // 包一层 { params: ... } 会把参数嵌套丢掉，列表退回默认分页漏掉目标费用单
-    const page = await expensesApi.getExpenses({ category: plan.category, page_size: 200 })
+    const page = await expensesApi.getExpenses({ category: plan.category, page_size: 200 }, binding.scope.api)
+    if (!linkCurrent(binding)) return
     const items = page?.items ?? []
     linkDialog.value.plan = plan
     linkDialog.value.expenses = items.filter(exp => !exp.is_reversed)
     linkDialog.value.expenseTotal = page?.total ?? items.length
     // 只按后端 total 与本页条数判定截断，不用前端过滤后的数量冒充分页事实
     linkDialog.value.expenseTotalTruncated = (page?.total ?? 0) > items.length
-    linkDialog.value.rows = coveragePeriods(plan, props.period)
+    linkDialog.value.rows = coveragePeriods(plan, binding.period)
       .map(period => ({ period, checked: true, amount: '' }))
     linkDialog.value.loading = false
   } catch (e) {
+    if (!linkCurrent(binding)) return
     linkDialog.value.loading = false
     linkDialog.value.loadError = parseError(e).message || '弹窗初始化失败'
     handleError(e, { defaultMsg: '关联弹窗初始化失败' })
@@ -274,6 +328,7 @@ async function openLinkDialog(item) {
 }
 
 function closeLinkDialog() {
+  linkBinding = null
   linkDialog.value = { ...LINK_DIALOG_INITIAL }
 }
 
@@ -310,6 +365,7 @@ function validateLocal() {
 }
 
 async function submitLink() {
+  if (!linkCurrent(linkBinding) || !writable.value) return
   const localError = validateLocal()
   if (localError) {
     linkDialog.value.localError = localError
@@ -335,14 +391,18 @@ function retryLink() {
 }
 
 async function sendLink(body) {
+  const binding = linkBinding
+  if (!linkCurrent(binding) || !writable.value) return
   linkDialog.value.submitting = true
   try {
-    const result = await expensesApi.linkPlanExpense(body)
+    const result = await expensesApi.linkPlanExpense(body, binding.scope.api)
+    if (!linkCurrent(binding)) return
     const replayed = result?.idempotent_replay ? '（幂等重放，未产生新关联）' : ''
     ElMessage.success(`已关联 ${body.items.length} 个属期的费用${replayed}`)
     closeLinkDialog()
     await load()
   } catch (e) {
+    if (!linkCurrent(binding)) return
     // 弹窗不关：422 的具体说明就地完整展示，用户取消勾选或改金额后重新提交
     const info = parseError(e)
     const details = info.data?.details
@@ -351,15 +411,17 @@ async function sendLink(body) {
       : info.message
     linkDialog.value.lastBody = body
   } finally {
-    if (linkDialog.value.visible) linkDialog.value.submitting = false
+    if (linkCurrent(binding)) linkDialog.value.submitting = false
   }
 }
 
 async function cancelLink(item) {
+  const binding = scopeFor(item, 'expense_linked')
+  if (!binding || item.cancellable !== true) return
   try {
     await ElMessageBox.confirm(
       [
-        `费用属期：${props.period}。`,
+        `费用属期：${binding.period}。`,
         '撤销后，这期回到未处理。原费用单与凭证仍保留。',
         '要恢复使用同一费用单，先撤销同批其余属期，再整批关联；也可另选费用单。',
       ].join('\n'),
@@ -369,19 +431,25 @@ async function cancelLink(item) {
   } catch {
     return
   }
+  if (!current(binding) || !scopeFor(item, 'expense_linked')) return
   try {
     const result = await expensesApi.unlinkPlanPeriod({
-      plan_id: item.plan_id, period: props.period, notes: '',
-    })
+      plan_id: item.plan_id, period: binding.period, notes: '',
+    }, binding.scope.api)
+    if (!current(binding)) return
     ElMessage.success(result?.already_cancelled
-      ? `属期 ${props.period} 的关联此前已撤销，无需重复操作`
-      : `已撤销属期 ${props.period} 的费用关联`)
+      ? `属期 ${binding.period} 的关联此前已撤销，无需重复操作`
+      : `已撤销属期 ${binding.period} 的费用关联`)
     await load()
   } catch (e) {
-    handleError(e, { defaultMsg: '撤销关联失败' })
+    if (current(binding)) handleError(e, { defaultMsg: '撤销关联失败' })
   }
 }
 
+// The reader invalidates the view synchronously on authority changes. Batch the
+// next real request until the store has finished updating all identity fields.
+watch([()=>props.period, authority.key], () => {closeLinkDialog();load()}, {immediate:true})
+onBeforeUnmount(()=>{alive=false;closeLinkDialog()})
 defineExpose({ refresh: load })
 </script>
 

@@ -3,8 +3,8 @@
 「利润表某一行 = 哪些科目按什么方向合成」只应该在一处声明：DSL
 （`reports/definitions/income_statement.py`）。本文件钉住「别处不再另写一份」：
 
-- `_profit` 常量 ↔ income_statement 模块别名（同一对象，不许拆）；
-- DSL 声明 ↔ `_profit` 常量（科目组成与方向一致）；
+- `profit_basis` 常量 ↔ income_statement 模块别名（同一对象，不许拆）；
+- DSL 声明 ↔ `profit_basis` 常量（科目组成与方向一致）；
 - **下钻取数计划从 DSL 编译**（`reports/pnl_plans.py`）：每个可下钻的取数键
   都有计划，且计划的科目/方向等于 DSL 声明——这是「删掉平行表」之后的替代锁，
   原来钉 `IS_SIMPLE_SOURCES` 的那几条在这里改成钉「计划由 DSL 派生」。
@@ -15,7 +15,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from crud.finance import _profit
+from domain import profit_basis
 from reports.definitions.income_statement import INCOME_STATEMENT
 from reports.dsl import Formula
 from reports.pnl_plans import all_planned_keys, plan_for
@@ -57,29 +57,29 @@ def _dsl_parts(key):
 
 
 def test_revenue_codes_match_dsl():
-    """营业收入行的 DSL 科目组成 == _profit.REVENUE_CODES。
+    """营业收入行的 DSL 科目组成 == profit_basis.REVENUE_CODES。
 
     组合式字段的**每个 Part** 都必须等于同一组科目：借贷两向共用一份科目清单，
     任一向少写一个科目都会让收入/成本口径漂移，而并集仍可能看起来正确。
     """
     for index, part_codes in enumerate(_dsl_parts('revenue')):
-        assert part_codes == set(_profit.REVENUE_CODES), (
+        assert part_codes == set(profit_basis.REVENUE_CODES), (
             f'revenue 第{index}段的科目与 REVENUE_CODES 不一致: '
-            f'{sorted(part_codes)} vs {sorted(_profit.REVENUE_CODES)}')
+            f'{sorted(part_codes)} vs {sorted(profit_basis.REVENUE_CODES)}')
 
 
 def test_cost_codes_match_dsl():
-    """营业成本行的 DSL 科目组成 == _profit.COST_CODES。"""
-    assert set(_dsl_codes('cost_of_goods_sold')) == set(_profit.COST_CODES)
+    """营业成本行的 DSL 科目组成 == profit_basis.COST_CODES。"""
+    assert set(_dsl_codes('cost_of_goods_sold')) == set(profit_basis.COST_CODES)
 
 
 def test_expense_codes_cover_dsl_expense_lines():
-    """销售/管理/财务/税金及附加四行合起来 == _profit.EXPENSE_CODES。"""
+    """销售/管理/财务/税金及附加四行合起来 == profit_basis.EXPENSE_CODES。"""
     dsl = set()
     for key in ('selling_expenses', 'administrative_expenses',
                 'financial_expenses', 'tax_surcharges'):
         dsl |= set(_dsl_codes(key))
-    assert dsl == set(_profit.EXPENSE_CODES)
+    assert dsl == set(profit_basis.EXPENSE_CODES)
 
 
 def test_surcharge_uses_prefix_aggregation():
@@ -87,16 +87,16 @@ def test_surcharge_uses_prefix_aggregation():
     field = _field('tax_surcharges')
     assert field.transform is None
     assert field.source.prefix_match is True
-    assert field.source.codes == [_profit.TAXES_AND_SURCHARGES_EXPENSE]
+    assert field.source.codes == [profit_basis.TAXES_AND_SURCHARGES_EXPENSE]
 
 
 def test_non_operating_codes_match_dsl():
     """营业外收入/支出行的 DSL 科目组成 == _profit 的两组常量（逐 Part 验）。"""
     for index, part_codes in enumerate(_dsl_parts('non_operating_income')):
-        assert part_codes == set(_profit.NON_OP_INCOME_CODES), (
+        assert part_codes == set(profit_basis.NON_OP_INCOME_CODES), (
             f'non_operating_income 第{index}段不一致: {sorted(part_codes)}')
     for index, part_codes in enumerate(_dsl_parts('non_operating_expense')):
-        assert part_codes == set(_profit.NON_OP_EXPENSE_CODES), (
+        assert part_codes == set(profit_basis.NON_OP_EXPENSE_CODES), (
             f'non_operating_expense 第{index}段不一致: {sorted(part_codes)}')
 
 
@@ -202,10 +202,10 @@ class _PrefixSnapshot:
 def test_tax_base_profit_uses_prefix_so_parent_and_child_are_not_double_counted():
     """6403 父科目与子科目同时有发生额时，税基利润只吃一次前缀合计。"""
     snapshot = _PrefixSnapshot({
-        _profit.TAXES_AND_SURCHARGES_EXPENSE: (Decimal('100'), Decimal('0')),
+        profit_basis.TAXES_AND_SURCHARGES_EXPENSE: (Decimal('100'), Decimal('0')),
         '640302': (Decimal('50'), Decimal('0')),
     })
-    profit = _profit.compute_cumulative_profit(
+    profit = profit_basis.compute_cumulative_profit(
         snapshot, datetime(2026, 1, 1), datetime(2026, 12, 31))
     assert profit == Decimal('-150.00')
 
@@ -223,8 +223,9 @@ def test_no_parallel_simple_sources_table_in_trace():
     #347 时这份表叫 IS_SIMPLE_SOURCES / IS_EXPENSE_DETAILS；删掉之后科目与方向
     只从 DSL 编译。这里直接扫模块属性，任何人重新引入同名或同形声明都会红。
     """
-    from services import report_trace
+    from services import report_trace, report_trace_snapshot
 
-    for name in ('IS_SIMPLE_SOURCES', 'IS_EXPENSE_DETAILS', 'IS_SURCHARGE_SUB_CODES'):
-        assert not hasattr(report_trace, name), (
-            f'services.report_trace 又出现了平行声明 {name}；科目与方向只能从 DSL 编译')
+    for module in (report_trace, report_trace_snapshot):
+        for name in ('IS_SIMPLE_SOURCES', 'IS_EXPENSE_DETAILS', 'IS_SURCHARGE_SUB_CODES'):
+            assert not hasattr(module, name), (
+                f'{module.__name__} 又出现了平行声明 {name}；科目与方向只能从 DSL 编译')

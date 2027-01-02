@@ -1,4 +1,7 @@
 """Immutable report versions: software and assistant share one snapshot/source write."""
+from services.report_write_facts import prepare_report_version
+
+from enums import ReportVerification
 from dataclasses import dataclass
 from sqlalchemy.orm import Session
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
@@ -8,17 +11,10 @@ from models_reporting import ReportVersion
 from schemas.report_contract import SourceLinkInput
 from schemas.report_version import ReportVersionCreate
 from services.report_contract import add_source_links
-from services.report_trace import build_version_source_chain, version_source_target_key
-from services.report_versions import report_fingerprint, require_current_report_for_save, version_detail
+from services.report_trace_sources import version_source_target_key
+from services.report_versions import version_detail
 
 
-def prepare_report_version(cmd,db):
-    data=ReportVersionCreate.model_validate(cmd.data)
-    report=require_current_report_for_save(db,cmd.account_id,data)
-    return {'account_id':cmd.account_id,'report_type':data.report_type,'reference_date':data.date.isoformat(),
-            'period_start':report['period_start'],'period_end':report['period_end'],'basis_note':data.basis_note.strip(),
-            'snapshot':report,'snapshot_sha256':report_fingerprint(report),
-            'chain':build_version_source_chain(db,cmd.account_id,report)}
 
 
 def _validate_version(cmd,db):
@@ -48,5 +44,5 @@ class SaveReportVersionHandler(CommandHandler):
         for (statement,line_code),refs in prepared['chain'].items():
             target_key=version_source_target_key(statement,line_code,version.id)
             add_source_links(db,cmd.account_id,'report_line',target_key,[
-                SourceLinkInput(role='amount',verification='system_query',**ref) for ref in refs])
+                SourceLinkInput(role='amount',verification=ReportVerification.SYSTEM_QUERY,**ref) for ref in refs])
         return version_detail(db,cmd.account_id,version.id)

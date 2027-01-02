@@ -100,7 +100,9 @@ import VATReportSection from '../components/VATReportSection.vue'
 import IncomeTaxReportSection from '../components/IncomeTaxReportSection.vue'
 import AccountingTip from '../components/AccountingTip.vue'
 import FormGroup from '../components/FormGroup.vue'
-import { useAccountStore } from '../stores/account'
+import { createLedgerScope } from '../utils/ledgerScope'
+import { useEnumsStore } from '../stores/enums'
+import { readTaxCheckResult } from '../utils/taxReadFacts'
 import { handleError } from '../utils/errorHandler'
 import { currentMonth } from '../utils/date'
 
@@ -139,7 +141,7 @@ const legacySegment = computed(() => ({
   checks: taxCheckResult.value?.checks || [],
   invoice_lines: taxCheckResult.value?.invoice_lines || [],
 }))
-const accountStore = useAccountStore()
+const authority=createLedgerScope(),enumsStore=useEnumsStore()
 let requestVersion = 0
 const invalidateCheck = () => {
   requestVersion++
@@ -148,7 +150,7 @@ const invalidateCheck = () => {
   taxChecking.value = false
 }
 watch(taxCheckForm, invalidateCheck, { deep: true, flush: 'sync' })
-watch(() => [accountStore.currentAccountId, accountStore.instanceId], () => {
+watch(authority.key, () => {
   invalidateCheck()
   taxCheckForm.value = emptyForm()
   taxCheckDialogVisible.value = false
@@ -165,11 +167,15 @@ const showTaxCheckDialog = async () => {
   taxCheckDialogVisible.value = true
   // 预填账面值作建议：可修改，清空表示未知；只填空栏，不覆盖手填值
   if (!taxCheckForm.value.period) return
-  const version = requestVersion
+  const version=requestVersion,scope=authority.capture(),period=taxCheckForm.value.period
+  if(!scope.verified)return
   try {
-    const result = await invoicesApi.taxCheck({ period: taxCheckForm.value.period })
-    if (version !== requestVersion) return
-    for (const detail of result.checks || []) {
+    await enumsStore.fetchEnums()
+    if(version!==requestVersion||!authority.same(scope)||!enumsStore.loaded)return
+    const result=await invoicesApi.taxCheck({period},scope.api)
+    if(version!==requestVersion||!authority.same(scope))return
+    const actual=readTaxCheckResult(result,period,enumsStore.enums)
+    for (const detail of actual.checks) {
       if (detail.book_exact != null && !String(taxCheckForm.value[detail.key] ?? '').trim()) {
         taxCheckForm.value[detail.key] = detail.book_exact
       }
@@ -185,22 +191,27 @@ const handleTaxCheck = async () => {
     taxCheckError.value = '请先选择核对月份。'
     return
   }
-  const version = requestVersion
+  const version=requestVersion,scope=authority.capture()
+  if(!scope.verified){taxCheckError.value='账套身份待核，不能核对。';return}
   const params = Object.fromEntries(Object.entries(taxCheckForm.value)
     .filter(([, value]) => value != null && String(value).trim() !== '')
     .map(([key, value]) => [key, String(value).trim()]))
   taxChecking.value = true
   try {
-    const r = await invoicesApi.taxCheck(params)
-    if (version !== requestVersion) return
-    taxCheckResult.value = r
-    if (r.all_passed) {
+    await enumsStore.fetchEnums()
+    if(version!==requestVersion||!authority.same(scope))return
+    if(!enumsStore.loaded)throw new Error('发票枚举尚未核实')
+    const r=await invoicesApi.taxCheck(params,scope.api)
+    if(version!==requestVersion||!authority.same(scope))return
+    const actual=readTaxCheckResult(r,params.period,enumsStore.enums)
+    taxCheckResult.value=actual
+    if(actual.all_passed===true){
       ElMessage.success('所列金额全部匹配')
     } else {
       ElMessage.warning('存在不匹配或缺失项，请查看核对明细')
     }
   } catch (e) {
-    if (version !== requestVersion) return
+    if(version!==requestVersion||!authority.same(scope))return
     const info = handleError(e, { defaultMsg: '税务核对失败', feedback: 'silent' })
     if (info.cancelled) return
     const fields = Array.isArray(info.data?.fields) ? info.data.fields : []

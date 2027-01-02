@@ -216,6 +216,14 @@ def test_closed_period_no_rewrite(client, db, mode):
             ).status_code
             == 200
         )
+        interest = flows(db, aid, b)[-1]
+        assert interest.account_id == aid and interest.bank_account_id == b
+        assert interest.amount_l1 == D("18.00") and interest.transaction_type == "inflow"
+    else:
+        receipt = db.get(models.Receipt, r)
+        tx_row = flows(db, aid, b)[-1]
+        assert receipt.account_id == aid and receipt.bank_transaction_id == tx_row.id
+        assert (tx_row.source_type, tx_row.source_id, tx_row.amount_l1) == ("receipt", r, D("200.00"))
     tx = flows(db, aid, b)[-1].id
     c = post(client, aid, "/finance/month-close", period="2026-08", require_confirm=True)
     assert c.status_code == 200, c.text
@@ -223,10 +231,16 @@ def test_closed_period_no_rewrite(client, db, mode):
     assert before["closed"]
     if mode == "interest-reverse":
         res = reverse(client, aid, f"/bank-transactions/{tx}")
+        assert res.status_code == 409, res.text
+        assert res.json()["error"]["code"] == "PERIOD_CLOSED", res.text
     elif mode == "receipt-reverse":
         control = reverse(client, aid, f"/receipts/{r}")
-        assert control.status_code == 409
+        assert control.status_code == 409, control.text
+        assert control.json()["error"]["code"] == "PERIOD_CLOSED", control.text
+        assert before == state("RECEIPT_PERIOD_BLOCKED", client, db, aid, b)
         res = reverse(client, aid, f"/bank-transactions/{tx}")
+        assert res.status_code == 409, res.text
+        assert res.json()["error"]["code"] == "BANK_TRANSACTION_ALREADY_LINKED", res.text
     else:
         control = post(
             client,
@@ -237,7 +251,10 @@ def test_closed_period_no_rewrite(client, db, mode):
             transaction_date="2026-08-10",
             bank_account_id=b,
         )
-        assert control.status_code == 409
+        assert mode == "late-interest"
+        assert control.status_code == 409, control.text
+        assert control.json()["error"]["code"] == "PERIOD_CLOSED", control.text
+        assert before == state("LATE_ENTRY_BLOCKED", client, db, aid, b)
         entry = post(
             client,
             aid,
@@ -249,12 +266,60 @@ def test_closed_period_no_rewrite(client, db, mode):
             description="合成迟到回单",
             client_request_id_l1="audit-late",
         )
-        if entry.status_code == 200:
-            res = post(client, aid, f"/bank-transactions/{entry.json()['id']}/recognize", entry_type="interest_income")
-        else:
-            res = entry
+        # A fresh manual bank transaction is itself a financial write. It
+        # must not be inserted after close and then left pending recognition.
+        assert entry.status_code == 409, entry.text
+        assert entry.json()["error"]["code"] == "PERIOD_CLOSED", entry.text
+        res = entry
     after = state("CLOSED_AFTER", client, db, aid, b)
     assert res.status_code >= 400 and before == after, (before, after)
+
+
+def _assert_actual_cash_mirror(client, db, aid, bank_id, tx_id, before, after):
+    """The receipt/payment reversal keeps the original bank row immutable.
+
+    Unlike a standalone bank reversal, its economic state is proven by the
+    unique negative source document + opposite bank movement + reversed
+    original journal and the same public source authority, not a raw flag.
+    """
+    from finance_integration import get_existing_ledger_id
+
+    original_tx = db.get(models.BankTransaction, tx_id)
+    assert original_tx.account_id == aid and original_tx.bank_account_id == bank_id
+    assert original_tx.source_type in {"receipt", "payment"}
+    assert next(row for row in before["txs"] if row[0] == tx_id) == next(
+        row for row in after["txs"] if row[0] == tx_id)
+    assert len(after["txs"]) == len(before["txs"]) + 1
+    model = models.Receipt if original_tx.source_type == "receipt" else models.Payment
+    label = "收款" if original_tx.source_type == "receipt" else "付款"
+    original = db.get(model, original_tx.source_id)
+    assert original.account_id == aid and original.bank_transaction_id == tx_id
+    reverse_doc = db.query(model).filter_by(account_id=aid,
+        description=f"冲销{label} #{original.id}").one()
+    assert reverse_doc.amount_l1 == -original.amount_l1
+    assert (reverse_doc.settled_entity_type, reverse_doc.settled_entity_id) == (
+        original.settled_entity_type, original.settled_entity_id)
+    mirror = db.get(models.BankTransaction, reverse_doc.bank_transaction_id)
+    assert mirror.account_id == aid and mirror.bank_account_id == bank_id
+    assert mirror.id != tx_id and mirror.source_type == original_tx.source_type
+    assert mirror.source_id == reverse_doc.id and mirror.amount_l1 == original_tx.amount_l1
+    assert mirror.transaction_type == ("outflow" if original_tx.transaction_type == "inflow" else "inflow")
+    assert mirror.transaction_date_l1 == original_tx.transaction_date_l1
+
+    ledger_id = get_existing_ledger_id(db, aid)
+    origin_move = db.query(AccountMove).filter_by(ledger_id=ledger_id,
+        source_type=original_tx.source_type, source_id=original.id,
+        is_reversal=False, state="posted").one()
+    reverse_move = db.query(AccountMove).filter_by(ledger_id=ledger_id,
+        reversed_entry_id=origin_move.id, is_reversal=True, state="posted").one()
+    assert sorted((row.ledger_account_id, row.debit_l2, row.credit_l2) for row in origin_move.line_ids) == sorted(
+        (row.ledger_account_id, row.credit_l2, row.debit_l2) for row in reverse_move.line_ids)
+    dto = get(client, aid, "/bank-transactions", bank_account_id=bank_id, page_size=100)
+    actual = next(row for row in dto["items"] if row["id"] == tx_id)["source_authority"]
+    assert actual["status"] == "reversed", actual
+    assert actual["reversal_transaction_id"] == mirror.id
+    assert {"entity_type": original_tx.source_type, "entity_id": original.id} in actual["source_refs"]
+    assert actual["actions"]["reverse"]["allowed"] is False
 
 
 @pytest.mark.parametrize("mode", ["flow-then-receipt", "receipt-then-flow", "flow-then-payment", "interest-mirror"])
@@ -290,7 +355,11 @@ def test_single_economic_reverse(client, db, mode):
         expectation = D(0)
     else:
         b, o, s, r = seed(client, aid, "120.00")
-        tx = flows(db, aid, b)[0].id
+        receipt = db.get(models.Receipt, r)
+        receipt_tx = flows(db, aid, b)[0]
+        tx = receipt_tx.id
+        assert receipt.account_id == aid and receipt.bank_transaction_id == tx
+        assert (receipt_tx.source_type, receipt_tx.source_id, receipt_tx.amount_l1) == ("receipt", r, D("200.00"))
         if mode == "flow-then-payment":
             pay = get_entity_id(
                 call(
@@ -312,12 +381,20 @@ def test_single_economic_reverse(client, db, mode):
                 )
             )
             tx = flows(db, aid, b)[-1].id
+            payment = db.get(models.Payment, pay)
+            payment_tx = db.get(models.BankTransaction, tx)
+            assert payment.account_id == aid and payment.bank_transaction_id == tx
+            assert (payment_tx.source_type, payment_tx.source_id, payment_tx.amount_l1) == ("payment", pay, D("100.00"))
+            assert db.get(models.BankAccount, b).balance_l4 == D("100.00")
             paths = [f"/bank-transactions/{tx}", f"/payments/{pay}"]
             expectation = D(200)
         elif mode == "flow-then-receipt":
+            assert not receipt_tx.is_reversed and db.get(models.BankAccount, b).balance_l4 == D("200.00")
             paths = [f"/bank-transactions/{tx}", f"/receipts/{r}"]
             expectation = D(0)
         else:
+            assert mode == "receipt-then-flow"
+            assert not receipt_tx.is_reversed and db.get(models.BankAccount, b).balance_l4 == D("200.00")
             paths = [f"/receipts/{r}", f"/bank-transactions/{tx}"]
             expectation = D(0)
         for path in paths:
@@ -325,12 +402,18 @@ def test_single_economic_reverse(client, db, mode):
             response = reverse(client, aid, path)
             if path.startswith("/bank-transactions"):
                 assert response.status_code == 409, response.text
+                assert response.json()["error"]["code"] == "BANK_TRANSACTION_ALREADY_LINKED"
                 assert before == state("BLOCKED", client, db, aid, b)
             else:
                 assert response.status_code == 200, response.text
+                canonical_result = state("CANONICAL_REVERSED", client, db, aid, b)
+                assert D(canonical_result["bank"]) == D(canonical_result["gl"]) == expectation
+                _assert_actual_cash_mirror(client, db, aid, b, tx, before, canonical_result)
     final = state("REVERSE_FINAL", client, db, aid, b)
-    close = post(client, aid, "/finance/month-close", period="2026-08", require_confirm=True)
     assert D(final["bank"]) == D(final["gl"]) == expectation, (mode, final)
+    close = post(client, aid, "/finance/month-close", period="2026-08", require_confirm=True)
+    assert close.status_code == 200, close.text
+    assert close.json()["closed_state"]["closed"] is True
 
 
 @pytest.mark.parametrize("mode", ["fee-first", "repay-first"])
@@ -546,10 +629,19 @@ def test_generic_voucher_reverse_cannot_undo_bank_side_only(client, db, mode):
         assert response.status_code == 200, response.text
         tx = flows(db, aid, b)[-1].id
         source, sid = "bank_entry", tx
+        interest = db.get(models.BankTransaction, tx)
+        assert interest.account_id == aid and interest.bank_account_id == b
+        assert interest.amount_l1 == D("18.00") and interest.transaction_type == "inflow"
         canonical = f"/bank-transactions/{tx}"
+        expected_balance = D("200.00")
     else:
         source, sid = "receipt", receipt
+        original_receipt = db.get(models.Receipt, receipt)
+        original_tx = db.get(models.BankTransaction, original_receipt.bank_transaction_id)
+        assert original_receipt.account_id == aid and original_tx.bank_account_id == b
+        assert (original_tx.source_type, original_tx.source_id, original_tx.amount_l1) == ("receipt", receipt, D("200.00"))
         canonical = f"/receipts/{receipt}"
+        expected_balance = D("0.00")
     owner = db.get(models.Account, aid)
     lid = db.query(Ledger).filter_by(code=owner.code).one().id
     original = (
@@ -566,7 +658,7 @@ def test_generic_voucher_reverse_cannot_undo_bank_side_only(client, db, mode):
     )
     assert reverse(client, aid, canonical).status_code == 200
     after = snapshot(client, db, aid, b)
-    assert after["bank"] == after["gl"]
+    assert D(after["bank"]) == D(after["gl"]) == expected_balance
 
 
 @pytest.mark.parametrize("complete", [True, False])
@@ -603,6 +695,21 @@ def test_generic_voucher_repair_requires_complete_mirror_evidence(client, db, co
     original = (
         db.query(AccountMove).filter_by(ledger_id=lid, source_type="receipt", source_id=rid, is_reversal=False).one()
     )
+    # The repair proof itself is a read-only service: run it against the actual
+    # original plus persisted historical mirror, independently of claim actions.
+    from errors import BusinessError, ErrorCode
+    from services.bank_reversal_evidence import require_bank_voucher_reversal_evidence
+    from tests.integration.test_ledger_identity import _physical_snapshot
+
+    proof_before = _physical_snapshot(db.get_bind())
+    if complete:
+        assert require_bank_voucher_reversal_evidence(db, aid, "receipt", rid, original) is None
+    else:
+        with pytest.raises(BusinessError) as denied:
+            require_bank_voucher_reversal_evidence(db, aid, "receipt", rid, original)
+        assert denied.value.code == ErrorCode.JOURNAL_REVERSAL_INVALID
+    assert _physical_snapshot(db.get_bind()) == proof_before
+
     before = snapshot(client, db, aid, b)
     response = reverse(client, aid, f"/finance/journal/moves/{original.id}")
     after = snapshot(client, db, aid, b)

@@ -8,11 +8,13 @@ import hashlib
 import json
 from datetime import datetime
 
+from enums import AccountMoveState
 from commands.idempotency import normalize_key
 from errors import BusinessError, ErrorCode
 from finance_integration import get_existing_ledger_id
 from operation_result import EntityType
 from policy.business_date import as_local_datetime, as_business_date, require_return_not_before_order
+from services.order_receipt_projection import original_return_receipt
 
 
 def _reject_missing():
@@ -56,12 +58,6 @@ def return_request_identity(cmd):
     return key,digest
 
 
-def original_return_receipt(doc):
-    return {
-        "return_id":doc.id, "order_id":doc.original_order_id, "return_no":doc.return_no,
-        "return_date":doc.return_date_l1.isoformat(),
-        "total_with_tax":format(doc.total_with_tax_l1,"f"), "move_id":doc.move_id,
-    }
 
 
 def _return_models(cmd):
@@ -88,7 +84,7 @@ def read_return_replay(cmd,db):
     doc=rows[0]
     order=db.query(model).filter_by(account_id=cmd.account_id,id=doc.original_order_id).one_or_none()
     move=db.query(AccountMove).filter_by(id=doc.move_id,ledger_id=ledger,source_type=source_kind,
-                                          source_id=doc.id,state="posted",is_reversal=False).one_or_none()
+                                          source_id=doc.id,state=AccountMoveState.POSTED,is_reversal=False).one_or_none()
     if (order is None or move is None or doc.status!="posted"
             or move.date_l1!=as_business_date(doc.return_date_l1)):
         raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={
@@ -128,8 +124,45 @@ def validate_return_request(cmd,db):
     red=f"；依据红票#{cmd.red_invoice_id}" if cmd.red_invoice_id is not None else ""
     cmd.approval_summary=(f"{label}，原单「{_approval_label(order.order_no)}」#{order.id}，"
                           f"实际日期{as_business_date(cmd.return_date)}；{details}{red}；不自动登记退款")
-    if cmd.order_type=="purchase" and cmd.red_invoice_id is not None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"采购红票走实际红票来源入口，不混在普通退货请求"})
+    if cmd.order_type=="purchase":
+        if cmd.red_invoice_id is not None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"采购红票走实际红票来源入口，不混在普通退货请求"})
+        from services.personal_advance_link import require_independent_purchase_return_source
+        require_independent_purchase_return_source(db,cmd.account_id,order)
+
+
+def preview_purchase_return(cmd, db, *, write_intent):
+    """Read-only source/amount preparation for the real purchase return request.
+
+    This neither reserves a confirmation nor writes an allocation. The caller
+    provides a fresh actual write-intent proof checked within its read snapshot;
+    the formal dispatcher independently reacquires authority and the write lock.
+    """
+    from commands.base import _assert_period_open
+    from ledger_authority import require_authorized_ledger
+    from ._purchase import prepare_purchase_return
+
+    require_authorized_ledger(db,account_id=cmd.account_id,authority=write_intent,
+                              write=False,check_write_intent=True)
+    if cmd.order_type != "purchase":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"本预演仅用于采购退货"})
+    # An exact old receipt may be read before the current-period/advance gates,
+    # just as the formal replay. Changing the request under its key is rejected.
+    prior=read_return_replay(cmd,db)
+    if prior is not None:
+        receipt=prior.return_receipt
+        return {"preview_scope":"original_receipt","status":"already_recorded","idempotent_replay":True,
+                "return_receipt":receipt,"amount_with_tax":receipt["total_with_tax"],
+                "message":"已找到同一原次退货回执，只读回显；未新增退货、凭证或退款。"}
+    _assert_period_open(cmd,db)
+    validate_return_request(cmd,db)
+    order,return_dt,_,_,cost,tax,gross=prepare_purchase_return(db,cmd.account_id,cmd.order_id,
+                                                                      cmd.return_date,cmd.items)
+    return {"preview_scope":"source_facts","order_id":order.id,"return_date":return_dt.date().isoformat(),
+            "idempotent_replay":False,"amount_with_tax":format(gross,"f"),
+            "cost_return":format(cost,"f"),"input_vat_reversal":format(tax,"f"),
+            "message":"已核原采购来源、垫付责任及本次退货金额；仅只读预演，未写入、未发起确认。"
+                      "正式提交仍须重新核实权限、期间及实际库存，不自动登记退款。"}
 
 
 def record_return_request(cmd,db,result):

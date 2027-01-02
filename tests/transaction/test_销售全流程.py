@@ -9,7 +9,6 @@
   - test_delivery_check.py  T1-T6 交付目标
 """
 
-import time
 import pytest
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime
@@ -64,10 +63,11 @@ def bootstrap(client, db):
                             employee_count=10)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def ids(client):
-    """模块级共享 ID：商品/客户/供应商"""
-    tag = str(int(time.time()))[-6:]
+    """各用例独立商品和期初采购，避免其他用例的后续库存影响历史成本。"""
+    from uuid import uuid4
+    tag = uuid4().hex[:8]
 
     pid, _ = api_create_product(client, HEADERS,
         name=f"商品-A-{tag}", sku=f"SKU-A-{tag}",
@@ -75,14 +75,17 @@ def ids(client):
     pid2, _ = api_create_product(client, HEADERS,
         name=f"商品-B-{tag}", sku=f"SKU-B-{tag}",
         purchase_price=12, sale_price=25, category="测试")
-    cid, _ = api_create_customer(client, HEADERS, name=f"客户-{tag}")
-    sid, _ = api_create_supplier(client, HEADERS, name=f"供应商-{tag}")
+    customer_name=f"测试客户-{tag}"
+    supplier_name=f"测试供应商-{tag}"
+    cid, _ = api_create_customer(client, HEADERS, name=customer_name)
+    sid, _ = api_create_supplier(client, HEADERS, name=supplier_name)
+    partners={"sid":sid,"supplier_name":supplier_name}
 
     # 预采购库存（发票驱动），确保后续销售测试有足够库存（deduct_inventory 恒为 True）
-    _purchase_stock(client, pid=pid, qty=200, unit_price=10.00)
-    _purchase_stock(client, pid=pid2, qty=200, unit_price=12.00)
+    _purchase_stock(client, partners, pid=pid, qty=200, unit_price=10.00)
+    _purchase_stock(client, partners, pid=pid2, qty=200, unit_price=12.00)
 
-    return {"pid": pid, "pid2": pid2, "cid": cid, "sid": sid}
+    return {"pid": pid, "pid2": pid2, "cid": cid, "sid": sid, "customer_name":customer_name, "supplier_name":supplier_name}
 
 
 def _purchase_stock(client, ids=None, qty=50, unit_price=10.00, pid=None):
@@ -95,10 +98,10 @@ def _purchase_stock(client, ids=None, qty=50, unit_price=10.00, pid=None):
         "is_red_invoice": False,
         "invoice_no": uniq("INV-IN-STK"), "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-        "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
+        "counterparty_name": ids["supplier_name"], "seller_name": ids["supplier_name"], "buyer_name": "本公司", "partner_id": ids["sid"],
         "issue_date": "2025-12-01", "purchase_order_action": "auto_create",
         "business_date": "2025-12-01",
-        "payment_method": "company",
+        "payment_method": "company", "purpose": "resale",
         "items": [{"product_id": product_id, "quantity": qty, "unit_price": str(unit_price), "tax_rate": "0"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), f"采购失败: {resp.text}"
@@ -115,7 +118,7 @@ class Test创建销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-DATE"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-03-15", "sale_order_action": "auto_create",
             "business_date": "2026-03-15",
             "items": [{"product_id": ids["pid"], "quantity": 1, "unit_price": "100", "tax_rate": "0"}],
@@ -148,7 +151,7 @@ class Test创建销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-AUTO"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
             "business_date": "2026-01-15",
             "items": [
@@ -168,7 +171,7 @@ class Test创建销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-DUP"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "1100", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-06-01", "sale_order_action": "auto_create",
             "business_date": "2026-06-01",
             "items": [
@@ -187,10 +190,10 @@ class Test创建销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-IN-DUP"), "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": "1100", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
+            "counterparty_name": ids["supplier_name"], "seller_name": ids["supplier_name"], "buyer_name": "本公司", "partner_id": ids["sid"],
             "issue_date": "2026-06-01", "purchase_order_action": "auto_create",
             "business_date": "2026-06-01",
-            "payment_method": "company",
+            "payment_method": "company", "purpose": "resale",
             "items": [
                 {"product_id": ids["pid"], "quantity": 5, "unit_price": "100", "tax_rate": "0"},
                 {"product_id": ids["pid"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
@@ -208,7 +211,7 @@ class Test创建销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-DIFF"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
             "business_date": "2026-01-15",
             "items": [
@@ -238,12 +241,14 @@ class Test创建销售单:
             "invoice_no": uniq(invoice_prefix), "direction": direction,
             "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商" if is_in else "测试客户",
-            "seller_name": "本公司" if not is_in else "测试供应商",
-            "buyer_name": "本公司" if is_in else "测试客户",
+            "counterparty_name": ids["supplier_name"] if is_in else ids["customer_name"],
+            "partner_id": ids["sid"] if is_in else ids["cid"],
+            "seller_name": "本公司" if not is_in else ids["supplier_name"],
+            "buyer_name": "本公司" if is_in else ids["customer_name"],
             "issue_date": "2026-01-05" if is_in else "2026-01-15",
             "business_date": "2026-01-05" if is_in else "2026-01-15",
             ("purchase_order_action" if is_in else "sale_order_action"): "auto_create",
+            **({"purpose": "resale"} if is_in else {}),
             "items": [{"product_id": ids["pid"], "quantity": qty,
                        "unit_price": unit_price, "tax_rate": "0"}],
         }
@@ -299,7 +304,7 @@ class Test创建销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-T2"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "300", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-02-15", "sale_order_action": "auto_create",
             "business_date": "2026-02-15",
             "items": [{"product_id": ids["pid"], "quantity": 15, "unit_price": "20.00", "tax_rate": "0"}],
@@ -430,7 +435,7 @@ class Test取消恢复销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-CNL1"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-04-15", "sale_order_action": "auto_create",
             "business_date": "2026-04-15",
             "items": [{"product_id": ids["pid"], "quantity": 5, "unit_price": "20", "tax_rate": "0"}],
@@ -463,7 +468,7 @@ class Test取消恢复销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-CNL2"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "60", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-04-15", "sale_order_action": "auto_create",
             "business_date": "2026-04-15",
             "items": [{"product_id": ids["pid"], "quantity": 3, "unit_price": "20", "tax_rate": "0"}],
@@ -499,7 +504,7 @@ class Test取消恢复销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-CNL3"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-04-15", "sale_order_action": "auto_create",
             "business_date": "2026-04-15",
             "items": [{"product_id": ids["pid"], "quantity": 5, "unit_price": "20", "tax_rate": "0"}],
@@ -547,7 +552,7 @@ class Test取消恢复销售单:
             "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-REV"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "200", "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
+            "counterparty_name": ids["customer_name"], "seller_name": "本公司", "buyer_name": ids["customer_name"], "partner_id": ids["cid"],
             "issue_date": "2026-04-01", "sale_order_action": "auto_create",
             "business_date": "2026-04-01",
             "items": [{"product_id": ids["pid"], "quantity": 10, "unit_price": "20.00", "tax_rate": "0"}],

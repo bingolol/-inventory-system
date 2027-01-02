@@ -12,17 +12,15 @@
 from decimal import Decimal
 
 from commands.reconciliation_summary import (
-    BUSINESS_STATE_DIFFERENCES,
-    BUSINESS_STATE_LABELS,
-    BUSINESS_STATE_NEEDS_REVIEW,
-    BUSINESS_STATE_NOT_RUN,
-    BUSINESS_STATE_VERIFIED_IN_SCOPE,
     bank_reconciliation_view,
-    business_check_view,
     equation_check_view,
     month_end_view,
 )
 from services.accounting_checks import balance_sheet_check
+from services.reconciliation_business import (
+    BUSINESS_STATE_DIFFERENCES, BUSINESS_STATE_LABELS, BUSINESS_STATE_NEEDS_REVIEW,
+    BUSINESS_STATE_NOT_RUN, BUSINESS_STATE_VERIFIED_IN_SCOPE, business_check_view,
+)
 
 
 def _item(status, *, identity="independent"):
@@ -150,7 +148,7 @@ class TestEnumTruthSource:
 
     def test_明细项构建器必须显式声明证据身份(self):
         import inspect
-        from services.independent_reconciliation import _make_item
+        from services.reconciliation_format import _make_item
 
         param = inspect.signature(_make_item).parameters["evidence_identity"]
         assert param.default is inspect.Parameter.empty

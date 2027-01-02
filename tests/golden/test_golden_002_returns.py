@@ -9,7 +9,7 @@ pytestmark = pytest.mark.golden
 
 from main import app
 from database import get_db, Base, init_db
-import database, models
+import database
 from golden_helpers import make_engine
 from independent_accounting_engine import calculate, Facts, Purchase, Sale, Return, FixedAsset, Expense, CashFlow
 from helpers import field
@@ -31,13 +31,13 @@ class TestGolden002:
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
         Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import add_confirmed_identity_baseline, ensure_default_account
+        from factories import ensure_default_account
         db = _SessionLocal()
         try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            acc.taxpayer_type_l3 = "general"; acc.enable_vat_deduction = True
-            add_confirmed_identity_baseline(db, acc.id, "general")
+            # General taxpayer is the original business fact, not a later
+            # silent change to a small-scale ledger/history.
+            acc = ensure_default_account(db, taxpayer_type="general", identity="baseline")
+            acc.enable_vat_deduction = True
             db.commit()
         finally: db.close()
         def _g():
@@ -55,25 +55,28 @@ class TestGolden002:
         # 期初
         r = c.post("/api/bank-accounts", json={
             "bank_name":"t","account_number":"62222","balance":0}, headers=H)
-        assert r.status_code == 200; s["bk"] = r.json().get("entity",r.json())["id"]
+        assert r.status_code == 200, r.text; s["bk"] = r.json().get("entity",r.json())["id"]
         r = c.post("/api/opening-balances", json={
             "force": False,
             "date":"2026-01-01","cash_balance":0,"bank_balance":10000,
+            "bank_items": [{"bank_account_id": s["bk"], "amount": 10000}],
             "accounts_receivable":0,"inventory_value":0,"fixed_assets_original":0,
             "accumulated_depreciation":0,"intangible_assets_original":0,
             "accumulated_amortization":0,"accounts_payable":0,"tax_payable":0,
             "long_term_borrowings":0,"paid_in_capital":10000,"retained_earnings":0,
-        }, headers=H); assert r.status_code == 200
+        }, headers=H); assert r.status_code == 200, r.text
 
         r = c.post("/api/products", json={
             "initial_stock": 0,
             "name":"P","sku":"R","category":"原","unit":"件",
             "purchase_price":100,"sale_price":200,"min_stock":0,"track_inventory":True,
-        }, headers=H); assert r.status_code == 200
+        }, headers=H); assert r.status_code == 200, r.text
         s["p"] = r.json().get("entity",r.json()).get("entity_id")
         r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name":"S"}, headers=H)
+        assert r.status_code == 200, r.text
         s["s"] = r.json().get("entity",r.json()).get("entity_id")
         r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name":"C"}, headers=H)
+        assert r.status_code == 200, r.text
         s["c"] = r.json().get("entity",r.json()).get("entity_id")
 
         # 1. 进项发票驱动采购入库（发票驱动路径，替代已停用的 POST /api/purchases）
@@ -91,7 +94,7 @@ class TestGolden002:
             "counterparty_name":"S",
             "issue_date":"2026-01-05","purchase_order_action":"auto_create",
             "business_date": "2026-01-05",
-            "payment_method": "company",
+            "payment_method": "company", "purpose": "resale", "partner_id": s["s"],
             "items":[{"product_id":s["p"],"quantity":int(QTY),"unit_price":100,"tax_rate":float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200,201), f"Invoice fail: {r.text}"
@@ -106,6 +109,7 @@ class TestGolden002:
         # 3. 采购退货
         r = c.post(f"/api/purchases/{s['po']}/return", json={
             "return_date":"2026-01-06","reason":"质量",
+            "idempotency_key": "golden-002-original-purchase-return",
             "items":[{"product_id":s["p"],"quantity":int(RQTY)}],
         }, headers=H)
         assert r.status_code == 200, r.text
@@ -120,7 +124,7 @@ class TestGolden002:
             "payment_type":"purchase","related_entity_type":"purchase_order",
             "related_entity_id":s["po"],"amount":float(PAY),
             "payment_date":"2026-01-07","bank_account_id":s["bk"],
-        }, headers=H); assert r.status_code == 200
+        }, headers=H); assert r.status_code == 200, r.text
 
         # 5. 销项发票驱动销售出库（发票驱动路径，替代已停用的 POST /api/sales）
         REV = SQTY * UP
@@ -135,7 +139,7 @@ class TestGolden002:
             "amount_with_tax":float(AR),"tax_rate":float(VAT_RATE),"tax_amount":float(OTAX),
             "counterparty_name":"C",
             "issue_date":"2026-01-10","sale_order_action":"auto_create",
-            "business_date": "2026-01-10",
+            "business_date": "2026-01-10", "partner_id": s["c"],
             "items":[{"product_id":s["p"],"quantity":int(SQTY),"unit_price":200,"tax_rate":float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200,201), f"Sale invoice fail: {r.text}"
@@ -147,21 +151,21 @@ class TestGolden002:
             "receipt_type":"sale","related_entity_type":"sale_order",
             "related_entity_id":s["so"],"amount":float(AR),
             "receipt_date":"2026-01-13","bank_account_id":s["bk"],
-        }, headers=H); assert r.status_code == 200
+        }, headers=H); assert r.status_code == 200, r.text
 
         # 7. 费用
         r = c.post("/api/expenses", json={
             "payment_status": 'unpaid',
             "category":"办公用品","functional_category":"管理费用",
             "amount":float(EXP),"expense_date":"2026-01-15","payment_method":"company",
-        }, headers=H); assert r.status_code == 200
+        }, headers=H); assert r.status_code == 200, r.text
         ex_id = r.json().get("entity",r.json()).get("entity_id")
         r = c.post("/api/payments", json={
             "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type":"expense","related_entity_type":"expense",
             "related_entity_id":ex_id,"amount":float(EXP),
             "payment_date":"2026-01-15","bank_account_id":s["bk"],
-        }, headers=H); assert r.status_code == 200
+        }, headers=H); assert r.status_code == 200, r.text
 
         # 8. 固资
         r = c.post("/api/fixed-assets", json={
@@ -169,7 +173,7 @@ class TestGolden002:
             "asset_code":"F01","name":"设备","category":"机器设备","original_value":float(AFC),
             "salvage_rate":0,"useful_life":AFM,"depreciation_method":"年限平均法",
             "start_date":"2025-12-01",
-        }, headers=H); assert r.status_code == 200
+        }, headers=H); assert r.status_code == 200, r.text
 
         # 9. 月结
         r = c.post("/api/finance/month-close", json={"period":"2026-01"}, headers=H)
@@ -191,10 +195,10 @@ class TestGolden002:
 
         # ═══ L3 报表 API 验证 ═══
         r = c.get("/api/financial-reports/balance-sheet?date=2026-01-31", headers=H)
-        assert r.status_code == 200; bs = r.json()
+        assert r.status_code == 200, r.text; bs = r.json()
         r = c.get("/api/financial-reports/income-statement"
                   "?start_date=2026-01-01&end_date=2026-01-31", headers=H)
-        assert r.status_code == 200; pl = r.json()
+        assert r.status_code == 200, r.text; pl = r.json()
 
         tol = Decimal("0.05")
         assert abs(Decimal(str(bs["total_assets"])) - expected.balance_sheet.total_assets) <= tol, \

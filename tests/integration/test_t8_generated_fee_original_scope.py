@@ -73,3 +73,48 @@ def test_equal_gl_raw_original_does_not_hide_wrong_legacy_actual_fee_bank_flow(c
     assert current['total']['outcome']=='uncovered'
     assert any(err['category']=='bank_fee_source' and err['key_suffix']=='transaction' and
                err['source_document']['id']==item_id and err['difference_amount']=='1.00' for err in data['items'])
+
+
+def test_shared_fee_sources_prove_existing_original_without_new_writes(client, db, fresh_tables):
+    from commands.bank_reconcile import ConfirmReconciliationFee, GenerateReconciliationEntry
+    from database import SessionLocal
+    from errors import BusinessError, ErrorCode
+    from helpers import guarded_test_engine
+    from test_support.command_session import signed_in
+    from tests.integration.test_ledger_identity import _physical_snapshot
+
+    headers, item, tx = _real_fee(client, db)
+    aid = get_account_id()
+    engine = guarded_test_engine(db)
+    with SessionLocal() as session, signed_in(session, aid):
+        assert session.get_bind() is engine
+        before = _physical_snapshot(engine)
+        actual_item = session.get(ReconciliationItem, item.id)
+        request = ConfirmReconciliationFee(
+            account_id=aid, operator=actual_item.fee_confirmed_by,
+            reconciliation_id=item.reconciliation_id, item_id=item.id,
+            statement_line_id=actual_item.source_ids[0], fee_kind=actual_item.fee_kind,
+            basis=actual_item.fee_basis)
+        rec, item_ref, original_line, replay = request.contract.validation[0].run(request, session)
+        assert replay and rec.id == item.reconciliation_id and item_ref.id == item.id
+        assert original_line.id == actual_item.source_ids[0] and original_line.amount_l1 == Decimal("7")
+
+        generation = GenerateReconciliationEntry(
+            account_id=aid, operator=actual_item.fee_confirmed_by, reconciliation_id=rec.id)
+        actual_rec, pending, existing = generation.contract.validation[0].run(generation, session)
+        assert actual_rec.id == rec.id and not pending
+        assert existing == [{"item_id": item.id, "voucher_id": item.generated_move_id,
+                             "bank_transaction_id": tx.id}]
+        incorrect = ConfirmReconciliationFee(
+            account_id=aid, operator=actual_item.fee_confirmed_by,
+            reconciliation_id=rec.id, item_id=item.id,
+            statement_line_id=original_line.id + 1, fee_kind=actual_item.fee_kind,
+            basis=actual_item.fee_basis)
+        with pytest.raises(BusinessError) as denied:
+            incorrect.contract.validation[0].run(incorrect, session)
+        assert denied.value.code is ErrorCode.VALIDATION_ERROR
+        assert _physical_snapshot(engine) == before
+
+    # The real registered HTTP path consumes the same exact original receipt.
+    result = _post(client, headers, f"/api/bank/reconciliation/{item.reconciliation_id}/generate-entry")
+    assert result["generated"] == 0 and result["entries"] == existing

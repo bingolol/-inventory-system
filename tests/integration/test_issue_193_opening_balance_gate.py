@@ -11,9 +11,9 @@ from commands.finance_commands import (
     CreateOpeningBalance,
 )
 from datetime import date
-from decimal import Decimal
 from models import OperationLog, OpeningBalance
 from tests.helpers import headers
+from tests.integration.test_opening_correction_478 import reviewed_opening_payload
 
 # 期初 13 项按裁定一全部必填、零余额显式写 0；force 也是必填显式位
 ZERO_OPENING_FIELDS = {"cash_balance": "0", "accounts_receivable": "0", "inventory_value": "0",
@@ -80,7 +80,7 @@ class TestShadowTier:
         assert len(openings(db)) == 1, "未确认的期初不得落库"
 
     def test_03_confirmed_opening_persists_and_is_audited(self, client, db):
-        accepted = post_opening(client, SECOND_OPENING, force=True)
+        accepted = post_opening(client, reviewed_opening_payload(client, SECOND_OPENING, headers=headers()), force=True)
         assert accepted.status_code == 200, accepted.text
         active = openings(db)
         assert len(active) == 1, "新期初只生效一次，旧期初冲红后不再有效"
@@ -122,12 +122,15 @@ class TestShadowAuditRecordsOperator:
 
     def test_forced_create_audits_explicit_operator(self, client, db):
         post_opening(client, FIRST_OPENING)
-        post_opening(client, SECOND_OPENING, force=True)
+        post_opening(client, reviewed_opening_payload(client, SECOND_OPENING, headers=headers()), force=True)
 
+        target = reviewed_opening_payload(client, {
+            **ZERO_OPENING_FIELDS, "date": "2027-01-01",
+            "bank_balance": "300000", "paid_in_capital": "300000",
+        }, headers=headers())
+        from schemas.finance import OpeningBalanceCreate
         dispatch(CreateOpeningBalance(
-            account_id=1, operator="bigboss", date="2027-01-01",
-            bank_balance=Decimal("300000"), paid_in_capital=Decimal("300000"),
-            force=True), db)
+            account_id=1, operator="bigboss", **OpeningBalanceCreate.model_validate(target).model_dump()), db)
 
         audit = db.query(OperationLog).filter(
             OperationLog.account_id == 1,

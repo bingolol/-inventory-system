@@ -32,7 +32,7 @@
 import { ref,computed,watch } from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {declareIncomeTax} from '../api/taxDeclaration'
-import {useTaxVersionScope,sameTaxMoney,taxDay,taxFactText} from '../composables/useTaxVersionScope'
+import {useTaxVersionScope,sameTaxMoney,taxDay,taxFactText,findSavedDeclarationVersion} from '../composables/useTaxVersionScope'
 import {handleError} from '../utils/errorHandler'
 import TaxVersionHistory from './TaxVersionHistory.vue'
 import FlowGuidance from './FlowGuidance.vue'
@@ -84,7 +84,7 @@ async function save(){
   if(!taxScope.same(scope)||period!==props.period)return
   visible.value=false;await reload()
   if(!taxScope.same(scope)||period!==props.period)return
-  const saved=rows.value.find(row=>row.id===result?.id)
+  const saved=findSavedDeclarationVersion(rows.value,result)
   if(saved&&amountFields.every(field=>sameTaxMoney(saved[field.key+'_l1'],f[field.key]))&&taxDay(saved.declared_at)===taxDay(f.declared_at)
     &&(saved.source_evidence||'')===(f.source_evidence||'')&&(!force||saved.revision_reason===f.revision_reason)){
     if(saved.is_current&&(saved.supersedes_id??null)===(f.expected_current_id??null))ElMessage.success('已核实本地实际申报版本 #'+saved.id+'，不是税务平台申报或付款。')

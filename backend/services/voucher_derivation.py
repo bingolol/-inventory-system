@@ -1,5 +1,7 @@
 """生效凭证与级联订单推导的共用口径（提交前检查与独立核对共用，避免双改）。"""
+from models_finance import AccountMove
 from typing import Iterable, Optional
+from sqlalchemy.orm import Session
 
 import models
 from operation_result import EntityType
@@ -75,3 +77,34 @@ def detect_cascade_order_keys(db, account_id: Optional[int],
             ) and invoice.related_order_id:
                 keys.add((invoice.related_order_type, invoice.related_order_id))
     return keys
+
+
+def find_reversible_original_move(
+    db: Session, ledger_id: int, source_type: str, source_id: int, *,
+    force: bool = False,
+) -> Optional[AccountMove]:
+    """找出当前可被冲红的正向原凭证；已冲红/无可冲凭证返回 None。
+
+    force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
+    说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
+    """
+    posted = db.query(AccountMove).filter(
+        AccountMove.state == "posted",
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_type == source_type,
+        AccountMove.source_id == source_id,
+    )
+    existing_reversal = posted.filter(
+        AccountMove.is_reversal == True,
+    ).order_by(AccountMove.id.desc()).first()
+    if existing_reversal and not force:
+        return None
+
+    orig_query = posted.filter(AccountMove.is_reversal == False)
+    if force:
+        original = orig_query.order_by(AccountMove.id.desc()).first()
+        if original is not None and existing_reversal is not None \
+                and existing_reversal.id > original.id:
+            return None
+        return original
+    return orig_query.first()

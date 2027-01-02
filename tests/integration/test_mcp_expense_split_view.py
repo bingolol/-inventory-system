@@ -3,6 +3,7 @@ from decimal import Decimal
 from helpers import get_account_id
 from tests.integration.test_cash_entry_parity import (
     HEADERS, _create_expense, _payment_payload, _seed_bank, _set_account,
+    authenticated_cash_mcp,  # noqa: F401
 )
 from tests.integration.test_mcp_ai_payment_funding import _invoke, _snapshot
 from mcp_server import tools
@@ -12,7 +13,7 @@ def _parts(row):
     return sorted((part["expense_id"], Decimal(str(part["amount"]))) for part in row["expense_allocations"])
 
 
-def test_expense_payment_allocation_visible_before_after_and_on_replay(client, db, fresh_tables):
+def test_expense_payment_allocation_visible_before_after_and_on_replay(client, db, authenticated_cash_mcp):
     bank = _seed_bank(client)
     first = _create_expense(client, "300.00")
     second = _create_expense(client, "140.00")
@@ -37,7 +38,7 @@ def test_expense_payment_allocation_visible_before_after_and_on_replay(client, d
     assert _snapshot(db, bank) == frozen
 
 
-def test_single_payment_and_simple_lists_have_no_synthetic_allocations(client, db, fresh_tables):
+def test_single_payment_and_simple_lists_have_no_synthetic_allocations(client, db, authenticated_cash_mcp):
     bank = _seed_bank(client)
     first = _create_expense(client, "60.00")
     _set_account()

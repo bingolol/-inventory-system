@@ -4,14 +4,19 @@ Planning reads authorized original source facts and existing inventory/journal p
 Observations derive identities and dates from persisted source rows, never from a
 handler's asserted scope. The dispatcher owns transactions and pre-commit checks.
 """
-from commands.impact_bank import _day, _journal_scope_permits, observe_bank_posting
+from services.no_invoice_sales import validate_no_invoice_sale
+from services.no_invoice_purchases import validate_no_invoice_purchase, NO_INVOICE_TAX_AMOUNT
+from services.no_invoice_identity import atomic_receipt_fingerprint, ATOMIC_RECEIPT_KIND
+from decimal import Decimal
+
+from commands.impact_journal import journal_day as _day, journal_scope_permits, journal_layout_permits, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite,
     Operation, ResultProof, RowRef, WritePermit, WriteRole,
 )
 from commands.impact_runtime import verify_gl_ownership
 from errors import BusinessError, ErrorCode
-from enums import OrderStatus, PaymentMethod
+from enums import AccountMoveState, OrderStatus, PaymentMethod
 from operation_result import EntityType
 
 
@@ -113,17 +118,40 @@ def _settlement_permits(db, scope, partner_id, sale, account_id, *, linked_keys=
     return tuple(permits)
 
 
-def _resolve_order(cmd, db, scope):
-    from account_codes import (
-        ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, INVENTORY_GOODS, MAIN_BUSINESS_COST,
-        MAIN_BUSINESS_INCOME, OTHER_PAYABLES, VAT_OUTPUT, VAT_SMALL_SCALE,
-    )
+def _exact_sale_journal_permits(db, scope, day, partner, gross, tax, cost, *, source_slot):
     from engine_finance import FinanceEngine
+    from services.journal_layout import JournalLayoutBuilder
+    from utils.price import without_tax_from
+
+    config = FinanceEngine(db, scope.account_id)._account_config(day)
+    journal = JournalLayoutBuilder(db)
+    lines, journal_code, _ = journal.build_sale_order_from_cost({
+        "partner_id": partner or 0, "total_with_tax": gross,
+        "total_without_tax": without_tax_from(gross, tax), "tax_amount": tax,
+        "account_config": config,
+    }, cost)
+    return _exact_order_journal_permits(db, scope, day, EntityType.SALE_ORDER, journal_code, lines,
+        source_type=EntityType.SALE_ORDER.value, source_slot=source_slot)
+
+
+def _exact_order_journal_permits(db, scope, day, kind, journal_code, lines, *, source_type, source_slot):
+    from services.journal_layout import JournalLayoutBuilder
+
+    journal = JournalLayoutBuilder(db)
+    ids = [journal.account_id(scope.gl_ledger_id, line["account_code"]) for line in lines]
+    return journal_scope_permits(db, scope, day, kind, journal_code, ids,
+        source_type=source_type, source_slot=source_slot,
+        line_layout=tuple((identity, line.get("partner_id"), line.get("partner_type"))
+                          for identity, line in zip(ids, lines)),
+        line_amounts=tuple((line["debit"], line["credit"]) for line in lines))
+
+
+def _resolve_order(cmd, db, scope):
+    from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE
     from engine_inventory import InventoryEngine
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     from models import Inventory, Product
     from policy.business_date import is_future_business_date
-    from . import _no_invoice, _no_invoice_sale
 
     sale = _is_sale(cmd)
     kind, (model, item_model) = _kind(sale), _model(sale)
@@ -141,9 +169,9 @@ def _resolve_order(cmd, db, scope):
     data, day = cmd.data, _day(cmd.data.business_date)
     partner = _partner(cmd, sale)
     if sale:
-        items,_=_no_invoice_sale.validate_no_invoice_sale(cmd,db)
+        items,sale_tax=validate_no_invoice_sale(cmd,db)
     else:
-        purpose,items=_no_invoice.validate_no_invoice_purchase(cmd,db)
+        purpose,items=validate_no_invoice_purchase(cmd,db)
 
     suspended = is_future_business_date(day)
     slots = {"order"}
@@ -164,12 +192,14 @@ def _resolve_order(cmd, db, scope):
         WritePermit("order_snapshot", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
                     relation_slots=("order",), expected_attrs=(("entity_type", table),), min_count=1, max_count=3),
     ]
-    positive_cost = False
+    total_cost = Decimal("0")
     engine = InventoryEngine(db)
+    products = {}
     for row in data.items:
         product = db.query(Product).filter_by(account_id=scope.account_id, id=row.product_id).one_or_none()
         if product is None:
             raise _error("订单商品与当前授权账本不一致")
+        products[product.id] = product
         ref = RowRef("products", product.id)
         permits.append(WritePermit(f"item_{product.id}", item_table, Operation.INSERT, WriteRole.FACT,
             relation_refs=frozenset({ref}), relation_slots=("order",),
@@ -184,8 +214,8 @@ def _resolve_order(cmd, db, scope):
             continue
         inventory = db.query(Inventory).filter_by(account_id=scope.account_id, product_id=product.id).one_or_none()
         if sale:
-            _, _, _, cost, _, _, _ = engine.prepare_outbound_cost(scope.account_id, product, row.quantity)
-            positive_cost |= cost > 0
+            _, _, _, cost, _, _, _ = engine.prepare_outbound_cost(scope.account_id, product, row.quantity, move_date=day)
+            total_cost += cost
         if inventory is None:
             permits.append(WritePermit(f"new_inventory_{product.id}", "inventory", Operation.INSERT,
                 WriteRole.DERIVED, relation_refs=frozenset({ref}), relation_slots=("order",), min_count=1, max_count=1))
@@ -200,35 +230,31 @@ def _resolve_order(cmd, db, scope):
 
     if not suspended:
         verify_gl_ownership(db, scope, scope.gl_ledger_id)
-        journal = JournalEngine(db)
+        journal = JournalLayoutBuilder(db)
         if sale:
-            config = FinanceEngine(db, scope.account_id)._account_config(day)
-            tax_code = VAT_SMALL_SCALE if config["taxpayer_type"] == "small_scale" else VAT_OUTPUT
-            codes = [ACCOUNTS_RECEIVABLE, MAIN_BUSINESS_INCOME, tax_code]
-            if positive_cost:
-                codes.extend((MAIN_BUSINESS_COST, INVENTORY_GOODS))
-            journal_code = "SALE"
+            # _build_items supplied exact net_amount, not a rounded six-place price
+            # multiplied back to the original gross. This is the intake header fact.
+            gross = sum((item["net_amount"] for item in items), Decimal("0")) + sale_tax
+            permits.extend(_exact_sale_journal_permits(db, scope, day, partner, gross, sale_tax,
+                                                       total_cost, source_slot="order"))
         else:
-            codes = [purpose, OTHER_PAYABLES if data.payment_method == PaymentMethod.PRIVATE_ADVANCE else ACCOUNTS_PAYABLE]
-            journal_code = "PURCHASE"
-        ids = [journal._get_leaf_account_id(scope.gl_ledger_id, code) for code in codes]
-        if len(set(ids)) != len(ids):
-            raise _error("订单凭证科目归属重复")
-        layout = []
-        for code, account_id in zip(codes, ids):
-            if code == ACCOUNTS_RECEIVABLE:
-                layout.append((account_id, partner or 0, EntityType.CUSTOMER.value))
-            elif code == ACCOUNTS_PAYABLE:
-                layout.append((account_id, partner or 0, EntityType.SUPPLIER.value))
-            elif code == OTHER_PAYABLES:
-                layout.append((account_id, None, "advancer"))
-            else:
-                layout.append((account_id, None, None))
-        permits.extend(_journal_scope_permits(db, scope, day, kind, journal_code, ids,
-                                             source_type=kind.value, source_slot="order", line_layout=tuple(layout)))
+            # The validated no-invoice line has zero input tax and a real gross
+            # amount. Its goods-only validation supplies the inventory classification.
+            gross = sum((item["amount_with_tax_l1"] for item in items), Decimal("0"))
+            source = {"partner_id": partner or 0, "total_with_tax": gross,
+                      "total_without_tax": gross, "tax_amount": NO_INVOICE_TAX_AMOUNT,
+                      "items": [{"product_id": item["product_id"],
+                                 "total_with_tax": item["amount_with_tax_l1"],
+                                 "total_price": item["amount_with_tax_l1"],
+                                 "track_inventory": products[item["product_id"]].track_inventory_l3} for item in items],
+                      "account_config": {"enable_vat_deduction": False},
+                      "payment_method": data.payment_method, "inventory_account_code": purpose}
+            permits.extend(journal_layout_permits(db, scope, day, financial_type=kind,
+                source_type=kind.value, source_slot="order", source_payload=source))
         slots.add("voucher")
         if sale or data.payment_method != PaymentMethod.PRIVATE_ADVANCE:
-            permits.extend(_settlement_permits(db, scope, partner, sale, ids[0] if sale else ids[-1]))
+            liability = journal.account_id(scope.gl_ledger_id, ACCOUNTS_RECEIVABLE if sale else ACCOUNTS_PAYABLE)
+            permits.extend(_settlement_permits(db, scope, partner, sale, liability))
     children=frozenset();dynamic=();dates={day}
     if not sale and data.payment_method==PaymentMethod.PRIVATE_ADVANCE:
         children=frozenset({"CreatePersonalAdvance"});slots.add("advance")
@@ -264,7 +290,7 @@ def _read_order(cmd, db, result, scope):
     if original["original_order_status"] != OrderStatus.SUSPENDED:
         verify_gl_ownership(db, scope, scope.gl_ledger_id)
         moves = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id, source_type=kind.value,
-                    source_id=order.id, is_reversal=False, state="posted").all()
+                    source_id=order.id, is_reversal=False, state=AccountMoveState.POSTED).all()
         if len(moves) != 1:
             raise _error("首次订单实际原凭证未唯一核实")
         move = moves[0]
@@ -343,7 +369,7 @@ def _observe_order(db, records, scope, sale):
     journal_records = tuple(r for r in records if r["table"] not in owned
                             and r["table"] != "account_partial_reconciles"
                             and not (r["table"] == "account_move_lines" and r["operation"] == "update"))
-    writes, failures = observe_bank_posting(db, journal_records, scope,
+    writes, failures = observe_journal_posting(db, journal_records, scope,
                     source_models={kind: (model, table)}, audit_targets={kind: table})
     writes, failures = list(writes), list(failures)
     moves = [db.get(AccountMove, r["row_id"]) for r in journal_records
@@ -465,12 +491,11 @@ def _pair_sources(db, scope, result):
 def _read_pair(cmd, db, result, scope):
     sale, receipt, tx = _pair_sources(db, scope, result)
     from models import OperationLog
-    from ._no_invoice_receipt import _fingerprint, _KIND
     logs = db.query(OperationLog.business_source).filter_by(account_id=scope.account_id,
                   entity_type=EntityType.SALE_ORDER.value, entity_id=sale.id, operation="record_atomic_receipt_request").all()
     source = logs[0][0] if len(logs) == 1 else None
-    exact = bool(isinstance(source, dict) and source.get("kind") == _KIND
-        and source.get("fingerprint") == _fingerprint(cmd.data)
+    exact = bool(isinstance(source, dict) and source.get("kind") == ATOMIC_RECEIPT_KIND
+        and source.get("fingerprint") == atomic_receipt_fingerprint(cmd.data)
         and all(source["original"].get(k) == result[k] for k in ("sale_id", "receipt_id", "bank_transaction_id"))
         and sale.customer_id == cmd.data.sale.customer_id and sale.source_type == "no_invoice"
         and _day(sale.sale_date_l1) == _day(cmd.data.sale.business_date)

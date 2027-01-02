@@ -1,5 +1,4 @@
 """#72 库存盘盈盘亏两阶段 — 1901 过渡 + 审批转销"""
-from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -7,15 +6,18 @@ from test_support import command_session as command_fixtures
 
 from commands.base import dispatch
 from test_support.command_session import signed_in
+from commands.finance_commands import CreateOpeningBalance
 from commands.product_commands import (
+    CreateProduct,
     AdjustInventory,
     ApproveInventoryAdjustment,
     ReverseInventoryAdjustment,
 )
 from errors import BusinessError, ErrorCode
 from finance_integration import CHART_OF_ACCOUNTS
-from models import Account, Inventory, Product, StockMove
+from models import Account, Inventory, StockMove
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from operation_result import EntityType
 
 
 db = command_fixtures.command_session
@@ -53,23 +55,42 @@ def full_accts(db, ledger):
 
 
 @pytest.fixture
-def product(db, small_scale_account):
-    p = Product(id=1, account_id=1, name="盘点商品", sku="IA-001",
-                purchase_price_l3=Decimal("100"), sale_price_l3=Decimal("200"),
-                track_inventory_l3=True)
-    db.add(p)
-    db.flush()
-    db.add(Inventory(account_id=1, product_id=1, quantity_l4=100,
-                     average_cost_l4=Decimal("100"),
-                     total_value_l4=Decimal("10000")))
-    db.add(StockMove(
-        account_id=1, product_id=1,
-        quantity_l1=Decimal("100"), unit_cost_l2=Decimal("100"),
-        total_cost_l2=Decimal("10000"), source_type="inventory_adjustment",
-        source_id=0, move_date_l1=datetime(2026, 1, 1),
-    ))
-    db.commit()
-    with signed_in(db, 1):
+def product(db, small_scale_account, ledger, full_accts):
+    """实际同账期初商品明细、库存移动与正式原凭证形成唯一存货归属。"""
+    with signed_in(db, small_scale_account.id):
+        p = dispatch(CreateProduct(
+            account_id=small_scale_account.id, operator="user",
+            name="盘点商品", sku="IA-001", unit="件",
+            purchase_price=Decimal("100"), sale_price=Decimal("200"),
+            track_inventory=True,
+        ), db)
+        assert p.id == 1 and p.account_id == small_scale_account.id
+        opening = dispatch(CreateOpeningBalance(
+            account_id=small_scale_account.id, operator="user", date="2026-01-01",
+            cash_balance=Decimal("0.00"), bank_balance=Decimal("0.00"), bank_items=[],
+            inventory_value=Decimal("10000.00"), paid_in_capital=Decimal("10000.00"),
+            items=[{"product_id": p.id, "quantity": 100, "unit_cost": Decimal("100.00")}],
+        ), db)
+        assert opening.account_id == small_scale_account.id
+        assert opening.inventory_value_l1 == Decimal("10000.00")
+        stock = db.query(StockMove).filter_by(
+            account_id=small_scale_account.id, product_id=p.id,
+        ).one()
+        assert stock.source_type == EntityType.PRODUCT_OPENING.value
+        assert stock.source_id == opening.id
+        assert str(stock.move_date_l1)[:10] == "2026-01-01"
+        assert (stock.quantity_l1, stock.unit_cost_l2, stock.total_cost_l2) == (
+            Decimal("100"), Decimal("100.00"), Decimal("10000.00"))
+        inv = db.query(Inventory).filter_by(account_id=small_scale_account.id, product_id=p.id).one()
+        assert (inv.quantity_l4, inv.average_cost_l4, inv.total_value_l4) == (
+            100, Decimal("100.00"), Decimal("10000.00"))
+        original = db.query(AccountMove).filter_by(
+            ledger_id=ledger.id, source_type=EntityType.OPENING_BALANCE.value,
+            source_id=opening.id, state="posted", is_reversal=False,
+        ).one()
+        assert str(original.date_l1)[:10] == "2026-01-01"
+        assert _net(db, ledger, "1405") == (Decimal("10000.00"), Decimal("0.00"))
+        assert _net(db, ledger, "1901") == (Decimal("0.00"), Decimal("0.00"))
         yield p
 
 
@@ -90,13 +111,21 @@ def _latest_adj_id(db):
     return move.source_id
 
 
-def _net(db, ledger, code):
-    rows = db.query(
+def _net(db, ledger, code, *, adjustment_only=False):
+    query = db.query(
         AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
-    ).join(LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+    ).join(LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).join(
+        AccountMove, AccountMoveLine.move_id == AccountMove.id,
+    ).filter(
         LedgerAccount.ledger_id == ledger.id,
+        AccountMove.ledger_id == ledger.id,
         LedgerAccount.code == code,
-    ).all()
+    )
+    if adjustment_only:
+        query = query.filter(AccountMove.source_type.in_((
+            EntityType.INVENTORY_ADJUSTMENT.value, EntityType.INVENTORY_ADJUSTMENT_APPROVAL.value,
+        )))
+    rows = query.all()
     debit = sum((Decimal(str(r[0] or 0)) for r in rows), Decimal("0"))
     credit = sum((Decimal(str(r[1] or 0)) for r in rows), Decimal("0"))
     return debit, credit
@@ -113,7 +142,8 @@ class TestAdjustmentTransitionalVoucher:
         db.flush()
 
         assert _net(db, ledger, "1901") == (Decimal("1000.00"), Decimal("0.00"))
-        assert _net(db, ledger, "1405") == (Decimal("0.00"), Decimal("1000.00"))
+        assert _net(db, ledger, "1405", adjustment_only=True) == (Decimal("0.00"), Decimal("1000.00"))
+        assert _net(db, ledger, "1405") == (Decimal("10000.00"), Decimal("1000.00"))
         assert _net(db, ledger, "6601") == (Decimal("0"), Decimal("0"))
         assert "inventory_loss" in _types(db, ledger)
         assert "inventory_loss_approved" not in _types(db, ledger)
@@ -123,7 +153,8 @@ class TestAdjustmentTransitionalVoucher:
         db.flush()
 
         assert _net(db, ledger, "1901") == (Decimal("0.00"), Decimal("1000.00"))
-        assert _net(db, ledger, "1405") == (Decimal("1000.00"), Decimal("0.00"))
+        assert _net(db, ledger, "1405", adjustment_only=True) == (Decimal("1000.00"), Decimal("0.00"))
+        assert _net(db, ledger, "1405") == (Decimal("11000.00"), Decimal("0.00"))
         assert "inventory_gain" in _types(db, ledger)
 
 
@@ -266,7 +297,8 @@ class TestReverseAfterApproval:
         d1901, c1901 = _net(db, ledger, "1901")
         assert d1901 - c1901 == Decimal("0.00"), "冲红后 1901 应结平"
         assert _net(db, ledger, "6601") == (Decimal("1000.00"), Decimal("1000.00"))
-        assert _net(db, ledger, "1405") == (Decimal("1000.00"), Decimal("1000.00"))
+        assert _net(db, ledger, "1405", adjustment_only=True) == (Decimal("1000.00"), Decimal("1000.00"))
+        assert _net(db, ledger, "1405") == (Decimal("11000.00"), Decimal("1000.00"))
 
 
 class TestReverseTwiceRejected:

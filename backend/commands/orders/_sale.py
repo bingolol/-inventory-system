@@ -1,4 +1,5 @@
 """销售单领域规则/校验 — 被 _order.py 的参数化命令调用"""
+from enums import InvoiceDirection
 
 from datetime import datetime
 from decimal import Decimal
@@ -6,7 +7,7 @@ from decimal import Decimal
 import models
 from enums import ENUM_LABELS, OrderCancelCashHandling, OrderSourceKind, OrderStatus
 from events import emit
-from commands.orders._invoice_lines import reject_duplicate_products
+from domain.invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle, can_edit_order, require_order_draft
 from crud.products import get_product
 from crud.orders import get_sale_order
@@ -22,7 +23,7 @@ from services.receivable_status import (
 )
 from services.order_cancel_guard import ensure_order_cancel_allowed
 from schemas.order import NoInvoiceSaleItem
-from ._no_invoice_sale import needs_explicit_sale_rate, prepare_sale_lines
+from services.no_invoice_sales import needs_explicit_sale_rate, prepare_sale_lines
 from services.return_allocation import new_return_source, allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import writes
@@ -171,10 +172,8 @@ def _unbilled_line_return(db, account_id, order, line, order_total, order_tax, t
     return without_tax_from(gross, tax), tax
 
 
-def return_sale_order(db, account_id, operator, order_id, return_date, reason, items,
-                      red_invoice_id=None, request_identity=None):
-    """销售退货 — 提取自 ReturnSaleOrderHandler"""
-    from finance_integration import post_journal, get_or_create_ledger_id
+def prepare_sale_return(db, account_id, order_id, return_date, items, red_invoice_id=None):
+    """Original sale-return amount and source checks; no posting or invoice mutation."""
     StockMove = models.StockMove
 
     order = get_sale_order(db, account_id, order_id)
@@ -219,7 +218,6 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     ).order_by(models.Invoice.id.desc()).first()
     red_invoice = None
     if red_invoice_id:
-        from services.red_invoice import red_covers_original
         red_invoice = db.query(models.Invoice).filter(
             models.Invoice.id == red_invoice_id,
             models.Invoice.account_id == account_id,
@@ -261,8 +259,6 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     total_with_tax_ret = Decimal("0")
     total_without_tax_ret = Decimal("0")
     tax_amount_ret = Decimal("0")
-    cost_return = Decimal("0")
-    eng = InventoryEngine(db)
     return_dt = (datetime.fromisoformat(return_date)
                  if isinstance(return_date, str) else return_date)
     if not isinstance(return_dt, datetime):
@@ -293,6 +289,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         ).first()
         if product and product.track_inventory_l3:
             move = db.query(StockMove).filter(
+                StockMove.account_id == account_id,
                 StockMove.source_type == EntityType.SALE_ORDER.value,
                 StockMove.source_id == order.id,
                 StockMove.product_id == pid,
@@ -350,7 +347,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             and order_total > 0 and 0 <= order_tax <= order_total
             and order.items[0].total_price_l1 == order_revenue
             and not db.query(models.Invoice.id).filter_by(
-                account_id=account_id, direction="out",
+                account_id=account_id, direction=InvoiceDirection.OUT,
                 related_order_type=EntityType.SALE_ORDER.value, related_order_id=order.id,
             ).first()):
         total_revenue_ret, expected_tax = _unbilled_line_return(
@@ -381,12 +378,6 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         tax_amount_ret = actual_tax
         total_with_tax_ret = actual_gross
         tax_difference = (actual_tax - expected_tax).quantize(Q2, rounding=ROUND_HALF_UP)
-        red_invoice.booked_date_l1 = return_dt.date()
-        if original_invoice is not None:
-            from services.red_invoice import red_covers_original
-            if red_covers_original(db, original_invoice):
-                original_invoice.is_reversed = True
-                original_invoice.reversed_at = datetime.now()
 
     tax_info = {
         "tax_source": "red_invoice" if red_invoice is not None else "estimated",
@@ -400,6 +391,28 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         total_with_tax_ret = total_revenue_ret + tax_amount_ret
     total_without_tax_ret = total_revenue_ret
 
+    return (order, return_dt, taxpayer_type, original_invoice, red_invoice, return_lines, reverse_plan,
+            total_with_tax_ret, total_without_tax_ret, tax_amount_ret, tax_info)
+
+
+def return_sale_order(db, account_id, operator, order_id, return_date, reason, items,
+                      red_invoice_id=None, request_identity=None):
+    """Post the original sale-return facts and write only the selected red-invoice state."""
+    from finance_integration import post_journal, get_or_create_ledger_id
+
+    (order, return_dt, taxpayer_type, original_invoice, red_invoice, return_lines, reverse_plan,
+     total_with_tax_ret, total_without_tax_ret, tax_amount_ret, tax_info) = prepare_sale_return(
+        db, account_id, order_id, return_date, items, red_invoice_id)
+    expected_tax, actual_tax, tax_difference = (tax_info[k] for k in ("expected_tax", "actual_tax", "tax_difference"))
+    cost_return = Decimal("0")
+    eng = InventoryEngine(db)
+    if red_invoice is not None:
+        red_invoice.booked_date_l1 = return_dt.date()
+        if original_invoice is not None:
+            from services.red_invoice import red_covers_original
+            if red_covers_original(db, original_invoice):
+                original_invoice.is_reversed = True
+                original_invoice.reversed_at = datetime.now()
     # 退货单金额齐备后一次落库：total_with_tax_l1 与过账用的 total_with_tax 是同一个值，
     # 分摊与反向流水的来源标识都指向 sale_returns.id（可回查原表）。
     sale_return = models.SaleReturn(
@@ -480,7 +493,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
          ))
     recalculate_sale_order_status(db, account_id, order.id)
     db.flush()
-    from ._return_request import original_return_receipt
+    from services.order_receipt_projection import original_return_receipt
     order.return_receipt = original_return_receipt(sale_return)
     order.idempotent_replay = False
     return order

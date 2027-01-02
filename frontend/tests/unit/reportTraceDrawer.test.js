@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createLedgerPinia,testBinding } from '../support/ledger-pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ReportTraceDrawer from '../../src/components/ReportTraceDrawer.vue'
+import zeroUnknownTrace from './fixtures/reportTraceZeroUnknown.json'
+import actualTraceWire from './fixtures/reportTraceNamedWire.json'
 import ReportRuleDetail from '../../src/components/ReportRuleDetail.vue'
-import { createReportExplanation, getReportTrace } from '../../src/api/reportFill'
+import { createReportExplanation, getReportTrace, getReportVersionTrace } from '../../src/api/reportFill'
 import { getKnowledgeRule } from '../../src/api/knowledge'
 import commonApi from '../../src/api/common'
+import { useAccountStore } from '../../src/stores/account'
 
 vi.mock('../../src/api/reportFill', () => ({
   getReportTrace: vi.fn(),
@@ -38,6 +41,7 @@ const trace = {
   }],
   difference: { amount: '0.00', reason: null },
   unexplained_balance: '0.00',
+  coverage_status: 'complete', status: 'complete',
   unknowns: [],
   rules: [
     { id: 'ACC-GL-2241', title: '其他应付款列示', status: 'active',
@@ -58,7 +62,9 @@ const trace = {
     period: '2026-09-11', verification: 'system_query', note: '',
   }],
   anchor_key: 'quarterly:2026-07-01:2026-09-30',
+  version_id:null,
   explanation_drafts: [],
+  warnings: [], baseline_diff: null,
   comparison: {
     available: true,
     basis: 'year_start',
@@ -101,7 +107,8 @@ const params = {
 
 // /api/enums 下发的来源类型词汇与标签（唯一入口在 backend/enums.py）
 const sourceRefEnums = {
-  values: { source_ref_types: ['account_move', 'bank_entry', 'invoice'] },
+  values: { source_ref_types: ['account_move', 'bank_entry', 'invoice'],
+    report_verification: ['confirmed','user_stated','system_query','unverified'] },
   labels: {
     source_ref_types: { account_move: '凭证', bank_entry: '银行流水', invoice: '发票' },
     invoice_type: { special: '专用发票', ordinary: '普通发票' },
@@ -157,14 +164,14 @@ const createTestRouter = () => createRouter({
 function render() {
   return mount(ReportTraceDrawer, {
     props: { modelValue: true, params },
-    global: { stubs, plugins: [createPinia(), createTestRouter()] },
+    global: { stubs, plugins: [createLedgerPinia(), createTestRouter()] },
   })
 }
 
 function renderWith(customParams) {
   return mount(ReportTraceDrawer, {
     props: { modelValue: true, params: customParams },
-    global: { stubs, plugins: [createPinia(), createTestRouter()] },
+    global: { stubs, plugins: [createLedgerPinia(), createTestRouter()] },
   })
 }
 
@@ -173,7 +180,8 @@ beforeEach(() => {
   localStorage.setItem('currentAccountId', '1')
   commonApi.getEnums.mockResolvedValue(sourceRefEnums)
   getReportTrace.mockResolvedValue(trace)
-  createReportExplanation.mockResolvedValue({ id: 9, status: 'draft' })
+  createReportExplanation.mockImplementation(async payload=>({id:9,account_id:1,status:'draft',
+    anchor_key:payload.anchor_key,target_key:payload.target_key,version_id:payload.version_id??null,warning_id:payload.warning_id??null}))
   getKnowledgeRule.mockResolvedValue({
     rule_id: 'ACC-GL-2241', title: '其他应付款列示',
     body: '其他应付款列示个人垫付形成的负债。',
@@ -193,6 +201,13 @@ beforeEach(() => {
 
 describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
   it('警告下钻把 warning_id 传给接口', async () => {
+    getReportTrace.mockResolvedValueOnce({...trace,statement:'income_statement',line:{code:'IS-0',row:0,label:'缺折旧'},
+      anchor_key:'annual:2026-01-01:2026-12-31',period:'2026-01-01~2026-12-31',
+      synthetic_warning:true,amount:null,components:[],status:'unknown',coverage_status:'unknown',
+      difference:{amount:null,reason:'内部校验'},unexplained_balance:null,
+      unknowns:[{code:'synthetic_warning',item:'缺折旧',message:'不是报表金额',amount:null}],
+      source_links:[],comparison:{available:false,reason:'非报表行',component_changes:[],historical:[],readonly:true,note:'只读'},
+      warnings:[{id:36,status:'open',field_label:'缺折旧',source_text:'缺真实折旧记录',current_value:null,expected_value:null}]})
     const wrapper = renderWith({
       ...params,
       statement: 'income_statement',
@@ -203,7 +218,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     await flushPromises()
     expect(getReportTrace).toHaveBeenCalledWith(expect.objectContaining({
       warning_id: 36, line: 'IS-0', statement: 'income_statement',
-    }))
+    }),testBinding)
     wrapper.unmount()
   })
 
@@ -225,7 +240,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
 
   it('明确负差额保留原因，金额和来源未知时不误报为零或对上', async () => {
     getReportTrace.mockResolvedValueOnce({
-      ...trace, unexplained_balance: '-5.50', coverage_status: 'partial',
+      ...trace, unexplained_balance: '-5.50', coverage_status: 'partial', status: 'partial',
       difference: { amount: '-5.50', reason: '与已保存快照存在差额' },
     })
     const partial = render()
@@ -236,7 +251,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     partial.unmount()
 
     getReportTrace.mockResolvedValueOnce({
-      ...trace, amount: null, unexplained_balance: null, coverage_status: 'unknown', components: [],
+      ...trace, amount: null, unexplained_balance: null, coverage_status: 'unknown', status: 'unknown', components: [],
       difference: { amount: null, reason: null },
     })
     const unknown = render()
@@ -245,6 +260,33 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(unknown.get('[data-testid="trace-unexplained"]').text()).toContain('来源待核对')
     expect(unknown.find('[data-testid="trace-amount-difference"]').exists()).toBe(false)
     unknown.unmount()
+  })
+
+  it('实际零金额零差额但来源未知的下钻，保存草稿不得宣称全部已解释', async () => {
+    // 原件：合成账本真实 GET /api/report-trace（BS-4，2026 三季度）。
+    expect(zeroUnknownTrace.coverage_status).toBe('unknown')
+    expect(zeroUnknownTrace.status).toBe('unknown')
+    expect(zeroUnknownTrace.unexplained_balance).toBe('0.00')
+    expect(zeroUnknownTrace.components).toEqual([])
+    getReportTrace.mockResolvedValue(zeroUnknownTrace)
+    const wrapper = renderWith({ ...params, line: 'BS-4' })
+    try {
+      await flushPromises()
+      expect(getReportTrace).toHaveBeenCalledWith(expect.objectContaining({ line: 'BS-4' }),testBinding)
+      expect(wrapper.get('[data-testid="trace-unexplained"]').text()).toContain('来源待核对')
+      await wrapper.get('[data-testid="trace-copy-draft"]').trigger('click')
+      await flushPromises()
+      expect(createReportExplanation).toHaveBeenCalledTimes(1)
+      const payload = createReportExplanation.mock.calls[0][0]
+      expect(payload.target_key).toBe('balance_sheet:BS-4')
+      for (const body of [payload.body_plain, payload.body_markdown]) {
+        expect(body).toContain('未解释余额：0.00 元（来源未知，不能视为已解释）')
+        expect(body).not.toContain('全部已解释')
+        expect(body).toContain('空白或0不代表已经核对')
+      }
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('复制到说明草稿提交 target-only 草稿并带规则、来源与变化解释', async () => {
@@ -263,6 +305,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(payload.body_plain).toContain('变化解释：')
     expect(payload.body_plain).toContain('期末 200.00 元，年初 150.00 元，变化 50.00 元')
     expect(wrapper.emitted('saved')).toBeTruthy()
+    expect(createReportExplanation.mock.calls[0][1]).toEqual(testBinding)
     wrapper.unmount()
   })
 
@@ -383,6 +426,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     getReportTrace.mockResolvedValue({
       ...trace,
       statement: 'income_statement',
+      column: 'period_amount',
       line: { code: 'IS-1', label: '营业收入', row: 1 },
       components: [{
         label: '南山有限公司', amount: '101.00', period: '2026-09-10', account_code: '6001',
@@ -397,7 +441,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
       }],
       source_links: [],
     })
-    const wrapper = render()
+    const wrapper = renderWith({...params,statement:'income_statement',line:'IS-1',column:'period_amount'})
     await flushPromises()
 
     const block = wrapper.get('[data-testid="trace-invoice-list"]')
@@ -442,7 +486,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
           sources: [{
             source_type: 'invoice', source_id: '9', display_ref: 'INV-OUT',
             amount: '101.00', note: '虚构备件 × 1', invoice_no: 'INV-OUT',
-            invoice_type: 'special', counterparty_name: '南山有限公司',
+            invoice_type: 'special', direction:'out', counterparty_name: '南山有限公司',
             counterparty_role: 'buyer', issue_date: '2026-09-10',
           }],
         },
@@ -452,7 +496,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
           sources: [{
             source_type: 'invoice', source_id: '10', display_ref: 'INV-IN',
             amount: '50.00', note: '钢材 × 4', invoice_no: 'INV-IN',
-            invoice_type: 'ordinary', counterparty_name: '北山制造厂',
+            invoice_type: 'ordinary', direction:'in', counterparty_name: '北山制造厂',
             counterparty_role: 'seller', issue_date: '2026-09-12',
           }],
         },
@@ -499,6 +543,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     getReportTrace.mockResolvedValue({
       ...trace,
       statement: 'income_statement',
+      column: 'period_amount',
       line: { code: 'IS-14', label: '管理费用', row: 14 },
       components: [
         {
@@ -520,7 +565,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
       ],
       source_links: [],
     })
-    const wrapper = render()
+    const wrapper = renderWith({...params,statement:'income_statement',line:'IS-14',column:'period_amount'})
     await flushPromises()
 
     expect(wrapper.find('[data-testid="trace-invoice-list"]').exists()).toBe(false)
@@ -547,4 +592,372 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(block.text()).not.toContain('#88')
     wrapper.unmount()
   })
+})
+
+
+const deferredTrace = () => {
+  let resolve, reject
+  const promise = new Promise((ok, fail) => { resolve = ok; reject = fail })
+  return { promise, resolve, reject }
+}
+const nextParams = { ...params, line: 'BS-40' }
+const nextTrace = { ...trace, amount: '300.00', line: { code: 'BS-40', label: '当前行', row: 40 } }
+
+describe('数字下钻请求归属', () => {
+  it('同账旧行晚到不覆盖当前行，保存草稿只使用当前行', async () => {
+    const old = deferredTrace(), current = deferredTrace()
+    getReportTrace.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise).mockResolvedValue(nextTrace)
+    const wrapper = render()
+    await wrapper.setProps({ params: nextParams })
+    current.resolve(nextTrace)
+    await flushPromises()
+    expect(wrapper.vm.trace.line.code).toBe('BS-40')
+    old.resolve(trace)
+    await flushPromises()
+    const displayedCode = wrapper.vm.trace.line.code
+    await wrapper.get('[data-testid="trace-copy-draft"]').trigger('click')
+    await flushPromises()
+    expect(createReportExplanation).toHaveBeenCalledTimes(1)
+    expect(createReportExplanation.mock.calls[0][0].target_key).toBe('balance_sheet:BS-40')
+    expect(displayedCode).toBe('BS-40')
+    wrapper.unmount()
+  })
+
+  it('旧行读取失败不会结束当前行的加载或覆盖当前成功状态', async () => {
+    const old = deferredTrace(), current = deferredTrace()
+    getReportTrace.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const wrapper = render()
+    await wrapper.setProps({ params: nextParams })
+    old.reject(new Error('旧读取失败'))
+    await flushPromises()
+    expect(wrapper.vm.loading).toBe(true)
+    expect(wrapper.vm.error).toBe('')
+    current.resolve(nextTrace)
+    await flushPromises()
+    expect(wrapper.vm.trace.line.code).toBe('BS-40')
+    expect(wrapper.vm.loading).toBe(false)
+    expect(wrapper.vm.error).toBe('')
+    wrapper.unmount()
+  })
+
+  it('切账清空旧行并丢弃进行中的旧响应，不自动将旧参数用于新账', async () => {
+    const old = deferredTrace()
+    getReportTrace.mockReturnValueOnce(old.promise)
+    const wrapper = render()
+    useAccountStore(wrapper.vm.$pinia).currentAccountId = '2'
+    await flushPromises()
+    old.resolve(trace)
+    await flushPromises()
+    expect(wrapper.vm.trace).toBeNull()
+    expect(wrapper.vm.loading).toBe(false)
+    expect(wrapper.find('[data-testid="trace-copy-draft"]').exists()).toBe(false)
+    expect(getReportTrace).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('旧版本下钻晚到不覆盖当前实时行', async () => {
+    const old = deferredTrace()
+    getReportVersionTrace.mockReturnValueOnce(old.promise)
+    getReportTrace.mockResolvedValueOnce(nextTrace)
+    const wrapper = renderWith({ ...params, version_id: 7 })
+    await wrapper.setProps({ params: nextParams })
+    await flushPromises()
+    expect(wrapper.vm.trace.line.code).toBe('BS-40')
+    old.resolve(trace)
+    await flushPromises()
+    expect(wrapper.vm.trace.line.code).toBe('BS-40')
+    wrapper.unmount()
+  })
+
+  it('复制完成前切换下钻目标，不把旧保存回执发布给新行或触发重载', async () => {
+    const saved = deferredTrace()
+    createReportExplanation.mockReturnValueOnce(saved.promise)
+    getReportTrace.mockResolvedValueOnce(trace).mockResolvedValueOnce(nextTrace)
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-testid="trace-copy-draft"]').trigger('click')
+    expect(createReportExplanation.mock.calls[0][0].target_key).toBe('balance_sheet:BS-39')
+    await wrapper.setProps({ params: nextParams })
+    await flushPromises()
+    saved.resolve({ id: 12, status: 'draft' })
+    await flushPromises()
+    expect(wrapper.vm.trace.line.code).toBe('BS-40')
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(getReportTrace).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('关闭时清空已读行；重新打开才读取实际目标', async () => {
+    getReportTrace.mockResolvedValueOnce(trace).mockResolvedValueOnce(nextTrace)
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.setProps({ modelValue: false })
+    expect(wrapper.vm.trace).toBeNull()
+    expect(wrapper.find('[data-testid="trace-copy-draft"]').exists()).toBe(false)
+    await wrapper.setProps({ params: nextParams })
+    expect(getReportTrace).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+    expect(wrapper.vm.trace.line.code).toBe('BS-40')
+    expect(getReportTrace).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('卸载后不发布迟到的响应', async () => {
+    const old = deferredTrace()
+    getReportTrace.mockReturnValueOnce(old.promise)
+    const wrapper = render()
+    const vm = wrapper.vm
+    wrapper.unmount()
+    old.resolve(trace)
+    await flushPromises()
+    expect(vm.trace).toBeNull()
+  })
+})
+
+it.each([
+  ['id',undefined],['account_id',2],['anchor_key','monthly:2026-09-01:2026-09-30'],
+  ['version_id',8],['target_key','balance_sheet:BS-40'],['warning_id',9],['status','confirmed'],
+])('复制后错误草稿回执字段%s不能宣称已保存或刷新当前说明',async(field,value)=>{
+  createReportExplanation.mockResolvedValueOnce({id:12,account_id:1,anchor_key:params.anchor_key,
+    version_id:null,target_key:'balance_sheet:BS-39',warning_id:null,status:'draft',[field]:value})
+  const wrapper=render()
+  try{
+    await flushPromises()
+    await wrapper.get('[data-testid="trace-copy-draft"]').trigger('click')
+    await flushPromises()
+    expect(createReportExplanation).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(getReportTrace).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.error).toContain('保存回执与当前账本或说明目标不一致')
+  }finally{wrapper.unmount()}
+})
+
+describe('真实下钻回包必须归属当前目标',()=>{
+  it('同一次实时请求却返回另一行，不能显示金额或复制其他行草稿',async()=>{
+    getReportTrace.mockResolvedValueOnce({...trace,version_id:null,line:{code:'BS-40',row:40,label:'不是选择的行'}})
+    const w=render()
+    try{
+      await flushPromises()
+      expect(w.vm.trace).toBeNull()
+      expect(w.find('[data-testid="trace-copy-draft"]').exists()).toBe(false)
+      await w.vm.$.setupState.copyToDraft()
+      expect(createReportExplanation).not.toHaveBeenCalled()
+    }finally{w.unmount()}
+  })
+  it('固定版本请求却返回另一版本，不能把另一份原件当当前行',async()=>{
+    getReportVersionTrace.mockResolvedValueOnce({...trace,version_id:8})
+    const w=renderWith({...params,version_id:7})
+    try{
+      await flushPromises()
+      expect(w.vm.trace).toBeNull()
+      expect(w.find('[data-testid="trace-copy-draft"]').exists()).toBe(false)
+      await w.vm.$.setupState.copyToDraft()
+      expect(createReportExplanation).not.toHaveBeenCalled()
+    }finally{w.unmount()}
+  })
+})
+
+
+it.each([
+  ['statement','income_statement'],['column','start_amount'],
+  ['anchor_key','monthly:2026-09-01:2026-09-30'],['version_id',9],
+])('实时下钻回包错%s不能展示，并可重选正确原件',async(field,value)=>{
+  getReportTrace.mockResolvedValueOnce({...trace,[field]:value})
+  const w=render()
+  try{
+    await flushPromises()
+    expect(w.vm.trace).toBeNull()
+    expect(w.vm.error).toContain('所选期间、版本或行列不一致')
+    getReportTrace.mockResolvedValueOnce(trace)
+    await w.vm.$.setupState.load();await flushPromises()
+    expect(w.vm.trace.line.code).toBe('BS-39')
+    expect(getReportTrace).toHaveBeenLastCalledWith(expect.objectContaining(params),testBinding)
+  }finally{w.unmount()}
+})
+it('同一真实账套、固定版本及行列的响应正常发布并可生成该版本草稿',async()=>{
+  getReportVersionTrace.mockResolvedValue({...trace,version_id:7,components:[],snapshot_sources:[],
+    status:'unknown',coverage_status:'unknown',difference:{amount:null,reason:'原版本未固化组成项'},unexplained_balance:null,
+    unknowns:[{code:'historical_components_unavailable',item:'其他应付款',message:'原版本组成项待核',amount:null}],
+    comparison:{...trace.comparison,component_changes:[],attribution_status:'pending',unexplained_change:null}})
+  const w=renderWith({...params,version_id:7})
+  try{
+    await flushPromises()
+    expect(w.vm.trace.version_id).toBe(7)
+    expect(getReportVersionTrace).toHaveBeenCalledWith(7,expect.objectContaining({statement:params.statement,line:params.line,column:params.column}),testBinding)
+    await w.vm.$.setupState.copyToDraft();await flushPromises()
+    expect(createReportExplanation).toHaveBeenCalledWith(expect.objectContaining({version_id:7,target_key:'balance_sheet:BS-39'}),testBinding)
+    expect(w.emitted('saved')).toBeTruthy()
+  }finally{w.unmount()}
+})
+
+describe('严格下钻回读事实，不把缺值当作已核对',()=>{
+ const savedTrace={...trace,version_id:7,coverage_status:'unknown',status:'unknown',components:[],
+   difference:{amount:null,reason:'原版本未固化完整组成项'},unexplained_balance:null,
+   unknowns:[{code:'historical_components_unavailable',item:'其他应付款',amount:null,message:'未固化完整逐笔组成'}],
+   snapshot_sources:[{source_type:'account_move',source_id:'1',amount:null,
+     source_basis:'saved_snapshot',display_ref_basis:'current_locator_only',display_ref:'记-真实合成原券'}],
+   comparison:{...trace.comparison,component_changes:[],attribution_status:'pending',unexplained_change:null}}
+ const without=(row,key)=>{const copy={...row};delete copy[key];return copy}
+ it.each([
+    ['缺覆盖字段',without(trace,'coverage_status')],
+    ['覆盖互相矛盾',{...trace,status:'unknown'}],
+    ['假零差额',{...trace,unexplained_balance:false}],
+    ['缺未知项',without(trace,'unknowns')],
+    ['缺警告',without(trace,'warnings')],
+    ['缺构成来源',{...trace,components:[without(trace.components[0],'sources')]}],
+    ['比较金额类型错误',{...trace,comparison:{...trace.comparison,change_amount:false}}],
+    ['缺历史比较行',{...trace,comparison:without(trace.comparison,'historical')}],
+    ['缺可计算规则真实事实值',{...trace,rules:[{...trace.rules[0],case_judgement:{
+      ...trace.rules[0].case_judgement,status:'applicable',facts:[{label:'当前实际账簿金额'}]}}]}],
+ ])('%s不得发布或复制说明；实际合法回读才恢复',async(_name,invalid)=>{
+    getReportTrace.mockResolvedValueOnce(invalid)
+    const w=render()
+    try{
+      await flushPromises()
+      expect(w.vm.trace).toBeNull()
+      expect(w.find('[data-testid="trace-at-a-glance"]').exists()).toBe(false)
+      expect(w.find('[data-testid="trace-copy-draft"]').exists()).toBe(false)
+      await w.vm.$.setupState.copyToDraft()
+      expect(createReportExplanation).not.toHaveBeenCalled()
+      getReportTrace.mockResolvedValueOnce(trace)
+      await w.vm.$.setupState.load();await flushPromises()
+      expect(w.vm.trace.line.code).toBe('BS-39')
+      expect(w.get('[data-testid="trace-unexplained"]').text()).toContain('组成项已对上')
+    }finally{w.unmount()}
+ })
+ it('保存版本缺快照来源字段不能把未知误作空；实际null贡献按历史未知展示',async()=>{
+    getReportVersionTrace.mockResolvedValueOnce(without(savedTrace,'snapshot_sources'))
+    const w=renderWith({...params,version_id:7})
+    try{
+      await flushPromises();expect(w.vm.trace).toBeNull()
+      await w.vm.$.setupState.copyToDraft();expect(createReportExplanation).not.toHaveBeenCalled()
+      getReportVersionTrace.mockResolvedValueOnce(savedTrace)
+      await w.vm.$.setupState.load();await flushPromises()
+      expect(w.vm.trace.version_id).toBe(7)
+      expect(w.get('[data-testid="trace-snapshot-sources"]').text()).toContain('记-真实合成原券')
+      expect(w.get('[data-testid="trace-unexplained"]').text()).toContain('来源待核对')
+      expect(w.vm.trace.snapshot_sources[0].amount).toBeNull()
+    }finally{w.unmount()}
+ })
+ it('组件缺真实验证字段只能形成未验证草稿来源，不擅自认可system_query',async()=>{
+    const source=without(trace.components[0].sources[0],'verification')
+    const actual={...trace,source_links:[],components:[{...trace.components[0],sources:[source]}]}
+    getReportTrace.mockResolvedValue(actual)
+    const w=render()
+    try{
+      await flushPromises();expect(w.vm.trace.line.code).toBe('BS-39')
+      await w.vm.$.setupState.copyToDraft()
+      const ref=createReportExplanation.mock.calls[0][0].source_refs.find(row=>row.source_id==='1')
+      expect(ref.verification).toBe('unverified')
+    }finally{w.unmount()}
+ })
+})
+
+// Raw synthetic HTTP envelopes from test_report_trace_named_wire.py, retained
+// verbatim to verify the real child components against actual source variants.
+it.each(Object.entries(actualTraceWire))('真实下钻HTTP原始回包 %s 经组件严格边界并保原事实',async(kind,raw)=>{
+  const request={anchor_key:raw.anchor_key,statement:raw.statement,line:raw.line.code,column:raw.column,
+    ...(raw.version_id===null?{}:{version_id:raw.version_id}),
+    ...(raw.synthetic_warning?{warning_id:raw.warnings[0].id}:{})}
+  const api=raw.version_id===null?getReportTrace:getReportVersionTrace
+  api.mockResolvedValueOnce(raw)
+  const w=renderWith(request)
+  try{
+    await flushPromises()
+    expect(w.vm.error).toBe('')
+    expect(w.vm.trace).toEqual(raw)
+    expect(w.get('[data-testid="trace-report-period"]').text()).toContain(raw.period.replace('~',' 至 '))
+    expect(w.vm.trace.unexplained_balance).toBe(raw.unexplained_balance)
+    if(kind==='live'){
+      expect(w.text()).toContain('组成项已对上')
+      expect(w.text()).toContain('200.00')
+    }else if(kind==='saved'){
+      expect(w.text()).toContain('来源待核对')
+      expect(w.get('[data-testid="trace-comparison-historical"]').text()).toContain('92.87')
+    }else if(kind==='warning'){
+      expect(w.text()).toContain('待确认')
+      expect(w.text()).toContain(raw.warnings[0].source_text)
+    }else if(kind==='prior'){
+      expect(w.text()).toContain(raw.comparison.reason)
+    }else if(kind==='invoice_live'){
+      const block=w.get('[data-testid="trace-invoice-list"]')
+      expect(block.text()).toContain('发票清单（2 张）')
+      for(const part of raw.components)for(const ref of part.sources.filter(source=>source.source_type==='invoice')){
+        expect(block.text()).toContain(ref.counterparty_name)
+        expect(block.text()).toContain(ref.note)
+        expect(block.text()).toContain(ref.amount)
+        expect(block.text()).toContain(ref.issue_date)
+      }
+      expect(w.text()).toContain(raw.baseline_diff.reason)
+    }else if(kind==='invoice_saved'){
+      const links=w.get('[data-testid="trace-row-source-links"]')
+      expect(links.text()).toContain('INV-212-0')
+      expect(links.text()).toContain('INV-212-1')
+      expect(w.find('[data-testid="trace-invoice-list"]').exists()).toBe(false)
+      expect(w.text()).toContain('来源待核对')
+    }else if(kind==='historical_baseline'){
+      expect(w.text()).toContain('基准决定 #'+raw.baseline_diff.baseline_decision_id)
+      expect(w.text()).toContain(raw.baseline_diff.reason)
+      expect(w.text()).toContain('来源待核对')
+    }else if(kind==='conflicting_rules'){
+      expect(w.text()).toContain('规则有待核对')
+      expect(w.text()).toContain(raw.rules[0].gap_reason)
+    }
+    expect(createReportExplanation).not.toHaveBeenCalled()
+  }finally{w.unmount()}
+})
+
+it('实际HTTP冲突规则是待核证据，不请求不存在的RULE-CONFLICT知识原件或提交伪规则引用',async()=>{
+ const raw=actualTraceWire.conflicting_rules
+ const request={anchor_key:raw.anchor_key,statement:raw.statement,line:raw.line.code,column:raw.column}
+ getReportTrace.mockResolvedValue(raw)
+ const w=renderWith(request)
+ try{
+   await flushPromises()
+   expect(w.vm.trace.amount).toBe('201.00')
+   await w.vm.$.setupState.onDetailChange(['detail']);await flushPromises()
+   expect(getKnowledgeRule.mock.calls.some(([id])=>id==='RULE-CONFLICT')).toBe(false)
+   expect(w.text()).toContain(raw.rules[0].gap_reason)
+   await w.vm.$.setupState.copyToDraft()
+   const payload=createReportExplanation.mock.calls[0][0]
+   expect(payload.rule_ids).not.toContain('RULE-CONFLICT')
+   expect(payload.body_plain).toContain(raw.rules[0].gap_reason)
+   expect(payload.body_markdown).toContain(raw.rules[0].gap_reason)
+ }finally{w.unmount()}
+})
+
+it.each(['baseline','invoice','conflict'])('真实附加分支 %s 缺关键身份/事实不能成功发布或复制',async(kind)=>{
+ const raw=kind==='conflict'?actualTraceWire.conflicting_rules:actualTraceWire.invoice_live
+ const bad=JSON.parse(JSON.stringify(raw))
+ if(kind==='baseline')delete bad.baseline_diff.baseline_decision_id
+ if(kind==='invoice')delete bad.components[0].sources[0].counterparty_role
+ if(kind==='conflict')delete bad.rules[0].gap_reason
+ const request={anchor_key:raw.anchor_key,statement:raw.statement,line:raw.line.code,column:raw.column}
+ getReportTrace.mockResolvedValueOnce(bad)
+ const w=renderWith(request)
+ try{
+   await flushPromises();expect(w.vm.trace).toBeNull()
+   await w.vm.$.setupState.copyToDraft();expect(createReportExplanation).not.toHaveBeenCalled()
+   getReportTrace.mockResolvedValueOnce(raw)
+   await w.vm.$.setupState.load();await flushPromises()
+   expect(w.vm.trace).toEqual(raw)
+ }finally{w.unmount()}
+})
+
+it.each(['missing-domain','unknown-verification'])('来源核验值 %s 必须以真实下发词表为准',async(kind)=>{
+  if(kind==='missing-domain'){
+    const values={...sourceRefEnums.values};delete values.report_verification
+    commonApi.getEnums.mockResolvedValue({...sourceRefEnums,values})
+  }else{
+    const a=actualTraceWire.live
+    getReportTrace.mockResolvedValueOnce({...a,components:a.components.map(part=>({...part,
+      sources:part.sources.map(source=>({...source,verification:'invalid-wire-verification'}))}))})
+  }
+  const w=render()
+  try{
+    await flushPromises()
+    expect(w.vm.trace).toBeNull()
+    await w.vm.$.setupState.copyToDraft();expect(createReportExplanation).not.toHaveBeenCalled()
+  }finally{w.unmount()}
 })

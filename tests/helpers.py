@@ -253,3 +253,16 @@ def _nested_undescribed(prop, defs, prefix, depth):
     if isinstance(prop.get("properties"), dict):
         missing += undescribed_schema_properties(prop, defs, prefix, depth + 1)
     return missing
+
+
+def guarded_test_engine(db):
+    """Exercise runtime SQL guards, never the separate unguarded fixture engine."""
+    import database
+    from pathlib import Path
+    from sqlalchemy import event
+
+    engine = database.get_engine()
+    assert Path(engine.url.database).samefile(Path(db.get_bind().url.database))
+    assert event.contains(engine, "before_execute", database._guard_execute)
+    assert event.contains(engine, "before_cursor_execute", database._guard_control_cursor)
+    return engine

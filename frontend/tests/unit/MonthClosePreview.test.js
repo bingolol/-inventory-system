@@ -34,13 +34,16 @@ import MonthClosePreview from '../../src/components/MonthClosePreview.vue'
 import { useEnumsStore } from '../../src/stores/enums'
 
 function basePreview(overrides = {}) {
+  const period=overrides.period??'2026-06'
   return {
-    period: '2026-06',
+    period,
     account_id: 11,
     readonly: true,
     can_close: true,
     blockers: [],
-    closed_state: { period: '2026-06', closed: false, label: '未月结', note: '本属期尚未月结', source: 'x' },
+    closed_state: { period, closed: false, label: '未月结', note: '本属期尚未月结', source: 'x' },
+    force_review:{period,can_force:false,account_period_id:null,original_move_ids:[],original_moves:[],reason:'未月结'},
+    reconciliation:{period,read_only:true,scope:'合成已有核对范围',checks:[]},
     qualification: { status: 'confirmed', note: '资格已确认，delta 可在月结执行时过账' },
     projected_income_tax: { profit: 0, target: 0, posted: 0, delta: 0, postable: true, note: '' },
     projected_pnl_carry: { items: [], total_revenue: 0, total_expense: 0, net_profit: 0, year_end: false, year_end_transfer: null, already_closed: false },
@@ -176,6 +179,7 @@ describe('月结预检面板', () => {
         check: 'reconciliation_summary',
         check_label: '核对结果',
         read_only: true,
+        period:'2026-06',
         scope: '核对结果只用于说明、定位和阻断，不改报表原值；报表页、月结预览和助手读同一份。',
         checks: [
           {
@@ -232,5 +236,52 @@ describe('月结预检面板', () => {
     expect(wrapper.text()).toContain('不能当作')
     expect(wrapper.text()).not.toContain('可执行')
     wrapper.unmount()
+  })
+})
+
+
+describe('月结预检的确切账期及完整状态证据',()=>{
+  it.each(['missing-blockers','missing-pending','wrong-can-close-type','wrong-closed-period','wrong-force-period','wrong-reconciliation-period','wrong-account'])(
+    '%s 不能当作当前可执行预检',async kind=>{
+      const response=basePreview()
+      if(kind==='missing-blockers')delete response.blockers
+      if(kind==='missing-pending')delete response.pending_items
+      if(kind==='wrong-can-close-type')response.can_close='false'
+      if(kind==='wrong-closed-period')response.closed_state.period='2026-05'
+      if(kind==='wrong-force-period')response.force_review.period='2026-05'
+      if(kind==='wrong-reconciliation-period')response.reconciliation.period='2026-05'
+      if(kind==='wrong-account')response.account_id=22
+      financeApi.monthClosePreview.mockResolvedValueOnce(response).mockResolvedValueOnce(basePreview())
+      const wrapper=render()
+      try{
+        await flushPromises()
+        expect(wrapper.find('.alert').exists()).toBe(true)
+        expect(wrapper.text()).toContain('不能当作')
+        expect(wrapper.text()).not.toContain('当前没有可识别的待核事项')
+        expect(wrapper.emitted('loaded').at(-1)).toEqual([null])
+        const actual=await wrapper.vm.refresh()
+        expect(actual.period).toBe('2026-06')
+        expect(actual.account_id).toBe(11)
+        expect(wrapper.find('.alert').exists()).toBe(false)
+        expect(wrapper.text()).toContain('可执行')
+        expect(wrapper.emitted('loaded').at(-1)[0].can_close).toBe(true)
+      }finally{wrapper.unmount()}
+    })
+  it('正式异常账态的closed及待核计数null不能伪造为空清单',async()=>{
+    const response=basePreview({can_close:false,
+      blockers:[{code:'VALIDATION_ERROR',message:'合成异常账态',source:'database'}],
+      closed_state:{period:'2026-06',closed:null,label:'月结状态不可读',note:'合成读取异常'},
+      pending_items:{items:[],total:null,amount_unknown_count:null,coverage_gaps:[],note:'合成待核'},
+    })
+    financeApi.monthClosePreview.mockResolvedValue(response)
+    const wrapper=render()
+    try{
+      await flushPromises()
+      expect(wrapper.text()).toContain('月结状态不可读')
+      expect(wrapper.text()).toContain('待核事项清单不可读')
+      expect(wrapper.text()).not.toContain('当前没有可识别的待核事项')
+      expect(wrapper.emitted('loaded').at(-1)[0].can_close).toBe(false)
+      expect(wrapper.emitted('loaded').at(-1)[0].pending_items.total).toBeNull()
+    }finally{wrapper.unmount()}
   })
 })

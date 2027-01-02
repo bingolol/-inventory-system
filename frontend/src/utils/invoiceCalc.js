@@ -8,14 +8,6 @@ function toNumber(v) {
 
 const ZEROS = { amount_without_tax: 0, tax_amount: 0, amount_with_tax: 0 }
 
-function toNumbers(result) {
-  return {
-    amount_without_tax: Number(result.amount_without_tax),
-    tax_amount: Number(result.tax_amount),
-    amount_with_tax: Number(result.amount_with_tax),
-  }
-}
-
 /**
  * 发票录入金额推导预填（T3/#115）。
  *
@@ -27,13 +19,19 @@ export async function calculateInvoiceAmounts(amountWithTax, amountWithoutTax, t
   const b = toNumber(amountWithoutTax)
   const r = toNumber(taxRate)
 
+  let line
   if (mode === '价税合计' && a > 0) {
-    const { results } = await deriveAmounts([{ mode: '价税合计', amount_with_tax: a, tax_rate: r }])
-    return toNumbers(results[0])
+    line = { mode: '价税合计', amount_with_tax: a, tax_rate: r }
+  } else if (mode === '不含税金额' && b > 0) {
+    line = { mode: '不含税金额', amount_without_tax: b, tax_rate: r }
+  } else {
+    return { ...ZEROS }
   }
-  if (mode === '不含税金额' && b > 0) {
-    const { results } = await deriveAmounts([{ mode: '不含税金额', amount_without_tax: b, tax_rate: r }])
-    return toNumbers(results[0])
+  const { results } = await deriveAmounts([line])
+  const result = results[0]
+  return {
+    amount_without_tax: Number(result.amount_without_tax),
+    tax_amount: Number(result.tax_amount),
+    amount_with_tax: Number(result.amount_with_tax),
   }
-  return { ...ZEROS }
 }

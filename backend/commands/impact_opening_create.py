@@ -1,7 +1,8 @@
 """Opening new facts and original corrections share exact stock, bank and GL sources."""
 from decimal import Decimal
 from datetime import date
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from enums import AccountMoveState
+from commands.impact_journal import journal_layout_permits, journal_day as _day, observe_journal_posting
 from commands.impact_cash_reverse import reversal_settlement_permits, observe_reversal_settlement
 from commands.impact_contract import ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,ObservedWrite,Operation,ResultProof,RowRef,WritePermit,WriteRole
 from domain.pre_commit_scope import IMPACT_FRAME_KEY
@@ -12,13 +13,12 @@ from operation_result import EntityType
 from services.accounting_periods import get_ledger
 from services.opening_balance_rebuild import list_active_opening_balances,resolve_opening_items
 from services.opening_bank_allocations import resolve_bank_items,read_allocations,load_opening
-from crud.finance.opening_balances import opening_ledger_entries
+from domain.opening_entries import OPENING_FIELDS, opening_ledger_entries
 from utils import to_decimal
 from utils.price import line_amount_from
 
 KIND=EntityType.OPENING_BALANCE.value;STOCK_KIND=EntityType.PRODUCT_OPENING.value
 CHILD="ReverseOpeningSource"
-FIELDS=("cash_balance","bank_balance","accounts_receivable","inventory_value","fixed_assets_original","accumulated_depreciation","intangible_assets_original","accumulated_amortization","accounts_payable",EntityType.TAX_PAYABLE.value,"long_term_borrowings","paid_in_capital","retained_earnings")
 
 
 def _bad(detail):
@@ -45,7 +45,7 @@ def opening_lines(cmd):
 def _voucher(db,account_id,opening,reverse=False):
     ledger=get_ledger(db,account_id)
     if not ledger:_bad("期初尚无明确总账")
-    moves=db.query(AccountMove).filter_by(ledger_id=ledger.id,source_type=KIND,source_id=opening.id,state="posted",is_reversal=reverse).all()
+    moves=db.query(AccountMove).filter_by(ledger_id=ledger.id,source_type=KIND,source_id=opening.id,state=AccountMoveState.POSTED,is_reversal=reverse).all()
     if len(moves)!=1 or moves[0].date_l1!=opening.date_l1:_bad("期初实际凭证关系不唯一")
     return moves[0]
 
@@ -61,7 +61,7 @@ def _stock_rows(db,opening,reverse=False):
 
 def _same_original(cmd,db,opening,items,banks):
     if opening.is_reversed or opening.date_l1!=date.fromisoformat(cmd.date):return False
-    if any(to_decimal(getattr(cmd,k))!=getattr(opening,k+"_l1") for k in FIELDS):return False
+    if any(to_decimal(getattr(cmd,k))!=getattr(opening,k+"_l1") for k in OPENING_FIELDS):return False
     actual_banks=read_allocations(db,opening)
     expected_status="allocated" if banks else "pending" if to_decimal(cmd.bank_balance)>0 else "not_applicable"
     if opening.bank_allocation_status!=expected_status or {(a.bank_account_id,a.amount_l1) for a in actual_banks}!={(a.bank_account_id,a.amount) for a in banks}:return False
@@ -112,7 +112,7 @@ def _parent_plan(cmd,db,scope):
             WritePermit(f"bank_cache_{bank.id}",bank.table,Operation.UPDATE,WriteRole.DERIVED,row_refs=frozenset({bank}),relation_slots=("opening",),
                 expected_attrs=(("delta",fact.amount),),fields=frozenset({"balance_l4"}),min_count=1,max_count=1)))
     for pid,qty,cost in items:permits.extend(_stock_permits(db,scope,pid,qty,line_amount_from(Decimal(str(qty)),cost)))
-    permits.extend(_bank_journal_permits(db,scope,day,financial_type=EntityType.OPENING_BALANCE,source_type=KIND,source_slot="opening",source_payload={"lines":opening_lines(cmd)}))
+    permits.extend(journal_layout_permits(db,scope,day,financial_type=EntityType.OPENING_BALANCE,source_type=KIND,source_slot="opening",source_payload={"lines":opening_lines(cmd)}))
     children=frozenset({CHILD}) if olds else frozenset()
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),tuple(permits),slots,children=children,
         required_child_counts=((CHILD,len(olds)),) if olds else (),required_child_sources=tuple((CHILD,RowRef("opening_balances",o.id)) for o in olds))
@@ -130,7 +130,7 @@ def old_opening_source(cmd,db):
     if old.is_reversed:_bad("旧期初已冲红")
     if to_decimal(old.cash_balance_l1):_bad("现金期初写入仍禁用")
     v=_voucher(db,cmd.account_id,old)
-    if db.query(AccountMove.id).filter_by(ledger_id=v.ledger_id,reversed_entry_id=v.id,state="posted").first():_bad("旧期初凭证已冲红")
+    if db.query(AccountMove.id).filter_by(ledger_id=v.ledger_id,reversed_entry_id=v.id,state=AccountMoveState.POSTED).first():_bad("旧期初凭证已冲红")
     return old,v,_stock_rows(db,old),read_allocations(db,old)
 
 
@@ -145,7 +145,7 @@ def _child_plan(cmd,db,scope):
         permits.append(WritePermit(f"reverse_bank_{bank.id}",bank.table,Operation.UPDATE,WriteRole.DERIVED,row_refs=frozenset({bank}),relation_slots=("opening",),
             expected_attrs=(("delta",-fact.amount_l1),),fields=frozenset({"balance_l4"}),min_count=1,max_count=1))
     for row in stock:permits.extend(_stock_permits(db,scope,row.product_id,-row.quantity_l1,row.total_cost_l2,reverse=True))
-    permits.extend(_bank_journal_permits(db,scope,old.date_l1,original=move,source_type=KIND,source_slot="opening"));permits.extend(reversal_settlement_permits(db,scope,move))
+    permits.extend(journal_layout_permits(db,scope,old.date_l1,original=move,source_type=KIND,source_slot="opening"));permits.extend(reversal_settlement_permits(db,scope,move))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.REVERSAL,frozenset({old.date_l1}),tuple(permits),frozenset({"opening","voucher"}),source_refs=frozenset({root}))
 
 
@@ -164,7 +164,7 @@ def _observe(db,records,scope,reverse=False):
     opening=load_opening(db,scope.account_id,roots[0]);root=RowRef("opening_balances",opening.id);day=opening.date_l1
     dedicated={"opening_balances","opening_balance_bank_allocations","bank_accounts","inventory","stock_moves"}
     shared=tuple(r for r in records if r.get("table") not in dedicated and not(r.get("table")=="account_partial_reconciles" or r.get("table")=="account_move_lines" and r.get("operation")=="update"))
-    writes,errors=map(list,observe_bank_posting(db,shared,scope,source_models={KIND:(OpeningBalance,"opening_balances")},audit_targets={KIND:"opening_balances"}))
+    writes,errors=map(list,observe_journal_posting(db,shared,scope,source_models={KIND:(OpeningBalance,"opening_balances")},audit_targets={KIND:"opening_balances"}))
     if reverse:
         old=_voucher(db,scope.account_id,opening);v=_voucher(db,scope.account_id,opening,reverse=True)
         sw,se,_=observe_reversal_settlement(db,records,scope,old,v);writes.extend(sw);errors.extend(se)

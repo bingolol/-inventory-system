@@ -61,18 +61,6 @@ def _collect_http(client, project_id, amount, entry_date="2026-06-10"):
     return resp.json()["entity_id"]
 
 
-def _seed_unclosed_entry(db, project, amount="1500.00"):
-    """直插一条未结转归集行（不走 HTTP，月结后 HTTP 归集会被门禁拦）。"""
-    entry = ProjectCostEntry(
-        account_id=1, project_id=project.id,
-        entry_type=ProjectCostEntryType.OUTSOURCE_SERVICES,
-        amount_l1=Decimal(amount),
-    )
-    db.add(entry)
-    db.commit()
-    return entry
-
-
 def _voucher_rows(db, source_id, is_reversal=False):
     move = db.query(AccountMove).filter_by(
         source_type=EntityType.PROJECT_TRANSFER.value,
@@ -158,23 +146,44 @@ class TestProjectTransferPeriodClosedHttp:
     一律 PERIOD_CLOSED，不落批次、不落凭证；未结期间（7 月）不受影响。"""
 
     @pytest.fixture(scope="class", autouse=True)
-    def _close_june(self, client):
-        """类级 DB 只关一次：先布置损益余额再走真实月结。"""
-        import database
-        session = database.SessionLocal()
+    def _close_june(self, client, _fresh_module_schema):
+        """先经真实 HTTP 结转一笔 6 月成本，再正式月结；保留合法原件供显式红冲反控。"""
+        session = _fresh_module_schema()
         try:
+            ensure_default_account(session, account_id=1)
+            created = client.post('/api/projects', json={
+                "name": f"关期红冲-{uuid.uuid4().hex[:8]}", "status": ProjectStatus.ACTIVE,
+            }, headers=HEADERS)
+            assert created.status_code == 200, created.text
+            project_id = created.json()["data"]["id"]
+            _collect_http(client, project_id, "1500.00")
+            transfer = client.post('/api/projects/transfers', json={
+                "project_id": project_id, "transfer_date": "2026-06-25",
+            }, headers=HEADERS)
+            assert transfer.status_code == 200, transfer.text
+            batch_id = transfer.json()["entity_id"]
+            # 留另一笔有真实原券的未结转成本，验证已关期时的转移门禁。
+            pending = client.post('/api/projects', json={
+                "name": f"待结转-{uuid.uuid4().hex[:8]}", "status": ProjectStatus.ACTIVE,
+            }, headers=HEADERS)
+            assert pending.status_code == 200, pending.text
+            pending_project_id = pending.json()["data"]["id"]
+            _collect_http(client, pending_project_id, "1500.00", entry_date="2026-06-10")
             _seed_pnl_and_close_june(session, client)
+            return {"batch_id": batch_id, "unclosed_project_id": pending_project_id}
         finally:
             session.close()
 
-    def test_transfer_rejected_when_period_closed(self, db, client):
-        project = _project(db)
-        _seed_unclosed_entry(db, project)
+    def test_transfer_rejected_when_period_closed(self, db, client, _close_june):
+        project_id = _close_june["unclosed_project_id"]
+        entry = db.query(ProjectCostEntry).filter_by(account_id=1, project_id=project_id).one()
+        assert entry.voucher_ref is not None
+        assert db.query(AccountMove).filter_by(id=entry.voucher_ref).one().state == "posted"
         batches_before = db.query(ProjectCostTransfer).count()
         moves_before = db.query(AccountMove).count()
 
         response = client.post('/api/projects/transfers', json={
-            "project_id": project.id, "transfer_date": "2026-06-30",
+            "project_id": project_id, "transfer_date": "2026-06-30",
         }, headers=HEADERS)
 
         assert response.status_code == 409, response.text
@@ -186,16 +195,13 @@ class TestProjectTransferPeriodClosedHttp:
         assert db.query(ProjectCostTransfer).count() == batches_before
         assert db.query(AccountMove).count() == moves_before
 
-    def test_reverse_rejected_when_reversal_date_in_closed_period(self, db, client):
-        """红冲业务日期取 reversal_date（可空缺省沿用原结转日期）；落在已结期间即拒。"""
-        project = _project(db)
-        _collect_http(client, project.id, "1500.00", entry_date="2026-07-01")
-
-        transfer = client.post('/api/projects/transfers', json={
-            "project_id": project.id, "transfer_date": "2026-07-15",
-        }, headers=HEADERS)
-        assert transfer.status_code == 200, transfer.text
-        batch_id = transfer.json()["entity_id"]
+    def test_reverse_rejected_when_reversal_date_in_closed_period(self, db, client, _close_june):
+        """合法显式红冲日期落在已结期间即拒；原批次与凭证不变。"""
+        batch_id = _close_june["batch_id"]
+        original = db.query(ProjectCostTransfer).filter_by(id=batch_id).one()
+        assert original.status == "posted"
+        assert original.transfer_date.isoformat() == "2026-06-25"
+        moves_before = db.query(AccountMove).count()
         reversals_before = db.query(AccountMove).filter_by(is_reversal=True).count()
 
         response = client.post('/api/projects/transfers/reverse', json={
@@ -208,6 +214,31 @@ class TestProjectTransferPeriodClosedHttp:
         assert error["data"]["period"] == "2026-06"
         db.expire_all()
         assert db.query(ProjectCostTransfer).filter_by(id=batch_id).one().status == "posted"
+        assert db.query(AccountMove).count() == moves_before
+        assert db.query(AccountMove).filter_by(is_reversal=True).count() == reversals_before
+
+    def test_reverse_before_original_date_rejected_with_no_writes(self, db, client):
+        """保留原 7/15 → 6/30 输入：不能借关期而接受早于原件的红冲。"""
+        project = _project(db)
+        _collect_http(client, project.id, "1500.00", entry_date="2026-07-01")
+        transfer = client.post('/api/projects/transfers', json={
+            "project_id": project.id, "transfer_date": "2026-07-15",
+        }, headers=HEADERS)
+        assert transfer.status_code == 200, transfer.text
+        july_batch_id = transfer.json()["entity_id"]
+        db.expire_all()
+        moves_before = db.query(AccountMove).count()
+        reversals_before = db.query(AccountMove).filter_by(is_reversal=True).count()
+        invalid_date = client.post('/api/projects/transfers/reverse', json={
+            "transfer_id": july_batch_id, "reversal_date": "2026-06-30",
+        }, headers=HEADERS)
+        assert invalid_date.status_code == 422, invalid_date.text
+        error = _error(invalid_date)
+        assert error["code"] == "VALIDATION_ERROR"
+        assert "红冲日期不得早于原结转实际日期" in error["message"]
+        db.expire_all()
+        assert db.query(ProjectCostTransfer).filter_by(id=july_batch_id).one().status == "posted"
+        assert db.query(AccountMove).count() == moves_before
         assert db.query(AccountMove).filter_by(is_reversal=True).count() == reversals_before
 
     def test_transfer_open_period_still_writes(self, db, client):

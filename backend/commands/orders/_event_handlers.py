@@ -12,7 +12,7 @@ handler 优先级约定：
 
 from decimal import Decimal
 
-from commands.reversal_ops import reverse_payments, reverse_receipts
+from ._cash_cancel import reverse_payments, reverse_receipts
 from crud.products import get_product
 from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
@@ -206,14 +206,15 @@ def handle_purchase_order_cancel_payments(*, db, account_id, order, operator, **
 
 @on("purchase_order.cancelled", priority=PRIORITY_FINANCE + 1)
 @on("purchase_order.deleted", priority=PRIORITY_FINANCE + 1)
-def handle_purchase_order_cancel_advance(*, db, account_id, order, operator, reversal_date=None, **kwargs):
+def handle_purchase_order_cancel_advance(*, db, account_id, order, operator, old_status, reversal_date=None, **kwargs):
     """在原采购凭证实际冲红后，仅由该父命令同步关账真实关联垫付。"""
+    if old_status != OrderStatus.COMPLETED:
+        return
     from commands.base import dispatch
     from commands.personal_advance_commands import CloseLinkedAdvance
-    from services.personal_advance_link import get_linked_purchase_advance, ensure_purchase_advance_can_reverse
-    ensure_purchase_advance_can_reverse(db, account_id, order)
-    advance=get_linked_purchase_advance(db,account_id,order.id)
-    if advance and not advance.is_reversed:
+    from services.personal_advance_link import ensure_purchase_advance_can_reverse
+    advance=ensure_purchase_advance_can_reverse(db,account_id,order)
+    if advance is not None:
         dispatch(CloseLinkedAdvance(account_id=account_id,operator=operator,advance_id=advance.id,
                                     source_kind="purchase_order",source_id=order.id,effective_date=reversal_date),db)
 

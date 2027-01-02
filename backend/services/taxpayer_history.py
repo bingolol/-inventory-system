@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy.orm import Session
 
 import models
-from enums import ACCOUNT_SETUP_TAXPAYER_TYPES, URBAN_TAX_RATE_TIER_VALUES
+from enums import ACCOUNT_SETUP_TAXPAYER_TYPES, URBAN_TAX_RATE_TIER_VALUES, TaxpayerIdentityConfirmationStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import reads, writes
 from utils.period import validate_period
@@ -20,8 +20,8 @@ _IDENTITY_TYPES = ACCOUNT_SETUP_TAXPAYER_TYPES
 # 建账入口（bootstrap /init 与 AccountCreate 默认值）共用这一个常量，不各写一份日期。
 INITIAL_IDENTITY_BASELINE_DATE = date(2025, 12, 1)
 
-_CONFIRMED = "confirmed"
-_UNCONFIRMED = "unconfirmed"
+_CONFIRMED = TaxpayerIdentityConfirmationStatus.CONFIRMED
+_UNCONFIRMED = TaxpayerIdentityConfirmationStatus.UNCONFIRMED
 _REASON_LABELS = {
     "no_record": "无身份记录",
     "missing_effective_date": "缺少生效日",
@@ -107,7 +107,12 @@ def _identity_error(account_id, ref_date: date, reason: str) -> BusinessError:
     return BusinessError(code=ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED, data=data)
 
 
-def _identity_payload(row) -> dict:
+def identity_record_payload(row) -> dict:
+    """Exact already-selected historical record, including unconfirmed originals.
+
+    For audit/readback of a particular owned record only; choosing identity at a
+    business date still requires resolve_identity_record, never a raw record.
+    """
     return {
         "record_id": row.id,
         "taxpayer_type_l3": row.taxpayer_type_l3,
@@ -239,7 +244,7 @@ def resolve_identity_record(db: Session, account, ref_date) -> dict:
     row = effective_rows[0]
     if row.confirmation_status != _CONFIRMED:
         raise _identity_error(account.id, ref, "unconfirmed")
-    return _identity_payload(row)
+    return identity_record_payload(row)
 
 
 def resolve_identity_for_period(db: Session, account, start_date, end_date) -> dict:
@@ -272,6 +277,7 @@ def resolve_identity_for_period_by_account(db: Session, account_id: int,
 def recorded_taxpayer_type(account):
     """读账本当前记录身份的唯一出口（写入链路与回显用，取列值不按历史解析）。
 
+    用于检查写入后的 Account 当前投影，或新建账簿 Ledger 的初始配置投影。
     列值由写入服务（record_type_change / confirm / correct）与
     resolve_identity_record(今天) 保持同步；业务决策必须按业务日期走
     resolve_identity_record（G-36），直读 Account.taxpayer_type_l3 只允许出现在
@@ -538,3 +544,36 @@ def historical_taxpayer_type_record(db: Session, account, ref_date) -> dict:
 def resolve_historical_taxpayer_type(db: Session, account, ref_date) -> str:
     """返回 ref_date 当日生效的类型；身份不可判定时拒绝猜测。"""
     return historical_taxpayer_type_record(db, account, ref_date)["taxpayer_type_l3"]
+
+
+def parse_effective_date(raw: Any) -> date:
+    """生效日期只接受日级；缺值、只到月份、格式不对都在写库前拒绝。"""
+    if not raw:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "生效日期必填（YYYY-MM-DD，必须写明具体生效日）",
+                  "field": "effective_date"},
+            ai_instruction="STOP_RETRYING. 生效日期必须具体到日，不要用月份或今天顶替。",
+        )
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    text = str(raw).strip()
+    if len(text) == 7:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                "生效日期必须为 YYYY-MM-DD，不接受仅月份 YYYY-MM；"
+                "请写明具体生效日，不用 1 号代替"
+            ), "field": "effective_date", "value": text},
+        )
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                f"生效日期必须为 YYYY-MM-DD（如 2026-06-17），收到：{text}"
+            ), "field": "effective_date", "value": text},
+        ) from None

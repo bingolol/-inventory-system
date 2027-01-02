@@ -155,7 +155,7 @@ class TestNoInvoiceSaleBookkeeping:
             SaleOrder.id == resp.json()["data"]["sale_id"]).one()
         assert order.customer_id is None
 
-    def test_general_taxpayer_uses_output_tax_account(self, client, db):
+    def test_general_taxpayer_uses_output_tax_account(self, client, db, fresh_tables):
         """一般纳税人无票销售按显式税率分离，销项进 222101。"""
         from factories import add_confirmed_identity_baseline
         from models import Account
@@ -180,7 +180,7 @@ class TestNoInvoiceSaleBookkeeping:
         assert amounts["222101"] == (Decimal("0.00"), Decimal("13.00"))
         assert amounts["6001"] == (Decimal("0.00"), Decimal("100.00"))
 
-    def test_general_taxpayer_without_rate_is_rejected(self, client, db):
+    def test_general_taxpayer_without_rate_is_rejected(self, client, db, fresh_tables):
         from factories import add_confirmed_identity_baseline
         from models import Account
 
@@ -369,7 +369,9 @@ class TestInvoiceDrivenDefencesStayClosed:
     def test_invoice_driven_sale_marks_source_invoice(self, client, db):
         """发票驱动的销售单落 source_type='invoice'：来源形态是事实，不靠有没有发票号反推。"""
         product_id = _seed_stock(client)
-        invoice_no = f"NOINV-SALE-REF-{uuid.uuid4().hex[:8]}"
+        customer_name = f"虚构客户-{uuid.uuid4().hex[:8]}"
+        customer_id, _ = api_create_customer(client, _headers(), name=customer_name)
+        invoice_no = f"NOINV-SALE-REF-{uuid.uuid4().hex[:8].upper()}"
         resp = client.post("/api/invoices/quick", json={
             "certification_status": "n_a",
             "is_red_invoice": False,
@@ -379,9 +381,10 @@ class TestInvoiceDrivenDefencesStayClosed:
             "amount_with_tax": "202.00",
             "tax_amount": "2.00",
             "tax_rate": "0.01",
-            "counterparty_name": "虚构客户",
+            "counterparty_name": customer_name,
+            "partner_id": customer_id,
             "seller_name": "本账本",
-            "buyer_name": "虚构客户",
+            "buyer_name": customer_name,
             "issue_date": "2026-06-10",
             "business_date": "2026-06-10",
             "sale_order_action": "auto_create",
@@ -439,6 +442,7 @@ class TestNoInvoiceSaleCancelAndReturn:
         returned = client.post(f"/api/sales/{order_id}/return", json={
             "return_date": "2026-06-20",
             "reason": "顾客退货 2 件",
+            "idempotency_key": f"return-{uuid.uuid4().hex[:12]}",
             "items": [{"product_id": product_id, "quantity": 2}],
         }, headers=_headers())
         assert returned.status_code == 200, returned.text

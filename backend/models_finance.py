@@ -11,6 +11,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, relationship
 from database import Base
+from enums import AccountMoveState
 
 
 class Ledger(Base):
@@ -89,7 +90,7 @@ class AccountMove(Base):
     name            = Column(String(30))
     move_type       = Column(String(20), nullable=False)
     date_l1         = Column(Date, nullable=False, info={"source":"external"}, comment="[L1-外部] 凭证日期")
-    state           = Column(String(10), default='draft')
+    state           = Column(String(10), default=AccountMoveState.DRAFT)
     ref             = Column(String(200))
 
     source_type     = Column(String(30), comment="来源单据类型（EntityType 成员值）；查询接口与 MCP 仍用 source_model 字段名；"
@@ -395,21 +396,23 @@ class VATDeclaration(Base):
     account_id          = Column(Integer, nullable=False, index=True)
     period              = Column(String(10), nullable=False)
     taxpayer_type       = Column(String(20), nullable=False)
-    total_revenue_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    # DeclareVAT supplies all calculated amounts explicitly. A missing
+    # historical amount remains unknown, not a fabricated zero.
+    total_revenue_l1    = Column(Numeric(14, 2), info={"source":"external"},
                                  comment="[L1-外部] 本期销售额：DeclareVAT 申报时按政策计算结果固化的申报表口径")
-    output_tax_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    output_tax_l1       = Column(Numeric(14, 2), info={"source":"external"},
                                  comment="[L1-外部] 销项税额：本期销项发票票面税额合计，DeclareVAT 申报时固化")
     output_tax_special_l1 = Column(Numeric(14, 2), nullable=True,
                                    comment="[L1-外部] 专票票面税额合计：小规模销项核对基数；一般纳税人与存量快照为 NULL")
     output_tax_semantics = Column(String(20), nullable=True,
                                   comment="output_tax_l1 口径：invoice_tax_total=票面税额合计；NULL=旧口径待回填")
-    input_tax_l1        = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    input_tax_l1        = Column(Numeric(14, 2), info={"source":"external"},
                                  comment="[L1-外部] 进项税额：本期已认证增值税专用发票的可抵扣税额合计，DeclareVAT 申报时固化")
-    vat_payable_l1      = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    vat_payable_l1      = Column(Numeric(14, 2), info={"source":"external"},
                                  comment="[L1-外部] 计算建议应纳增值税：DeclareVAT 按政策与发票汇总算出，缺申报证时作缴款基准回落")
     declared_vat_l1     = Column(Numeric(14, 2), nullable=True,
                                  comment="[L1-外部] 实际申报应缴数（申报表口径）；NULL=缺证，缴款基准回落计算建议 vat_payable_l1")
-    carry_forward_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    carry_forward_l1    = Column(Numeric(14, 2), info={"source":"external"},
                                  comment="[L1-外部] 期末留抵税额：由 compute_carry_forward 算出，DeclareVAT 申报时固化")
     period_start        = Column(Date, nullable=False)
     period_end          = Column(Date, nullable=False)
@@ -510,15 +513,17 @@ class SurchargeDeclaration(Base):
     account_id                = Column(Integer, nullable=False, index=True)
     period                    = Column(String(10), nullable=False)
     vat_declaration_id        = Column(Integer, nullable=False)
-    vat_payable_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    # The declaration command supplies the source and every component.
+    # Do not turn absent external evidence into a zero-valued tax fact.
+    vat_payable_l1               = Column(Numeric(14, 2), info={"source":"external"},
                                           comment="[L1-外部] 计税依据：附加税申报时取增值税申报的应纳/实缴增值税额")
-    urban_construction_tax_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    urban_construction_tax_l1    = Column(Numeric(14, 2), info={"source":"external"},
                                           comment="[L1-外部] 城市维护建设税：申报表口径的实缴金额，录入时固化")
-    education_surcharge_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    education_surcharge_l1       = Column(Numeric(14, 2), info={"source":"external"},
                                           comment="[L1-外部] 教育费附加：申报表口径的实缴金额，录入时固化")
-    local_education_surcharge_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    local_education_surcharge_l1 = Column(Numeric(14, 2), info={"source":"external"},
                                           comment="[L1-外部] 地方教育附加：申报表口径的实缴金额，录入时固化")
-    total_l1                     = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+    total_l1                     = Column(Numeric(14, 2), info={"source":"external"},
                                           comment="[L1-外部] 附加税合计：三项附加相加的申报单口径，录入时固化")
     declared_at               = Column(DateTime, nullable=True,
                                         comment="实际申报日期；缺证时为 NULL 并标待核，录入时间由 created_at 承担")

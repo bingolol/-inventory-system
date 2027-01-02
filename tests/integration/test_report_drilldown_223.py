@@ -9,7 +9,7 @@ from decimal import Decimal
 from models import Invoice
 from models_finance import Ledger
 from tests.helpers import headers
-from factories import api_create_product, create_intake
+from factories import api_create_customer, api_create_product, create_intake
 from tests.unit.test_engine_period_close import post_manual_move
 from account_codes import MAIN_BUSINESS_COST
 
@@ -37,7 +37,7 @@ def _quarterly_report(client, date='2026-09-30'):
     return report, _report_anchor(report)
 
 
-def _create_sales_invoice(client, *, invoice_no, amount_with_tax, tax_amount,
+def _create_sales_invoice(client, *, customer_id, invoice_no, amount_with_tax, tax_amount,
                           items, issue_date='2026-09-10', tax_rate='0.01'):
     """销项发票自动生成销售单并过账（凭证来源 sale_order）。"""
     payload = {
@@ -52,6 +52,7 @@ def _create_sales_invoice(client, *, invoice_no, amount_with_tax, tax_amount,
         'issue_date': issue_date,
         "business_date": issue_date,
         'sale_order_action': 'auto_create',
+        'partner_id': customer_id,
         'items': items,
     }
     response = client.post('/api/invoices/quick', json=payload, headers=headers())
@@ -106,9 +107,10 @@ def test_revenue_row_drills_down_to_one_component_per_invoice(client, db):
     # 无库存追踪的商品：销售只出收入凭证，不牵扯出库成本
     product_id, _ = api_create_product(client, headers(), name='虚构销售品',
                                        track_inventory=False)
+    customer_id, _ = api_create_customer(client, headers(), name='南山公司')
     for index in range(3):
         _create_sales_invoice(
-            client, invoice_no=f'INV-223-{index}',
+            client, customer_id=customer_id, invoice_no=f'INV-223-{index}',
             amount_with_tax=f'{101 + index}.00', tax_amount='1.00',
             items=[_single_item(product_id, unit_price=f'{100 + index}.00')],
             issue_date=f'2026-09-1{index}')
@@ -147,8 +149,9 @@ def test_multi_line_invoice_item_count_and_note_come_from_invoice_items(client):
                                       track_inventory=False)
     product_b, _ = api_create_product(client, headers(), name='虚构商品乙',
                                       track_inventory=False)
+    customer_id, _ = api_create_customer(client, headers(), name='南山公司')
     _create_sales_invoice(
-        client, invoice_no='INV-MULTI', amount_with_tax='101.00', tax_amount='1.00',
+        client, customer_id=customer_id, invoice_no='INV-MULTI', amount_with_tax='101.00', tax_amount='1.00',
         items=[
             _single_item(product_a, unit_price='60.00', tax_amount='0.60',
                          amount_with_tax='60.60'),

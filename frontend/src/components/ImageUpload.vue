@@ -101,7 +101,8 @@ function beforeUpload(file){
   if(!file.size||file.size>5*1024*1024){ElMessage.error('图片必须大于0且不超过5MB');return false}
   return true
 }
-async function handleUpload({file}){
+async function handleUpload(payload){
+  const {file}=payload
   if(!ready.value||uploading.value||props.readonly||!beforeUpload(file))return
   const current=scope.capture(),target=key(),old=item.value?.image_url
   const type=props.businessType,id=props.recordId

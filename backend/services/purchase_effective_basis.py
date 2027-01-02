@@ -5,6 +5,7 @@ original posted GL, real related supplementary voucher, same-product immutable
 stock facts and actual invoice lines. Unknown history is a blocker, never a
 current status/purchase-price guess.
 """
+from enums import AccountMoveState, InvoiceDirection
 from utils.price import ROUND_HALF_UP, zero_if_absent
 from operation_result import EntityType
 from collections import defaultdict
@@ -23,8 +24,8 @@ def _bad(details):
 
 
 def _original_invoice(db,account,order):
-    qry=db.query(models.Invoice).filter_by(account_id=account,related_order_type="purchase_order",related_order_id=order.id,
-                                          direction="in",is_red_invoice=False)
+    qry=db.query(models.Invoice).filter_by(account_id=account,related_order_type=EntityType.PURCHASE_ORDER.value,related_order_id=order.id,
+                                          direction=InvoiceDirection.IN,is_red_invoice=False)
     if order.source_invoice_id is not None:
         return qry.filter_by(id=order.source_invoice_id).one_or_none()
     if order.auto_generated_from:
@@ -40,7 +41,7 @@ def _original_invoice(db,account,order):
 
 def _active_supplement(db,account,ledger,order,cutoff):
     invoice_ids=[r[0] for r in db.query(models.Invoice.id).filter_by(account_id=account,
-                related_order_type="purchase_order",related_order_id=order.id,direction="in",is_red_invoice=False)]
+                related_order_type=EntityType.PURCHASE_ORDER.value,related_order_id=order.id,direction=InvoiceDirection.IN,is_red_invoice=False)]
     from sqlalchemy import or_
     query=db.query(AccountMove).filter(AccountMove.ledger_id==ledger,AccountMove.source_type==EntityType.PURCHASE_INVOICE_SUPPLEMENT.value,
         AccountMove.state=="posted",AccountMove.is_reversal==False,
@@ -50,7 +51,7 @@ def _active_supplement(db,account,ledger,order,cutoff):
     for move in query.all():
         if move.source_id not in invoice_ids or move.purchase_order_ref not in (None,order.id):
             raise _bad("补票实际原采购关联与凭证引用冲突")
-        reversals=db.query(AccountMove).filter_by(reversed_entry_id=move.id,state="posted",is_reversal=True)
+        reversals=db.query(AccountMove).filter_by(reversed_entry_id=move.id,state=AccountMoveState.POSTED,is_reversal=True)
         if cutoff is not None:reversals=reversals.filter(AccountMove.date_l1<=cutoff)
         rows=reversals.all()
         if len(rows)>1 or any(r.ledger_id!=ledger for r in rows):raise _bad("补票原凭证反向归属不明")
@@ -60,8 +61,8 @@ def _active_supplement(db,account,ledger,order,cutoff):
 
 
 def effective_purchase_basis(db,account,order,*,as_of=None):
-    from finance_integration import get_existing_ledger_id
-    from services.purchase_return_source import resolve_original_purchase_accounts
+    from services.general_ledger_identity import get_existing_ledger_id
+    from services.purchase_original_source import resolve_original_purchase_accounts
     from accounting_engine import AccountingEngine
     from domain.line_tax import resolve_line_tax
     cutoff=as_business_date(as_of) if as_of is not None else None
@@ -73,7 +74,7 @@ def effective_purchase_basis(db,account,order,*,as_of=None):
     changes=defaultdict(lambda:Decimal(0));product_changes={};tax_invoice=_original_invoice(db,account,order) if original_vat else None
     if supplement is not None:
         invoice=db.query(models.Invoice).filter_by(account_id=account,id=supplement.source_id,
-            related_order_type="purchase_order",related_order_id=order.id,direction="in",is_red_invoice=False).one_or_none()
+            related_order_type=EntityType.PURCHASE_ORDER.value,related_order_id=order.id,direction=InvoiceDirection.IN,is_red_invoice=False).one_or_none()
         if (invoice is None or invoice.invoice_type!="special" or invoice.certification_status_l3!="certified" or
             invoice.certification_date_l3 is None or (cutoff is not None and as_business_date(invoice.certification_date_l3)>cutoff)):
             raise _bad("已过账补票与实际认证证据/截止日不一致")

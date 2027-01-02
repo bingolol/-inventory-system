@@ -1,0 +1,1123 @@
+{
+  "live": {
+    "amount": "200.00",
+    "unit": "元",
+    "period": "2026-07-01~2026-09-30",
+    "statement": "balance_sheet",
+    "statement_label": "资产负债表（会小企01表）",
+    "line": {
+      "code": "BS-39",
+      "label": "其他应付款",
+      "row": 39
+    },
+    "column": "end_amount",
+    "formula": "其他应付款（expense） 200.00",
+    "components": [
+      {
+        "label": "其他应付款（expense）",
+        "amount": "200.00",
+        "period": "2026-09-10",
+        "account_code": "2241",
+        "rule_ids": [
+          "ACC-GL-2241",
+          "ACC-TS-009"
+        ],
+        "sources": [
+          {
+            "source_type": "account_move",
+            "source_id": "1",
+            "verification": "system_query",
+            "amount": "200.00",
+            "period": "2026-09-10",
+            "note": "GEN-2026-0001"
+          }
+        ],
+        "note": "",
+        "tax_rule_ids": []
+      }
+    ],
+    "difference": {
+      "amount": "0.00",
+      "reason": null
+    },
+    "unexplained_balance": "0.00",
+    "unknowns": [],
+    "rules": [
+      {
+        "id": "ACC-BS-039",
+        "title": "会小企01表第39行 其他应付款",
+        "source": "《小企业会计准则》（财会〔2011〕17号）；附录 会小企01表 第39行「其他应付款」；系统报表定义 backend/reports/definitions/balance_sheet.py",
+        "source_clause": "附录 会小企01表 第39行「其他应付款」；系统报表定义 backend/reports/definitions/balance_sheet.py",
+        "effective_period": "2013-01-01 至 今",
+        "status": "active",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "report_line",
+            "target_key": "balance_sheet:39"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27",
+        "case_judgement": {
+          "rule_id": "ACC-BS-039",
+          "status": "applicable",
+          "basis": "本行金额与 2241 其他应付款贷方余额一致，组成项仅来自 2241；款项性质（员工垫付、非经营性）不在本例可计算范围内。",
+          "facts": [
+            {
+              "label": "报表行金额",
+              "value": "200.00"
+            },
+            {
+              "label": "2241 贷方余额",
+              "value": "200.00"
+            },
+            {
+              "label": "组成项合计",
+              "value": "200.00"
+            },
+            {
+              "label": "差额",
+              "value": "0.00"
+            }
+          ]
+        }
+      },
+      {
+        "id": "ACC-GL-2241",
+        "title": "科目2241 其他应付款",
+        "source": "《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理；系统科目表 2241 其他应付款（backend/finance_integration.py CHART_OF_ACCOUNTS）",
+        "source_clause": "系统科目表 2241 其他应付款（backend/finance_integration.py CHART_OF_ACCOUNTS）",
+        "effective_period": "2013-01-01 至 2026-11-21",
+        "status": "superseded",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "account",
+            "target_key": "2241"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27",
+        "case_judgement": {
+          "rule_id": "ACC-GL-2241",
+          "status": "unknown",
+          "basis": "该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。",
+          "facts": []
+        }
+      },
+      {
+        "id": "ACC-TS-009",
+        "title": "交易场景-个人垫付：报销按用途入账，凭合规凭证扣除",
+        "source": "《小企业会计准则》（财会〔2011〕17号）第九条、第四十七条、第六十六条；第九条 应收及预付款项应当按照发生额入账；第四十七条 各项流动负债应当按照其实际发生额入账；第六十六条 通常，小企业的费用应当在发生时按照其发生额计入当期损益。",
+        "source_clause": "第九条 应收及预付款项应当按照发生额入账；第四十七条 各项流动负债应当按照其实际发生额入账；第六十六条 通常，小企业的费用应当在发生时按照其发生额计入当期损益。",
+        "effective_period": "2013-01-01 至 今",
+        "status": "active",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "account",
+            "target_key": "1221"
+          },
+          {
+            "target_type": "account",
+            "target_key": "2241"
+          },
+          {
+            "target_type": "account",
+            "target_key": "6601"
+          },
+          {
+            "target_type": "account",
+            "target_key": "6602"
+          },
+          {
+            "target_type": "account",
+            "target_key": "6603"
+          },
+          {
+            "target_type": "tax_type",
+            "target_key": "vat"
+          },
+          {
+            "target_type": "transaction_scene",
+            "target_key": "personal_advance"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-29",
+        "case_judgement": {
+          "rule_id": "ACC-TS-009",
+          "status": "unknown",
+          "basis": "该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。",
+          "facts": []
+        }
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "其他应付款（expense） 200.00（GEN-2026-0001）",
+    "source_links": [],
+    "comparison": {
+      "current_period": "2026-07-01~2026-09-30",
+      "current_label": "期末",
+      "prior_label": "年初",
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。",
+      "available": true,
+      "basis": "year_start",
+      "basis_label": "期末 vs 年初",
+      "prior_period": "2026-01-01",
+      "current_amount": "200.00",
+      "prior_amount": "0.00",
+      "change_amount": "200.00",
+      "change_direction": "increase",
+      "prior_source": "report_snapshot",
+      "prior_source_label": "报表年初列",
+      "prior_version_id": null,
+      "component_changes": [
+        {
+          "label": "其他应付款（expense）",
+          "account_code": "2241",
+          "current_amount": "200.00",
+          "prior_amount": "0.00",
+          "change_amount": "200.00"
+        }
+      ],
+      "component_change_total": "200.00",
+      "unexplained_change": "0.00",
+      "attribution_status": "available",
+      "attribution_note": "组成项变化与总额变化一致。",
+      "historical": [
+        {
+          "evidence_id": 1,
+          "filename": "虚构历史报表.pdf",
+          "revision": 1,
+          "statement": "balance_sheet",
+          "line_no": 39,
+          "column": "end_amount",
+          "amount": "92.87",
+          "unit": "元",
+          "source": "合成历史原件第39行",
+          "name": "其他应付款",
+          "external_amount": "92.87",
+          "saved_amount": "200.00",
+          "current_amount": "200.00",
+          "difference": "-107.13",
+          "current_difference": "-107.13",
+          "effect": "历史报表原件只用于衔接核对；差异作为历史衔接差异保留，不进入本期利润，不自动改账。"
+        }
+      ],
+      "historical_note": "历史报表原件只用于衔接核对；external 与 saved/current 的差异是历史衔接差异，不进入本期利润，不自动改账。"
+    },
+    "baseline_diff": null,
+    "warnings": [],
+    "explanation_drafts": [],
+    "status": "complete",
+    "coverage_status": "complete",
+    "anchor_key": "quarterly:2026-07-01:2026-09-30",
+    "version_id": null,
+    "report_fingerprint": "fc197db284e592f4a864887d01fcd09c4b5b521f6b485f15b92ec060295ce991"
+  },
+  "saved": {
+    "amount": "200.00",
+    "unit": "元",
+    "period": "2026-07-01~2026-09-30",
+    "statement": "balance_sheet",
+    "statement_label": "资产负债表（会小企01表）",
+    "line": {
+      "code": "BS-39",
+      "label": "其他应付款",
+      "row": 39
+    },
+    "column": "end_amount",
+    "formula": "其他应付款",
+    "components": [],
+    "difference": {
+      "amount": null,
+      "reason": "原版本未固化完整组成项，无法核对逐项差额"
+    },
+    "unexplained_balance": null,
+    "unknowns": [
+      {
+        "code": "historical_components_unavailable",
+        "item": "其他应付款",
+        "amount": null,
+        "message": "该版本只保存报表金额及原始来源引用，未固化完整逐笔组成，不能用当前明细冒充原版本；需核对原始凭证。"
+      }
+    ],
+    "rules": [
+      {
+        "id": "ACC-BS-039",
+        "title": "会小企01表第39行 其他应付款",
+        "source": "《小企业会计准则》（财会〔2011〕17号）；附录 会小企01表 第39行「其他应付款」；系统报表定义 backend/reports/definitions/balance_sheet.py",
+        "source_clause": "附录 会小企01表 第39行「其他应付款」；系统报表定义 backend/reports/definitions/balance_sheet.py",
+        "effective_period": "2013-01-01 至 今",
+        "status": "active",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "report_line",
+            "target_key": "balance_sheet:39"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27"
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "行级来源：GEN-2026-0001",
+    "source_links": [
+      {
+        "source_type": "account_move",
+        "source_id": "1",
+        "id": 1,
+        "role": "amount",
+        "amount": "200.00",
+        "period": "2026-09-10",
+        "as_of": null,
+        "verification": "system_query",
+        "note": "GEN-2026-0001",
+        "source_basis": "saved_version_link"
+      }
+    ],
+    "snapshot_sources": [
+      {
+        "source_type": "account_move",
+        "source_id": "1",
+        "amount": "200.00",
+        "period": "2026-09-10",
+        "note": "GEN-2026-0001",
+        "source_basis": "saved_column_snapshot",
+        "aml_id": 2
+      }
+    ],
+    "rules_basis": "current_catalog_as_of_period",
+    "components_basis": "historical_unavailable",
+    "warnings_basis": "current_anchor_workflow",
+    "comparison": {
+      "current_period": "2026-07-01~2026-09-30",
+      "current_label": "期末",
+      "prior_label": "年初",
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。",
+      "available": true,
+      "basis": "year_start",
+      "basis_label": "期末 vs 年初",
+      "prior_period": "2026-01-01",
+      "current_amount": "200.00",
+      "prior_amount": "0.00",
+      "change_amount": "200.00",
+      "change_direction": "increase",
+      "prior_source": "report_snapshot",
+      "prior_source_label": "报表年初列",
+      "prior_version_id": null,
+      "component_changes": [],
+      "component_change_total": null,
+      "unexplained_change": null,
+      "attribution_status": "pending",
+      "attribution_note": "保存版本未固化完整逐笔组成，差额仅按报表金额比较，不用当前明细冒充历史归因。",
+      "historical": [
+        {
+          "evidence_id": 1,
+          "filename": "虚构历史报表.pdf",
+          "revision": 1,
+          "statement": "balance_sheet",
+          "line_no": 39,
+          "column": "end_amount",
+          "amount": "92.87",
+          "unit": "元",
+          "source": "合成历史原件第39行",
+          "name": "其他应付款",
+          "external_amount": "92.87",
+          "saved_amount": "200.00",
+          "current_amount": "200.00",
+          "difference": "-107.13",
+          "current_difference": "-107.13",
+          "effect": "历史报表原件只用于衔接核对；差异作为历史衔接差异保留，不进入本期利润，不自动改账。"
+        }
+      ],
+      "historical_note": "历史报表原件只用于衔接核对；external 与 saved/current 的差异是历史衔接差异，不进入本期利润，不自动改账。"
+    },
+    "baseline_diff": null,
+    "warnings": [],
+    "explanation_drafts": [],
+    "status": "unknown",
+    "coverage_status": "unknown",
+    "anchor_key": "quarterly:2026-07-01:2026-09-30",
+    "version_id": 1,
+    "report_fingerprint": "fc197db284e592f4a864887d01fcd09c4b5b521f6b485f15b92ec060295ce991"
+  },
+  "warning": {
+    "amount": null,
+    "unit": "元",
+    "period": "2026-09-01~2026-09-30",
+    "statement": "income_statement",
+    "statement_label": "利润表（会小企02表）",
+    "line": {
+      "code": "IS-0",
+      "label": "联想Q7显示器",
+      "row": 0
+    },
+    "column": "end_amount",
+    "formula": "缺少折旧流水：2026-07、2026-08；请审阅资产并通过正式计提入口处理",
+    "components": [],
+    "difference": {
+      "amount": null,
+      "reason": "该警告不是报表行，没有报表金额可对差额"
+    },
+    "unexplained_balance": null,
+    "unknowns": [
+      {
+        "code": "synthetic_warning",
+        "item": "联想Q7显示器",
+        "amount": null,
+        "message": "内部校验“折旧缺期”：缺少折旧流水：2026-07、2026-08；请审阅资产并通过正式计提入口处理；该警告不是报表行，不能按报表行拆金额或当作0。"
+      }
+    ],
+    "rules": [
+      {
+        "id": "ACC-GL-1602",
+        "title": "科目1602 累计折旧",
+        "source": "《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理；系统科目表 1602 累计折旧（backend/finance_integration.py CHART_OF_ACCOUNTS）",
+        "source_clause": "系统科目表 1602 累计折旧（backend/finance_integration.py CHART_OF_ACCOUNTS）",
+        "effective_period": "2013-01-01 至 2026-11-21",
+        "status": "superseded",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "account",
+            "target_key": "1602"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27"
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "缺少折旧流水：2026-07、2026-08；请审阅资产并通过正式计提入口处理",
+    "source_links": [],
+    "comparison": {
+      "available": false,
+      "reason": "该警告来自内部校验，不是报表行，没有上期/年初报表行可对比",
+      "component_changes": [],
+      "historical": [],
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。"
+    },
+    "baseline_diff": null,
+    "warnings": [
+      {
+        "id": 1,
+        "account_id": 1,
+        "anchor_key": "monthly:2026-09-01:2026-09-30",
+        "version_id": null,
+        "source": "internal_check",
+        "check_code": "missing_depreciation",
+        "report_type": "monthly",
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "row_code": "IS-0",
+        "column_code": "end_amount",
+        "field_label": "联想Q7显示器",
+        "current_value": null,
+        "expected_value": null,
+        "unit": "元",
+        "source_text": "缺少折旧流水：2026-07、2026-08；请审阅资产并通过正式计提入口处理",
+        "source_url": "",
+        "source_date": "",
+        "category": "must_fix",
+        "status": "open",
+        "fingerprint": "1fff383e2c7d920119b40620999a50dab4d3031cd3e2a27252cefd09571edc57",
+        "import_batch_id": null,
+        "seen_count": 1,
+        "last_seen_at": "2027-01-02T14:36:18.228937",
+        "created_at": "2027-01-02T14:36:18.261025",
+        "decision": null,
+        "decision_revision": 0,
+        "suggested_category": "must_fix",
+        "suggestion_reason": "已由用户确认",
+        "difference": null,
+        "difference_policy": {
+          "level": "pending",
+          "category": "pending_confirm",
+          "difference": null,
+          "reason": "金额未知，不能按 0 判定通过"
+        },
+        "source_links": []
+      }
+    ],
+    "explanation_drafts": [],
+    "status": "unknown",
+    "coverage_status": "unknown",
+    "anchor_key": "monthly:2026-09-01:2026-09-30",
+    "version_id": null,
+    "report_fingerprint": "28404a23ec5d48abbda03c9b4bcc4272c06fc12727b01bbc42028f70a72424b2",
+    "synthetic_warning": true
+  },
+  "prior": {
+    "amount": "0.00",
+    "unit": "元",
+    "period": "2026-07-01~2026-09-30",
+    "statement": "income_statement",
+    "statement_label": "利润表（会小企02表）",
+    "line": {
+      "code": "IS-14",
+      "label": "管理费用",
+      "row": 14
+    },
+    "column": "prior_amount",
+    "formula": "管理费用",
+    "components": [],
+    "difference": {
+      "amount": "0.00",
+      "reason": null
+    },
+    "unexplained_balance": "0.00",
+    "unknowns": [
+      {
+        "code": "no_components",
+        "item": "管理费用",
+        "amount": null,
+        "message": "该报表行有取数键，但本期没有可列示的逐笔组成项；空白或0不代表已经核对"
+      }
+    ],
+    "rules": [
+      {
+        "id": "ACC-IS-014",
+        "title": "会小企02表第14行 管理费用",
+        "source": "《小企业会计准则》（财会〔2011〕17号）；附录 会小企02表 第14行「管理费用」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "source_clause": "附录 会小企02表 第14行「管理费用」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "effective_period": "2013-01-01 至 今",
+        "status": "active",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "report_line",
+            "target_key": "income_statement:14"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27",
+        "case_judgement": {
+          "rule_id": "ACC-IS-014",
+          "status": "unknown",
+          "basis": "该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。",
+          "facts": []
+        }
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "无逐笔来源",
+    "source_links": [],
+    "comparison": {
+      "available": false,
+      "reason": "上年列不与本期/上期比较；请下钻本期或本年累计列查看变化。",
+      "component_changes": [],
+      "historical": [],
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。"
+    },
+    "baseline_diff": null,
+    "warnings": [],
+    "explanation_drafts": [],
+    "status": "unknown",
+    "coverage_status": "unknown",
+    "anchor_key": "quarterly:2026-07-01:2026-09-30",
+    "version_id": null,
+    "report_fingerprint": "fc197db284e592f4a864887d01fcd09c4b5b521f6b485f15b92ec060295ce991"
+  },
+  "invoice_live": {
+    "amount": "201.00",
+    "unit": "元",
+    "period": "2026-07-01~2026-09-30",
+    "statement": "income_statement",
+    "statement_label": "利润表（会小企02表）",
+    "line": {
+      "code": "IS-1",
+      "label": "一、营业收入",
+      "row": 1
+    },
+    "column": "period_amount",
+    "formula": "发票 INV-212-0（南山有限公司） 100.00 + 发票 INV-212-1（南山有限公司） 101.00",
+    "components": [
+      {
+        "label": "发票 INV-212-0（南山有限公司）",
+        "amount": "100.00",
+        "period": "2026-09-10",
+        "account_code": "",
+        "rule_ids": [],
+        "sources": [
+          {
+            "source_type": "invoice",
+            "source_id": "1",
+            "verification": "system_query",
+            "amount": "101.00",
+            "period": "2026-09-10",
+            "note": "虚构链上商品 × 1",
+            "invoice_no": "INV-212-0",
+            "invoice_type": "special",
+            "direction": "out",
+            "counterparty_name": "南山有限公司",
+            "counterparty_role": "buyer",
+            "counterparty_master_name": "南山公司",
+            "amount_without_tax": "100.00",
+            "tax_amount": "1.00",
+            "tax_rate": "0.01",
+            "issue_date": "2026-09-10",
+            "business_date": "2026-09-10",
+            "item_count": 1,
+            "first_item_name": "虚构链上商品",
+            "first_item_quantity": "1",
+            "first_item_unit_price": "100.00",
+            "is_red": false,
+            "change_type": null,
+            "change_date": null,
+            "booked_date": null,
+            "display_ref": "INV-212-0"
+          }
+        ],
+        "note": "虚构链上商品 × 1",
+        "tax_rule_ids": [],
+        "gap_reason": "知识库没有该科目的生效规则"
+      },
+      {
+        "label": "发票 INV-212-1（南山有限公司）",
+        "amount": "101.00",
+        "period": "2026-09-11",
+        "account_code": "",
+        "rule_ids": [],
+        "sources": [
+          {
+            "source_type": "invoice",
+            "source_id": "2",
+            "verification": "system_query",
+            "amount": "102.00",
+            "period": "2026-09-11",
+            "note": "虚构链上商品 × 1",
+            "invoice_no": "INV-212-1",
+            "invoice_type": "special",
+            "direction": "out",
+            "counterparty_name": "南山有限公司",
+            "counterparty_role": "buyer",
+            "counterparty_master_name": "南山公司",
+            "amount_without_tax": "101.00",
+            "tax_amount": "1.00",
+            "tax_rate": "0.01",
+            "issue_date": "2026-09-11",
+            "business_date": "2026-09-11",
+            "item_count": 1,
+            "first_item_name": "虚构链上商品",
+            "first_item_quantity": "1",
+            "first_item_unit_price": "101.00",
+            "is_red": false,
+            "change_type": null,
+            "change_date": null,
+            "booked_date": null,
+            "display_ref": "INV-212-1"
+          }
+        ],
+        "note": "虚构链上商品 × 1",
+        "tax_rule_ids": [],
+        "gap_reason": "知识库没有该科目的生效规则"
+      }
+    ],
+    "difference": {
+      "amount": "0.00",
+      "reason": null
+    },
+    "unexplained_balance": "0.00",
+    "unknowns": [],
+    "rules": [
+      {
+        "id": "ACC-IS-001",
+        "title": "会小企02表第1行 一、营业收入",
+        "source": "《小企业会计准则》（财会〔2011〕17号）；附录 会小企02表 第1行「一、营业收入」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "source_clause": "附录 会小企02表 第1行「一、营业收入」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "effective_period": "2013-01-01 至 今",
+        "status": "active",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "report_line",
+            "target_key": "income_statement:1"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27",
+        "case_judgement": {
+          "rule_id": "ACC-IS-001",
+          "status": "unknown",
+          "basis": "该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。",
+          "facts": []
+        }
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "发票 INV-212-0（南山有限公司） 100.00（虚构链上商品 × 1） 等 2 项",
+    "source_links": [],
+    "comparison": {
+      "current_period": "2026-07-01~2026-09-30",
+      "current_label": "本期",
+      "prior_label": "上期",
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。",
+      "available": true,
+      "basis": "prior_period",
+      "basis_label": "本期 vs 上期",
+      "prior_period": "2026-04-01~2026-06-30",
+      "current_amount": "201.00",
+      "prior_amount": "0.00",
+      "change_amount": "201.00",
+      "change_direction": "increase",
+      "prior_source": "recalculated",
+      "prior_source_label": "实时重算",
+      "prior_version_id": null,
+      "component_changes": [
+        {
+          "label": "发票 INV-212-0（南山有限公司）",
+          "account_code": "",
+          "current_amount": "100.00",
+          "prior_amount": "0.00",
+          "change_amount": "100.00"
+        },
+        {
+          "label": "发票 INV-212-1（南山有限公司）",
+          "account_code": "",
+          "current_amount": "101.00",
+          "prior_amount": "0.00",
+          "change_amount": "101.00"
+        }
+      ],
+      "component_change_total": "201.00",
+      "unexplained_change": "0.00",
+      "attribution_status": "available",
+      "attribution_note": "组成项变化与总额变化一致。",
+      "historical": [],
+      "historical_note": null
+    },
+    "baseline_diff": {
+      "baseline_decision_id": 1,
+      "statement": "income_statement",
+      "line_code": "IS-1",
+      "baseline_amount": "0.00",
+      "current_amount": "201.00",
+      "difference": "201.00",
+      "reason": "合成旧报表之后实际新增两张销售发票，保留旧版不追溯覆盖"
+    },
+    "warnings": [],
+    "explanation_drafts": [],
+    "status": "complete",
+    "coverage_status": "complete",
+    "anchor_key": "quarterly:2026-07-01:2026-09-30",
+    "version_id": null,
+    "report_fingerprint": "8e8c1d605e0b53f3e7de4a04648bb16f0d5bd3bd41e976f5fb69bae44eeb2bec"
+  },
+  "invoice_saved": {
+    "amount": "201.00",
+    "unit": "元",
+    "period": "2026-07-01~2026-09-30",
+    "statement": "income_statement",
+    "statement_label": "利润表（会小企02表）",
+    "line": {
+      "code": "IS-1",
+      "label": "一、营业收入",
+      "row": 1
+    },
+    "column": "period_amount",
+    "formula": "一、营业收入",
+    "components": [],
+    "difference": {
+      "amount": null,
+      "reason": "原版本未固化完整组成项，无法核对逐项差额"
+    },
+    "unexplained_balance": null,
+    "unknowns": [
+      {
+        "code": "historical_components_unavailable",
+        "item": "一、营业收入",
+        "amount": null,
+        "message": "该版本只保存报表金额及原始来源引用，未固化完整逐笔组成，不能用当前明细冒充原版本；需核对原始凭证。"
+      }
+    ],
+    "rules": [
+      {
+        "id": "ACC-IS-001",
+        "title": "会小企02表第1行 一、营业收入",
+        "source": "《小企业会计准则》（财会〔2011〕17号）；附录 会小企02表 第1行「一、营业收入」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "source_clause": "附录 会小企02表 第1行「一、营业收入」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "effective_period": "2013-01-01 至 今",
+        "status": "active",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "report_line",
+            "target_key": "income_statement:1"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27"
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "行级来源：虚构链上商品 × 1 等 2 条",
+    "source_links": [
+      {
+        "source_type": "invoice",
+        "source_id": "1",
+        "id": 19,
+        "role": "amount",
+        "amount": "101.00",
+        "period": "2026-09-10",
+        "as_of": null,
+        "verification": "system_query",
+        "note": "虚构链上商品 × 1",
+        "display_ref": "INV-212-0",
+        "source_basis": "saved_version_link",
+        "display_ref_basis": "current_locator_only"
+      },
+      {
+        "source_type": "invoice",
+        "source_id": "2",
+        "id": 20,
+        "role": "amount",
+        "amount": "102.00",
+        "period": "2026-09-11",
+        "as_of": null,
+        "verification": "system_query",
+        "note": "虚构链上商品 × 1",
+        "display_ref": "INV-212-1",
+        "source_basis": "saved_version_link",
+        "display_ref_basis": "current_locator_only"
+      }
+    ],
+    "snapshot_sources": [],
+    "rules_basis": "current_catalog_as_of_period",
+    "components_basis": "historical_unavailable",
+    "warnings_basis": "current_anchor_workflow",
+    "comparison": {
+      "current_period": "2026-07-01~2026-09-30",
+      "current_label": "本期",
+      "prior_label": "上期",
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。",
+      "available": true,
+      "basis": "prior_period",
+      "basis_label": "本期 vs 上期",
+      "prior_period": "2026-04-01~2026-06-30",
+      "current_amount": "201.00",
+      "prior_amount": "0.00",
+      "change_amount": "201.00",
+      "change_direction": "increase",
+      "prior_source": "recalculated",
+      "prior_source_label": "实时重算",
+      "prior_version_id": null,
+      "component_changes": [],
+      "component_change_total": null,
+      "unexplained_change": null,
+      "attribution_status": "pending",
+      "attribution_note": "保存版本未固化完整逐笔组成，差额仅按报表金额比较，不用当前明细冒充历史归因。",
+      "historical": [],
+      "historical_note": null
+    },
+    "baseline_diff": null,
+    "warnings": [],
+    "explanation_drafts": [],
+    "status": "unknown",
+    "coverage_status": "unknown",
+    "anchor_key": "quarterly:2026-07-01:2026-09-30",
+    "version_id": 2,
+    "report_fingerprint": "8e8c1d605e0b53f3e7de4a04648bb16f0d5bd3bd41e976f5fb69bae44eeb2bec"
+  },
+  "historical_baseline": {
+    "amount": "0.00",
+    "unit": "元",
+    "period": "2026-07-01~2026-09-30",
+    "statement": "income_statement",
+    "statement_label": "利润表（会小企02表）",
+    "line": {
+      "code": "IS-1",
+      "label": "一、营业收入",
+      "row": 1
+    },
+    "column": "period_amount",
+    "formula": "一、营业收入",
+    "components": [],
+    "difference": {
+      "amount": null,
+      "reason": "原版本未固化完整组成项，无法核对逐项差额"
+    },
+    "unexplained_balance": null,
+    "unknowns": [
+      {
+        "code": "historical_components_unavailable",
+        "item": "一、营业收入",
+        "amount": null,
+        "message": "该版本只保存报表金额及原始来源引用，未固化完整逐笔组成，不能用当前明细冒充原版本；需核对原始凭证。"
+      }
+    ],
+    "rules": [
+      {
+        "id": "ACC-IS-001",
+        "title": "会小企02表第1行 一、营业收入",
+        "source": "《小企业会计准则》（财会〔2011〕17号）；附录 会小企02表 第1行「一、营业收入」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "source_clause": "附录 会小企02表 第1行「一、营业收入」；系统报表定义 backend/reports/definitions/income_statement.py",
+        "effective_period": "2013-01-01 至 今",
+        "status": "active",
+        "gap_reason": "",
+        "conditions": {},
+        "targets": [
+          {
+            "target_type": "report_line",
+            "target_key": "income_statement:1"
+          }
+        ],
+        "version": 1,
+        "document_no": "财会〔2011〕17号",
+        "url": "https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm",
+        "review_date": "2026-10-27"
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "无逐笔来源",
+    "source_links": [],
+    "snapshot_sources": [],
+    "rules_basis": "current_catalog_as_of_period",
+    "components_basis": "historical_unavailable",
+    "warnings_basis": "current_anchor_workflow",
+    "comparison": {
+      "current_period": "2026-07-01~2026-09-30",
+      "current_label": "本期",
+      "prior_label": "上期",
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。",
+      "available": true,
+      "basis": "prior_period",
+      "basis_label": "本期 vs 上期",
+      "prior_period": "2026-04-01~2026-06-30",
+      "current_amount": "0.00",
+      "prior_amount": "0.00",
+      "change_amount": "0.00",
+      "change_direction": "unchanged",
+      "prior_source": "recalculated",
+      "prior_source_label": "实时重算",
+      "prior_version_id": null,
+      "component_changes": [],
+      "component_change_total": null,
+      "unexplained_change": null,
+      "attribution_status": "pending",
+      "attribution_note": "保存版本未固化完整逐笔组成，差额仅按报表金额比较，不用当前明细冒充历史归因。",
+      "historical": [],
+      "historical_note": null
+    },
+    "baseline_diff": {
+      "baseline_decision_id": 1,
+      "statement": "income_statement",
+      "line_code": "IS-1",
+      "baseline_amount": "0.00",
+      "current_amount": "201.00",
+      "difference": "201.00",
+      "reason": "合成旧报表之后实际新增两张销售发票，保留旧版不追溯覆盖"
+    },
+    "warnings": [],
+    "explanation_drafts": [],
+    "status": "unknown",
+    "coverage_status": "unknown",
+    "anchor_key": "quarterly:2026-07-01:2026-09-30",
+    "version_id": 1,
+    "report_fingerprint": "62d0e26e42c11a8dfdf4eaaf2ec26ebe25751fc3be294dc486632f30fa92cc33"
+  },
+  "conflicting_rules": {
+    "amount": "201.00",
+    "unit": "元",
+    "period": "2026-07-01~2026-09-30",
+    "statement": "income_statement",
+    "statement_label": "利润表（会小企02表）",
+    "line": {
+      "code": "IS-1",
+      "label": "一、营业收入",
+      "row": 1
+    },
+    "column": "period_amount",
+    "formula": "发票 INV-212-0（南山有限公司） 100.00 + 发票 INV-212-1（南山有限公司） 101.00",
+    "components": [
+      {
+        "label": "发票 INV-212-0（南山有限公司）",
+        "amount": "100.00",
+        "period": "2026-09-10",
+        "account_code": "",
+        "rule_ids": [],
+        "sources": [
+          {
+            "source_type": "invoice",
+            "source_id": "1",
+            "verification": "system_query",
+            "amount": "101.00",
+            "period": "2026-09-10",
+            "note": "虚构链上商品 × 1",
+            "invoice_no": "INV-212-0",
+            "invoice_type": "special",
+            "direction": "out",
+            "counterparty_name": "南山有限公司",
+            "counterparty_role": "buyer",
+            "counterparty_master_name": "南山公司",
+            "amount_without_tax": "100.00",
+            "tax_amount": "1.00",
+            "tax_rate": "0.01",
+            "issue_date": "2026-09-10",
+            "business_date": "2026-09-10",
+            "item_count": 1,
+            "first_item_name": "虚构链上商品",
+            "first_item_quantity": "1",
+            "first_item_unit_price": "100.00",
+            "is_red": false,
+            "change_type": null,
+            "change_date": null,
+            "booked_date": null,
+            "display_ref": "INV-212-0"
+          }
+        ],
+        "note": "虚构链上商品 × 1"
+      },
+      {
+        "label": "发票 INV-212-1（南山有限公司）",
+        "amount": "101.00",
+        "period": "2026-09-11",
+        "account_code": "",
+        "rule_ids": [],
+        "sources": [
+          {
+            "source_type": "invoice",
+            "source_id": "2",
+            "verification": "system_query",
+            "amount": "102.00",
+            "period": "2026-09-11",
+            "note": "虚构链上商品 × 1",
+            "invoice_no": "INV-212-1",
+            "invoice_type": "special",
+            "direction": "out",
+            "counterparty_name": "南山有限公司",
+            "counterparty_role": "buyer",
+            "counterparty_master_name": "南山公司",
+            "amount_without_tax": "101.00",
+            "tax_amount": "1.00",
+            "tax_rate": "0.01",
+            "issue_date": "2026-09-11",
+            "business_date": "2026-09-11",
+            "item_count": 1,
+            "first_item_name": "虚构链上商品",
+            "first_item_quantity": "1",
+            "first_item_unit_price": "101.00",
+            "is_red": false,
+            "change_type": null,
+            "change_date": null,
+            "booked_date": null,
+            "display_ref": "INV-212-1"
+          }
+        ],
+        "note": "虚构链上商品 × 1"
+      }
+    ],
+    "difference": {
+      "amount": "0.00",
+      "reason": null
+    },
+    "unexplained_balance": "0.00",
+    "unknowns": [],
+    "rules": [
+      {
+        "id": "RULE-CONFLICT",
+        "title": "规则版本冲突",
+        "source": "规则版本冲突，需人工核对规则生效期；金额下钻不受影响",
+        "source_clause": "",
+        "effective_period": "",
+        "status": "conflict",
+        "gap_reason": "规则版本冲突，需人工核对规则生效期；金额下钻不受影响",
+        "conditions": {},
+        "targets": []
+      }
+    ],
+    "tax_rule_ids": [],
+    "source_summary": "发票 INV-212-0（南山有限公司） 100.00（虚构链上商品 × 1） 等 2 项",
+    "source_links": [],
+    "comparison": {
+      "current_period": "2026-07-01~2026-09-30",
+      "current_label": "本期",
+      "prior_label": "上期",
+      "readonly": true,
+      "note": "变化解释只读：不改变金额，也不自动生成结论。",
+      "available": true,
+      "basis": "prior_period",
+      "basis_label": "本期 vs 上期",
+      "prior_period": "2026-04-01~2026-06-30",
+      "current_amount": "201.00",
+      "prior_amount": "0.00",
+      "change_amount": "201.00",
+      "change_direction": "increase",
+      "prior_source": "recalculated",
+      "prior_source_label": "实时重算",
+      "prior_version_id": null,
+      "component_changes": [
+        {
+          "label": "发票 INV-212-0（南山有限公司）",
+          "account_code": "",
+          "current_amount": "100.00",
+          "prior_amount": "0.00",
+          "change_amount": "100.00"
+        },
+        {
+          "label": "发票 INV-212-1（南山有限公司）",
+          "account_code": "",
+          "current_amount": "101.00",
+          "prior_amount": "0.00",
+          "change_amount": "101.00"
+        }
+      ],
+      "component_change_total": "201.00",
+      "unexplained_change": "0.00",
+      "attribution_status": "available",
+      "attribution_note": "组成项变化与总额变化一致。",
+      "historical": [],
+      "historical_note": null
+    },
+    "baseline_diff": {
+      "baseline_decision_id": 1,
+      "statement": "income_statement",
+      "line_code": "IS-1",
+      "baseline_amount": "0.00",
+      "current_amount": "201.00",
+      "difference": "201.00",
+      "reason": "合成旧报表之后实际新增两张销售发票，保留旧版不追溯覆盖"
+    },
+    "warnings": [],
+    "explanation_drafts": [],
+    "status": "complete",
+    "coverage_status": "complete",
+    "anchor_key": "quarterly:2026-07-01:2026-09-30",
+    "version_id": null,
+    "report_fingerprint": "8e8c1d605e0b53f3e7de4a04648bb16f0d5bd3bd41e976f5fb69bae44eeb2bec"
+  }
+}

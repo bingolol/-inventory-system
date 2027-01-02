@@ -7,6 +7,8 @@ from decimal import Decimal
 
 from helpers import make_headers
 from models_finance import AccountMove
+from tests.integration.test_cash_entry_parity import _set_account
+from tests.integration.test_mcp_protocol_layer import _call, _payload
 
 HEADERS = make_headers("user")
 
@@ -254,31 +256,28 @@ class TestCaliberNotes:
         assert "第30行 本年累计已预缴" in row["caliber_notes"]["declared_prepaid_cumulative_l1"]
         assert "第32行 本期应补（退）" in row["caliber_notes"]["tax_supplement_l1"]
 
-    def test_mcp_channel_output_carries_calibers_too(self, client):
-        from mcp_server import tools
-        identity = tools.get_connection_context({})["identity"]
-        tools.set_current_account({"account_id": 1, "instance_id": identity["instance_id"]})
-        tools.TOOL_HANDLERS["declare_income_tax"]({
+    def test_mcp_channel_output_carries_calibers_too(self, client, authenticated_cash_mcp):
+        _set_account()
+        response = _call("declare_income_tax", {
             "period": "2026-Q2", "special_business_prepaid": 0,
             "actual_tax_payable": "12.34", "declared_prepaid_cumulative": "0",
             "reduction_amount": "0", "source_evidence": "申报查询页（MCP 口径标注）",
         })
+        assert response.isError is False and _payload(response)["ok"] is True, response
         listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
         row = next(r for r in listed if r["period"] == "2026-Q2")
         assert "caliber_notes" in row
         assert "系统测算" in row["caliber_notes"]["operating_revenue_l1"]
 
-    def test_mcp_tool_accepts_annual_period_and_passes_declared_at(self, client):
-        from mcp_server import tools
-        identity = tools.get_connection_context({})["identity"]
-        tools.set_current_account({"account_id": 1, "instance_id": identity["instance_id"]})
-        result = tools.TOOL_HANDLERS["declare_income_tax"]({
+    def test_mcp_tool_accepts_annual_period_and_passes_declared_at(self, client, authenticated_cash_mcp):
+        _set_account()
+        response = _call("declare_income_tax", {
             "period": "2023", "special_business_prepaid": 0,
             "actual_tax_payable": "87.84", "declared_prepaid_cumulative": "0",
             "reduction_amount": "0", "source_evidence": "历史申报查询页（MCP）",
             "declared_at": "2024-05-20T00:00:00",
         })
-        assert result["ok"] is True, result
+        assert response.isError is False and _payload(response)["ok"] is True, response
         listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
         row = next(r for r in listed if r["period"] == "2023")
         assert Decimal(str(row["actual_tax_payable_l1"])) == Decimal("87.84")

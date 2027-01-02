@@ -29,7 +29,6 @@ _url = f"sqlite:///{_TEMP_DB_PATH}"
 _temp_engine = database._make_engine(_url)
 _fixture_engine = create_engine(_url, connect_args={"check_same_thread": False})
 _TempSessionLocal = sessionmaker(bind=_temp_engine, class_=database.SecureSession, autoflush=False)
-_FixtureSessionLocal = sessionmaker(bind=_fixture_engine, autoflush=False)
 
 database._engine = _temp_engine
 database.SessionLocal = _TempSessionLocal
@@ -55,7 +54,7 @@ from factories import ensure_default_account
 
 
 @pytest.fixture(scope="class", autouse=True)
-def _reset_db():
+def _reset_db(_fresh_module_schema):
     """每个测试类前：清空所有表数据，重新初始化默认账本
 
     使用 class scope 允许同一类内的方法共享数据（如 test_01 创建 → test_02 查询）。
@@ -67,7 +66,7 @@ def _reset_db():
     init_db()
 
     # 每个测试类都创建默认账本
-    db = _FixtureSessionLocal()
+    db = _fresh_module_schema()
     try:
         ensure_default_account(db)
     finally:
@@ -108,9 +107,9 @@ def _confirmed_by_default():
 
 
 @pytest.fixture
-def db():
+def db(_fresh_module_schema):
     """合成前置事实或独立读取结果，不得作为实际应用的会话。"""
-    session = _FixtureSessionLocal()
+    session = _fresh_module_schema()
     with contextlib.ExitStack() as snapshots:
         def load_history(*documents):
             """在另一份全新测试库中导入指定历史行，正式安装约束后才能交给业务接口。
@@ -152,13 +151,13 @@ def db():
 
             def restore():
                 _TempSessionLocal.configure(bind=previous)
-                _FixtureSessionLocal.configure(bind=previous_fixture)
+                _fresh_module_schema.configure(bind=previous_fixture)
                 database._engine = previous
                 guarded.dispose()
 
             snapshots.callback(restore)
             _TempSessionLocal.configure(bind=guarded)
-            _FixtureSessionLocal.configure(bind=target)
+            _fresh_module_schema.configure(bind=target)
             database._engine = guarded
             session.bind = target
             session.expire_all()
@@ -171,7 +170,16 @@ def db():
 
 
 @pytest.fixture
-def fresh_tables():
+def empty_workspace(_fresh_module_schema):
+    """真正的空工作区：首启安全测试不能使用已预建的默认账本。"""
+    bind = _fresh_module_schema.kw["bind"]
+    Base.metadata.drop_all(bind=bind)
+    Base.metadata.create_all(bind=bind)
+    init_db()
+
+
+@pytest.fixture
+def fresh_tables(_fresh_module_schema):
     """函数级整表重建：给类内各用例互不共享数据的模块用。
 
     dispatch 自带事务后，测试内直接调 dispatch 的写入会真实提交并在类内
@@ -181,7 +189,7 @@ def fresh_tables():
     Base.metadata.drop_all(bind=_fixture_engine)
     Base.metadata.create_all(bind=_fixture_engine)
     init_db()
-    db = _FixtureSessionLocal()
+    db = _fresh_module_schema()
     try:
         ensure_default_account(db)
     finally:
@@ -194,12 +202,15 @@ def _fresh_module_schema():
     """在类级账本初始化前隔离上一模块的旧账，首次请求客户端时保留本类数据。"""
     Base.metadata.drop_all(bind=_fixture_engine)
     Base.metadata.create_all(bind=_fixture_engine)
+    # The actual fixture-session factory is created only when this module runs.
+    # Collection prepares a private schema but does not open fixture sessions or create accounts.
+    return sessionmaker(bind=_fixture_engine, autoflush=False)
 
 
 @pytest.fixture(scope="module")
 def client(_fresh_module_schema):
     def real_test_token(**kwargs):
-        return test_auth_headers(session_factory=_FixtureSessionLocal, **kwargs)
+        return test_auth_headers(session_factory=_fresh_module_schema, **kwargs)
 
     with IsolatedTestClient(app, token_provider=real_test_token) as c:
         c.headers.update({"X-Operator": "user"})

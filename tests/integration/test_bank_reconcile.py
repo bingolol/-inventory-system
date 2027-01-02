@@ -1,180 +1,171 @@
-"""银行对账 TDD 完整套件"""
-import sys, os, uuid
-import contextlib
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "backend"))
-from datetime import datetime, date
+"""Bank reconciliation TDD through the actual statement/book/confirmation boundaries."""
+import json
 from decimal import Decimal
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from database import Base
-import models, models_bank
-from models_finance import LedgerAccount, AccountMove, AccountMoveLine, LedgerAccountBalance
 
-@pytest.fixture
-def db():
-    e = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(bind=e)
-    s = sessionmaker(bind=e)(); yield s; s.close()
+from models_bank import BankReconciliation, BankStatementLine, ReconciliationItem
+from tests.integration.test_bank_source_convergence import opening_payload
+from tests.integration.test_ledger_identity import _new, _scoped, _physical_snapshot
 
-def _acc(db):
-    a = models.Account(name="T", code=f"BR{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general", type='company', urban_tax_rate_tier_l3='city')
-    db.add(a); db.flush()
-    from finance_integration import get_or_create_ledger_id
-    get_or_create_ledger_id(db, a.id)
-    return a
-def _bank(db, aid):
-    b = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
-    db.add(b); db.flush(); return b
-def _tx(db, baid, aid, amt, dr, dt, lid=None):
-    # 对账 seed 模拟普通银行流水：#216 后列无默认值，直构造数显式给经营收付分类
-    tx = models.BankTransaction(is_reversed=False, bank_account_id=baid, account_id=aid, amount_l1=amt,
-        transaction_type="inflow" if dr=="in" else "outflow", transaction_date_l1=dt,
-        description=f"t{amt}", balance_after_l4=amt if dr=="in" else 0,
-        flow_category_l2="operating")
-    db.add(tx); db.flush()
-    ba = db.query(models.BankAccount).filter(models.BankAccount.id==baid, models.BankAccount.account_id==aid).first()
-    if ba: ba.balance_l4 += (Decimal(str(amt)) if dr=="in" else -Decimal(str(amt)))
-    if lid:
-        ac = db.query(LedgerAccount).filter(LedgerAccount.ledger_id==lid, LedgerAccount.code=="1002").first()
-        if ac:
-            m = AccountMove(ledger_id=lid, move_type="bank", date_l1=dt, state="posted")
-            db.add(m); db.flush()
-            deb = Decimal(str(amt)) if dr=="in" else 0
-            cre = 0 if dr=="in" else Decimal(str(amt))
-            db.add(AccountMoveLine(move_id=m.id, ledger_account_id=ac.id, debit_l2=deb, credit_l2=cre, amount_residual_l2=deb or cre))
-            bal = db.query(LedgerAccountBalance).filter(LedgerAccountBalance.ledger_account_id==ac.id).first()
-            if bal: bal.balance_l4 += (deb - cre); bal.debit_total_l4 += deb; bal.credit_total_l4 += cre
-    db.flush(); return tx
+
+def _post(client, book, path, *, body=None, params=None):
+    result = _scoped(client, "POST", path, book, json=body, params=params)
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def _get(client, book, path, *, params=None):
+    result = _scoped(client, "GET", path, book, params=params)
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def _bank(client, book, number):
+    return _post(client, book, "/api/bank-accounts", body={
+        "bank_name": "合成实际银行" + number, "account_number": number, "balance": 0,
+    })["id"]
+
+
+def _opening(client, book, balances, *, day="2024-12-31"):
+    amount = sum((Decimal(str(value)) for value in balances.values()), Decimal(0))
+    return _post(client, book, "/api/opening-balances", body=opening_payload(
+        day, amount, items=[{"bank_account_id": bank, "amount": str(value)}
+                            for bank, value in balances.items()]))
+
+
+def _opened_bank(client, initial):
+    book = _new(client, "合成实际对账账")
+    bank = _bank(client, book, "BANK-RECON")
+    result = _opening(client, book, {bank: initial})
+    assert result["success"] is True
+    return book, bank
+
+
+def _entry(client, book, bank, amt, kind, date):
+    return _post(client, book, "/api/bank/entry", body={
+        "bank_account_id": bank, "amount": str(amt), "entry_type": kind,
+        "transaction_date": date, "description": "合成银行已入账回单",
+    })["entity_id"]
+
+
+def _statement(client, book, bank, opening, closing, lines=(), *, period="2025-01"):
+    # These selected test months have 31 days; use the explicit original dates.
+    return _post(client, book, "/api/bank/statement", body={
+        "bank_account_id": bank, "period_start": period + "-01", "period_end": period + "-31",
+        "opening_balance": opening, "closing_balance": closing,
+        "basis_source_type": "system_query", "basis_source_detail": "合成银行原文逐行核对",
+        "basis_confirmed": True,
+        "lines": [{"transaction_date": day, "amount": str(value), "description": "合成原件行"}
+                  for day, value in lines],
+    })["id"]
+
+
+def _reconcile(client, book, bank, statement, *, period="2025-01", seed=None):
+    params = {"period": period, "bank_account_id": bank, "statement_id": statement}
+    if seed is not None:
+        params["seed"] = json.dumps(seed, ensure_ascii=False)
+    result = _post(client, book, "/api/bank/reconcile", params=params)
+    assert result["period"] == period and result["bank_account_id"] == bank
+    assert result["statement_id"] == statement and result["book_balance_scope"] == "bank_account"
+    return result
+
+
+def _snapshot(db):
+    db.rollback()
+    return _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
 
 
 class TestBankEngine:
-    def test_seed_creates_items(self, db):
-        acc=_acc(db);bank=_bank(db,acc.id)
-        from finance_integration import get_or_create_ledger_id;lid=get_or_create_ledger_id(db,acc.id)
-        _tx(db,bank.id,acc.id,1000,"in",datetime(2024,12,31,23,59,59),lid);db.commit()
-        from engine_bank_reconcile import BankReconcileEngine
-        e=BankReconcileEngine(db,acc.id,bank.id,"2025-01")
-        rec=e.create_reconciliation([
-            {"item_type":"book_paid_not_bank","amount":500,"direction":"out","source_dates":["2024-12-28"],"notes":"支票"},
-            {"item_type":"bank_received_not_book","amount":200,"direction":"in","source_dates":["2024-12-30"],"notes":"利息"},
-        ])
-        assert rec.period=="2025-01" and rec.book_balance_l4==Decimal("1000")
-        items=db.query(models_bank.ReconciliationItem).filter(models_bank.ReconciliationItem.reconciliation_id==rec.id).all()
-        assert len(items)==2
+    def test_seed_creates_items(self, client, db, fresh_tables):
+        book, bank = _opened_bank(client, 1000)
+        stmt = _statement(client, book, bank, "1000", "1000")
+        seed = [
+            {"item_type": "book_paid_not_bank", "amount": 500, "direction": "out",
+             "source_dates": ["2024-12-28"], "notes": "支票"},
+            {"item_type": "bank_received_not_book", "amount": 200, "direction": "in",
+             "source_dates": ["2024-12-30"], "notes": "利息"},
+        ]
+        result = _reconcile(client, book, bank, stmt, seed=seed)
+        assert Decimal(str(result["book_balance"])) == Decimal("1000")
+        db.expire_all()
+        rec = db.get(BankReconciliation, result["id"])
+        assert rec.period == "2025-01" and rec.book_balance_l4 == Decimal("1000")
+        items = db.query(ReconciliationItem).filter_by(reconciliation_id=rec.id).all()
+        assert len(items) == 2
+        assert {(item.item_type, item.amount_l2, item.direction, tuple(item.source_dates), item.notes)
+                for item in items} == {
+            ("book_paid_not_bank", Decimal("500"), "out", ("2024-12-28",), "支票"),
+            ("bank_received_not_book", Decimal("200"), "in", ("2024-12-30",), "利息"),
+        }
+        assert all(not item.resolved for item in items)
 
-    def test_1to1_match(self, db):
-        acc=_acc(db);bank=_bank(db,acc.id)
-        from finance_integration import get_or_create_ledger_id;lid=get_or_create_ledger_id(db,acc.id)
-        _tx(db,bank.id,acc.id,1000,"in",datetime(2024,12,31,23,59,59),lid);db.commit()
-        d1,d2=date(2025,1,5),date(2025,1,8)
-        _tx(db,bank.id,acc.id,500,"in",d1,lid);_tx(db,bank.id,acc.id,200,"out",d2,lid);db.commit()
-        stmt=models_bank.BankStatement(bank_account_id=bank.id,account_id=acc.id,
-            period_start=date(2025,1,1),period_end=date(2025,1,31),opening_balance_l1=1000,closing_balance_l1=1300)
-        db.add(stmt);db.flush()
-        db.add(models_bank.BankStatementLine(statement_id=stmt.id,transaction_date_l1=d1,amount_l1=500))
-        db.add(models_bank.BankStatementLine(statement_id=stmt.id,transaction_date_l1=d2,amount_l1=-200))
-        db.commit()
-        from engine_bank_reconcile import BankReconcileEngine
-        e=BankReconcileEngine(db,acc.id,bank.id,"2025-01")
-        e.create_reconciliation([]);e.run_matching()
-        lines=db.query(models_bank.BankStatementLine).filter(models_bank.BankStatementLine.statement_id==stmt.id).all()
-        for l in lines: assert l.matched_tx_ids is not None
+    def test_1to1_match(self, client, db, fresh_tables):
+        book, bank = _opened_bank(client, 1000)
+        d1, d2 = "2025-01-05", "2025-01-08"
+        income = _entry(client, book, bank, 500, "interest_income", d1)
+        paid = _entry(client, book, bank, 200, "bank_fee", d2)
+        stmt = _statement(client, book, bank, "1000", "1300", [(d1, 500), (d2, -200)])
+        result = _reconcile(client, book, bank, stmt)
+        assert result["balanced"] is True
+        assert Decimal(str(result["book_balance"])) == Decimal("1300")
+        actual = _get(client, book, f"/api/bank/statement/{stmt}")["lines"]
+        assert len(actual) == 2
+        assert {row["transaction_date"]: row["matched_tx_ids"] for row in actual} == {
+            d1: [income], d2: [paid],
+        }
+        db.expire_all()
+        lines = db.query(BankStatementLine).filter_by(statement_id=stmt).all()
+        assert {row.transaction_date_l1.isoformat(): row.matched_tx_ids for row in lines} == {
+            d1: [income], d2: [paid],
+        }
 
-    def test_combo_n1(self, db):
-        acc=_acc(db);bank=_bank(db,acc.id)
-        from finance_integration import get_or_create_ledger_id;lid=get_or_create_ledger_id(db,acc.id)
-        _tx(db,bank.id,acc.id,1000,"in",datetime(2024,12,31,23,59,59),lid);db.commit()
-        _tx(db,bank.id,acc.id,100,"in",date(2025,1,1),lid)
-        _tx(db,bank.id,acc.id,200,"in",date(2025,1,5),lid)
-        _tx(db,bank.id,acc.id,300,"in",date(2025,1,8),lid);db.commit()
-        stmt=models_bank.BankStatement(bank_account_id=bank.id,account_id=acc.id,
-            period_start=date(2025,1,1),period_end=date(2025,1,31),opening_balance_l1=1000,closing_balance_l1=1600)
-        db.add(stmt);db.flush()
-        db.add(models_bank.BankStatementLine(statement_id=stmt.id,transaction_date_l1=date(2025,1,10),amount_l1=600))
-        db.commit()
-        from engine_bank_reconcile import BankReconcileEngine
-        e=BankReconcileEngine(db,acc.id,bank.id,"2025-01")
-        e.create_reconciliation([]);e.run_matching()
-        line=db.query(models_bank.BankStatementLine).first()
-        assert line.matched_tx_ids is not None and len(line.matched_tx_ids)==3
+    def test_combo_n1(self, client, db, fresh_tables):
+        book, bank = _opened_bank(client, 1000)
+        ids = [_entry(client, book, bank, value, "interest_income", day) for day, value in (
+            ("2025-01-01", 100), ("2025-01-05", 200), ("2025-01-08", 300),
+        )]
+        stmt = _statement(client, book, bank, "1000", "1600", [("2025-01-10", 600)])
+        result = _reconcile(client, book, bank, stmt)
+        assert result["balanced"] is True and Decimal(str(result["book_balance"])) == Decimal("1600")
+        line, = _get(client, book, f"/api/bank/statement/{stmt}")["lines"]
+        assert set(line["matched_tx_ids"]) == set(ids) and len(line["matched_tx_ids"]) == 3
+        db.expire_all()
+        saved = db.query(BankStatementLine).filter_by(statement_id=stmt).one()
+        assert set(saved.matched_tx_ids) == set(ids) and saved.match_group_id is not None
 
-    def test_confirm(self, db):
-        acc=_acc(db);bank=_bank(db,acc.id)
-        from finance_integration import get_or_create_ledger_id;lid=get_or_create_ledger_id(db,acc.id)
-        _tx(db,bank.id,acc.id,5000,"in",datetime(2024,12,31,23,59,59),lid)
-        _tx(db,bank.id,acc.id,500,"in",date(2025,1,5),lid);db.commit()
-        stmt=models_bank.BankStatement(bank_account_id=bank.id,account_id=acc.id,
-            period_start=date(2025,1,1),period_end=date(2025,1,31),opening_balance_l1=5000,closing_balance_l1=5500)
-        db.add(stmt);db.flush()
-        db.add(models_bank.BankStatementLine(statement_id=stmt.id,transaction_date_l1=date(2025,1,5),amount_l1=500))
-        db.commit()
-        from engine_bank_reconcile import BankReconcileEngine
-        e=BankReconcileEngine(db,acc.id,bank.id,"2025-01")
-        rec=e.create_reconciliation([]);e.run_matching()
-        assert rec.balanced
-        e.confirm(rec.id,"admin")
-        db.refresh(rec);assert rec.status=="confirmed"
+    def test_confirm(self, client, db, fresh_tables):
+        book, bank = _opened_bank(client, 5000)
+        d1 = "2025-01-05"
+        tx = _entry(client, book, bank, 500, "interest_income", d1)
+        stmt = _statement(client, book, bank, "5000", "5500", [(d1, 500)])
+        rec = _reconcile(client, book, bank, stmt)
+        assert rec["balanced"] is True and rec["status"] == "balanced"
+        assert rec["book_balance"] == rec["statement_balance"] == 5500
+        confirmation = _post(client, book, f"/api/bank/reconciliation/{rec['id']}/confirm")
+        assert confirmation["status"] == "confirmed"
+        db.expire_all()
+        actual = db.get(BankReconciliation, rec["id"])
+        assert actual.status == "confirmed" and actual.confirmed_at is not None and actual.confirmed_by
+        assert actual.statement_id == stmt and actual.bank_account_id == bank
+        read = _get(client, book, "/api/bank/reconciliation", params={
+            "period": "2025-01", "bank_account_id": bank, "statement_id": stmt,
+        })
+        assert read["status"] == "confirmed" and read["can_confirm"] is False
+        assert _get(client, book, f"/api/bank/statement/{stmt}")["lines"][0]["matched_tx_ids"] == [tx]
+        before = _snapshot(db)
+        replay = _post(client, book, f"/api/bank/reconciliation/{rec['id']}/confirm")
+        assert replay["status"] == "confirmed" and replay["idempotent_replay"] is True
+        assert _snapshot(db) == before
 
 
 class TestBankAPI:
-
-    def setup_method(self):
-        import tempfile
-        self._tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False); self._tmp.close()
-        from sqlalchemy import create_engine
-        from sqlalchemy.orm import sessionmaker
-        from database import Base, get_db, _request_write_perm
-        e = create_engine(f"sqlite:///{self._tmp.name}", connect_args={"check_same_thread": False})
-        Base.metadata.create_all(bind=e)
-        TS = sessionmaker(bind=e, autocommit=False, autoflush=False)
-        _request_write_perm.set(True)
-        def _o():
-            s = TS()
-            try: yield s
-            finally: s.close()
-        from account_dep import get_account_id
-        from main import app
-        app.dependency_overrides[get_db] = _o
-        async def _fake_aid(): return 1
-        app.dependency_overrides[get_account_id] = _fake_aid
-        from test_support.http_client import IsolatedTestClient as TestClient
-        self.client = TestClient(app)
-        self.TS = TS
-
-    def teardown_method(self):
-        with contextlib.suppress(OSError):
-            os.unlink(self._tmp.name)
-
-    def test_statement_get_returns_line_amounts(self):
-        """GET /api/bank/statement/{id} 必须能取出逐行发生额
-
-        #208 片2 补 @reads(BankStatementLine.amount_l1) 时核出来的：路由原本读
-        l.amount_l2，而 BankStatementLine 只有 amount_l1 —— 对账单一旦有行就抛
-        AttributeError，仓里没有一条用例碰过这个 GET。
-        """
-        s = self.TS()
-        acc = models.Account(name="X", code=f"B{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general", type='company', urban_tax_rate_tier_l3='city')
-        s.add(acc); s.flush(); aid = acc.id
-        from finance_integration import get_or_create_ledger_id; get_or_create_ledger_id(s, aid)
-        ba = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
-        s.add(ba); s.flush()
-        bank_id = ba.id
-        s.commit(); s.close()
-        h = {"X-Account-ID": "1", "X-Operator": "user"}
-        r = self.client.post("/api/bank/statement", headers=h, json={
-            "bank_account_id": bank_id,
-            "period_start": "2025-01-01", "period_end": "2025-01-31",
-            "opening_balance": 3000, "closing_balance": 3500,
-            "basis_source_type": "system_query",
-            "basis_source_detail": "用例构造的对账单原文数字",
-            "basis_confirmed": True,
-            "lines": [{"transaction_date": "2025-01-05", "amount": 500, "description": "收款"}],
-        })
-        assert r.status_code == 200, r.text
-        g = self.client.get(f"/api/bank/statement/{r.json()['id']}", headers=h)
-        assert g.status_code == 200, g.text
-        body = g.json()
+    def test_statement_get_returns_line_amounts(self, client, fresh_tables):
+        """The statement detail must return its recorded L1 line, not a guessed derived amount."""
+        book = _new(client, "合成银行原件逐行账")
+        bank = _bank(client, book, "BANK-WIRE")
+        stmt = _statement(client, book, bank, 3000, 3500, [("2025-01-05", 500)])
+        body = _get(client, book, f"/api/bank/statement/{stmt}")
+        assert body["bank_account_id"] == bank
+        assert Decimal(str(body["opening_balance"])) == Decimal("3000")
         assert Decimal(str(body["closing_balance"])) == Decimal("3500")
         assert len(body["lines"]) == 1
         assert Decimal(str(body["lines"][0]["amount"])) == Decimal("500")
@@ -182,27 +173,21 @@ class TestBankAPI:
 
 
 class TestMonthEndGuard:
-    """RED-9: 调节表未确认 → 月结被拒绝"""
+    """A real generated but unconfirmed bank reconciliation blocks month close."""
 
-    def test_blocks_if_unconfirmed(self, db):
-        acc = _acc(db); bank = _bank(db, acc.id)
-        from finance_integration import get_or_create_ledger_id; lid = get_or_create_ledger_id(db, acc.id)
-        _tx(db, bank.id, acc.id, 1000, "in", datetime(2024, 12, 31, 23, 59, 59), lid)
-
-        # 创建未确认调节表
-        stmt = models_bank.BankStatement(bank_account_id=bank.id, account_id=acc.id,
-            period_start=date(2025, 1, 1), period_end=date(2025, 1, 31), opening_balance_l1=1000, closing_balance_l1=1000)
-        db.add(stmt); db.flush()
-        from engine_bank_reconcile import BankReconcileEngine
-        e = BankReconcileEngine(db, acc.id, bank.id, "2025-01")
-        rec = e.create_reconciliation([])
-        # status = "draft" (unconfirmed)
-        db.commit()
-
-        # 月结应被拒绝
-        from commands.month_end import MonthEndClose, MonthEndCloseHandler
-        from errors import BusinessError
-        cmd = MonthEndClose(account_id=acc.id, operator="user", period="2025-01", require_confirm=True)
-        with pytest.raises(BusinessError) as exc:
-            MonthEndCloseHandler().handle(cmd, db)
-        assert "银行对账未完成" in exc.value.message
+    def test_blocks_if_unconfirmed(self, client, db, fresh_tables):
+        book, bank = _opened_bank(client, 1000)
+        stmt = _statement(client, book, bank, "1000", "1000")
+        rec = _reconcile(client, book, bank, stmt)
+        assert rec["status"] == "balanced" and rec["balanced"] is True
+        preview = _get(client, book, "/api/finance/month-close/preview", params={"period": "2025-01"})
+        assert preview["bank_reconciliation"]["blocking"] is True
+        assert preview["bank_reconciliation"]["all_confirmed"] is False
+        assert preview["can_close"] is False
+        before = _snapshot(db)
+        rejected = _scoped(client, "POST", "/api/finance/month-close", book,
+                           json={"period": "2025-01", "require_confirm": True})
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["error"]["code"] == "MONTH_END_PRECHECK_FAILED"
+        assert "银行对账未完成" in rejected.json()["error"]["message"]
+        assert _snapshot(db) == before

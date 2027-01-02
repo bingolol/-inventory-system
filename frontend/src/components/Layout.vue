@@ -450,13 +450,14 @@ const updateDate = () => { currentDate.value = new Date().toLocaleDateString('zh
 let accountLoadRevision=0
 const loadAccounts = async () => {
   if (!authStore.isLoggedIn || route.path === '/login') return false
-  const request=++accountLoadRevision,session=authStore.sessionRevision
+  const request=++accountLoadRevision,session=authStore.sessionRevision,instance=accountStore.instanceId
+  const current=()=>request===accountLoadRevision&&session===authStore.sessionRevision&&authStore.isLoggedIn&&route.path!=='/login'&&(!instance||instance===accountStore.instanceId)
   try {
     const rows=await accountsApi.getAccounts()
-    if(request!==accountLoadRevision||session!==authStore.sessionRevision||!authStore.isLoggedIn)return false
+    if(!current())return false
     accountStore.setAccounts(rows)
     return true
-  } catch (e) { handleError(e, { defaultMsg: '加载账本列表失败，请刷新页面重试' });return false }
+  } catch (e) { if(current())handleError(e, { defaultMsg: '加载账本列表失败，请刷新页面重试' });return false }
 }
 
 // P1-2：登录页零鉴权加载；登录成功路由进业务页后再补一次，避免首屏 401 循环
@@ -468,8 +469,16 @@ const ensureLayoutData = () => {
   loadAccounts()
   enumsStore.fetchEnums()
 }
+// 已绑定实例改变时撤销旧列表请求，并重新发现当前实例；首次空绑定由正在进行的发现完成。
+watch(()=>accountStore.instanceId,(instance,previous)=>{
+  if(!previous || previous===instance)return
+  ++accountLoadRevision
+  layoutDataReady=false
+  ensureLayoutData()
+},{flush:'sync'})
 watch(() => route.path, (path) => {
   if (isLoginPath(path)) {
+    ++accountLoadRevision
     layoutDataReady = false
     accountStore.setAccounts([])
   } else {
@@ -527,6 +536,7 @@ watch(() => authStore.mustChangePassword, (val) => {
   if (val && !pwdDialogVisible.value) openPasswordDialog(true)
 })
 onUnmounted(() => {
+  ++accountLoadRevision
   clearInterval(dateTimer)
   clearInterval(versionTimer)
   window.removeEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)

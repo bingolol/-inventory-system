@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.impact_intake_evidence import audited_intake, intake_evidence_contract
 from crud.intake_business import get_business, require_intake
+from enums import IntakeBusinessStatus
 from errors import BusinessError, ErrorCode
 from models import IntakeBusiness
 from schemas.intake_business import BusinessFacts, assert_settlement_matches_kind
@@ -49,7 +50,7 @@ class SaveIntakeBusinessFactsHandler(CommandHandler):
         history = [*(row.history if row else []), {'revision': cmd.expected_revision + 1,
             'operator': cmd.operator, 'confirmed_at': datetime.now(timezone.utc).isoformat(), 'changes': changes}]
         if row is None:
-            row = IntakeBusiness(intake_id=intake.id, revision=1, facts=facts, history=history, status='draft')
+            row = IntakeBusiness(intake_id=intake.id, revision=1, facts=facts, history=history, status=IntakeBusinessStatus.DRAFT)
             try:
                 with db.begin_nested():
                     db.add(row)
@@ -58,10 +59,10 @@ class SaveIntakeBusinessFactsHandler(CommandHandler):
                 raise BusinessError(code=ErrorCode.INTAKE_FACTS_STALE, data={'intake_id': intake.id})
         else:
             # 真实BEGIN IMMEDIATE持有期间才读取版本与状态；写当前ORM事实而不隐藏Core副作用。
-            if row.revision != cmd.expected_revision or row.status in ("executing", "executed"):
+            if row.revision != cmd.expected_revision or row.status in (IntakeBusinessStatus.EXECUTING, IntakeBusinessStatus.EXECUTED):
                 raise BusinessError(code=ErrorCode.INTAKE_FACTS_STALE, data={'intake_id': intake.id})
             row.revision, row.facts, row.history = cmd.expected_revision + 1, facts, history
-            row.status, row.preview_token, row.preview_fingerprint = "draft", None, None
+            row.status, row.preview_token, row.preview_fingerprint = IntakeBusinessStatus.DRAFT, None, None
             row.preview_authority, row.preview, row.last_error = None, None, None
         db.flush()
         return audited_intake(row, "confirm_facts", intake.id, "保存已确认业务事实，尚未执行入账")
@@ -150,7 +151,7 @@ class PreviewIntakeBusinessHandler(CommandHandler):
     def handle(self, cmd, db):
         intake = require_intake(db, cmd.account_id, cmd.intake_id)
         row = get_business(db, cmd.account_id, cmd.intake_id)
-        if intake.status != 'pending' or (row and row.status in ('executing', 'executed')):
+        if intake.status != 'pending' or (row and row.status in (IntakeBusinessStatus.EXECUTING, IntakeBusinessStatus.EXECUTED)):
             raise BusinessError(code=ErrorCode.INTAKE_BUSINESS_LOCKED, data={'intake_id': intake.id})
         if row is None:
             raise BusinessError(code=ErrorCode.INTAKE_FACTS_INCOMPLETE, data={'fields': '尚未保存任何业务事实'})
@@ -170,8 +171,8 @@ class PreviewIntakeBusinessHandler(CommandHandler):
         except Exception:
             logging.getLogger('inventory').exception('资料收件%s预演失败', intake.id)
             return _retain_failure(db, row, revision, BusinessError(code=ErrorCode.INTERNAL_ERROR), cmd)
-        _persist_attempt(db, row, revision, ('draft', 'previewed', 'failed'), {
-            'status': 'previewed', 'preview_token': token, 'preview_fingerprint': digest,
+        _persist_attempt(db, row, revision, (IntakeBusinessStatus.DRAFT, IntakeBusinessStatus.PREVIEWED, IntakeBusinessStatus.FAILED), {
+            'status': IntakeBusinessStatus.PREVIEWED, 'preview_token': token, 'preview_fingerprint': digest,
             'preview_authority': authorized_preview_stamp(db, cmd.account_id),
             'preview': preview, 'last_error': None,
         })
@@ -194,18 +195,18 @@ class ExecuteIntakeBusinessHandler(CommandHandler):
         if (row is None or not cmd.preview_token or row.preview_token != cmd.preview_token
                 or row.preview_authority != authorized_preview_stamp(db, cmd.account_id)):
             raise BusinessError(code=ErrorCode.INTAKE_PREVIEW_STALE)
-        if row.status == 'executed':
+        if row.status == IntakeBusinessStatus.EXECUTED:
             return row
-        if row.status != 'previewed' or row.preview_fingerprint != fingerprint(db, cmd.account_id, intake, row):
+        if row.status != IntakeBusinessStatus.PREVIEWED or row.preview_fingerprint != fingerprint(db, cmd.account_id, intake, row):
             raise BusinessError(code=ErrorCode.INTAKE_PREVIEW_STALE)
         revision = row.revision
-        row.status = "executing"
+        row.status = IntakeBusinessStatus.EXECUTING
         db.flush()
         try:
             with db.begin_nested():
                 result = run_business(db, cmd.account_id, cmd.operator, intake, row.facts)
                 intake.status, intake.invoice_id = 'posted', result['invoice_id']
-                row.status, row.result, row.last_error = 'executed', result, None
+                row.status, row.result, row.last_error = IntakeBusinessStatus.EXECUTED, result, None
                 db.flush()
         except BusinessError as error:
             return _retain_failure(db, row, revision, error, cmd)
@@ -226,8 +227,8 @@ def _persist_attempt(db, row, revision, statuses, values):
 
 
 def _retain_failure(db, row, revision, error, cmd):
-    statuses = ('executing',) if isinstance(cmd, ExecuteIntakeBusiness) else ('draft', 'previewed', 'failed')
-    _persist_attempt(db, row, revision, statuses, {'status': 'failed', 'result': None,
+    statuses = (IntakeBusinessStatus.EXECUTING,) if isinstance(cmd, ExecuteIntakeBusiness) else (IntakeBusinessStatus.DRAFT, IntakeBusinessStatus.PREVIEWED, IntakeBusinessStatus.FAILED)
+    _persist_attempt(db, row, revision, statuses, {'status': IntakeBusinessStatus.FAILED, 'result': None,
         'last_error': error.to_dict()['error'], 'preview_token': None, 'preview_fingerprint': None,
         'preview_authority': None})
     return audited_intake(row, "failed", row.intake_id,

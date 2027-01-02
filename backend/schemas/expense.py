@@ -1,9 +1,9 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional
 from datetime import datetime, date
 from decimal import Decimal
 
-from .common import BusinessDate, PaginatedResponse, validate_cny_currency
+from .common import BusinessDate, OperationResultOut, PaginatedResponse, validate_cny_currency
 
 
 # ── Expense ──
@@ -84,12 +84,59 @@ class ExpenseOut(ExpenseBase):
     model_config = {"from_attributes": True}
 
 
-class ExpenseListResponse(PaginatedResponse[dict]):
+class ExpenseCreateReceiptData(BaseModel):
+    """费用真实创建/原次重放的 data 形状，复用已确定的原单事实。"""
+    model_config = ConfigDict(extra="allow")
+
+    id: int
+    account_id: int
+    category: str
+    functional_category: str
+    amount: float
+    expense_date: Optional[str]
+    has_invoice: bool
+    payment_method: str
+    payment_status: str
+    description: Optional[str]
+    image_url: str
+    request_id: Optional[str]
+    created_at: Optional[str]
+
+
+class ExpenseCreateReceiptOut(OperationResultOut):
+    data: ExpenseCreateReceiptData
+
+
+class ExpenseListItemOut(BaseModel):
+    """The existing expense-list readback, not the expense creation schema.
+
+    Amount is a JSON number, and returned timestamps are already formatted by
+    the reader. Legacy nullable display facts remain null; derived invoice and
+    payment status bits are supplied by the actual list projection.
+    """
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: int
+    account_id: int
+    category: str
+    functional_category: str
+    amount: float
+    expense_date: str | None
+    has_invoice: bool
+    payment_method: str
+    payment_status: str
+    has_active_payment: bool
+    is_reversed: bool
+    description: str | None
+    image_url: str
+    created_at: str | None
+
+
+class ExpenseListResponse(PaginatedResponse[ExpenseListItemOut]):
     """费用台账分页响应。
 
     amount_total 是整个筛选集（不含已冲红）的金额合计，不是当前页之和；
     前端不得再对 items 求和，否则会被默认 20 条的分页静默截断（#174）。
-    items 保持本接口原有的行结构（含派生字段 has_invoice、amount 为数值），
-    不套用 ExpenseOut，以免改动既有响应格式。
+    列表专用 ExpenseListItemOut 保留该接口的实际格式，与录入/编辑契约分离。
     """
     amount_total: Decimal = Decimal("0")

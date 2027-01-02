@@ -1,6 +1,8 @@
 """Exact non-posting report warning/baseline/explanation/anchor/precheck contracts."""
 from collections import Counter
 
+from sqlalchemy import select
+
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -108,7 +110,8 @@ def _plan(cmd,db,scope):
                 min_count=1,max_count=1))
         permits.append(WritePermit("decision_append",D,Operation.INSERT,WriteRole.EVIDENCE,result_slot="decision",
             relation_slots=("warning",),expected_attrs=(("task_key",task),("revision",data.expected_revision+1),
-                ("fingerprint",data.expected_fingerprint),("operator",cmd.operator),("decision",data.decision)),
+                ("fingerprint",data.expected_fingerprint),("operator",cmd.operator),
+                ("decision",data.decision),("reason",data.reason)),
             min_count=1,max_count=1))
         _links(db,scope,permits,"warning","warning",data.evidence_refs)
         _audit(permits,"decision_audit","report_warning","update",slot="warning")
@@ -238,10 +241,20 @@ def _observe(db,records,scope):
                     related.add(_ref(other,actual))
         elif table==L and op=="insert":
             typ=facts.get("target_type");expected={"warning":W,"baseline":B,"explanation":E}.get(typ)
-            key=str(facts.get("target_key") or "")
-            if not expected or not key.startswith(typ+":") or not key.split(":")[-1].isdigit():
+            if not expected:
                 errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",table,row));continue
-            target=_owned(db,scope,expected,int(key.split(":")[-1]))
+            # New explanation/baseline/warning IDs only exist after insert.
+            # Read the actual same-transaction target locator from its scoped
+            # physical link row, then resolve the exact canonical target.
+            link_table=ReportSourceLink.__table__
+            key=db.connection().execute(select(link_table.c.target_key).where(
+                link_table.c.id==identity,link_table.c.account_id==scope.account_id,
+                link_table.c.target_type==typ)).scalar_one_or_none()
+            prefix=typ+":"
+            suffix=key[len(prefix):] if isinstance(key,str) and key.startswith(prefix) else ""
+            if not suffix.isascii() or not suffix.isdecimal() or int(suffix)<=0 or key!=f"{typ}:{int(suffix)}":
+                errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",table,row));continue
+            target=_owned(db,scope,expected,int(suffix))
             if target is None:errors.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY",table,row));continue
             related.add(_ref(expected,target))
         elif table==D and op=="insert":
@@ -250,7 +263,17 @@ def _observe(db,records,scope):
                 errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",table,row));continue
             target=_owned(db,scope,W,int(key.rsplit(":",1)[-1]))
             if target is None:errors.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY",table,row));continue
-            related.add(_ref(W,target));attrs["decision"]=(facts.get("payload") or {}).get("decision")
+            related.add(_ref(W,target))
+            # decision/reason are JSON fields, not mapped columns named by the
+            # permit. Read actual committed-to-this-transaction row bytes by
+            # the observed PK, ledger and task key, never the request or ORM cache.
+            decision_table=TodoDecision.__table__
+            payload=db.connection().execute(select(decision_table.c.payload).where(
+                decision_table.c.id==identity,decision_table.c.account_id==scope.account_id,
+                decision_table.c.task_key==key)).scalar_one_or_none()
+            if not isinstance(payload,dict) or not isinstance(payload.get("decision"),str) or not isinstance(payload.get("reason"),str):
+                errors.append(ImpactViolation("UNOBSERVED_WRITE",table,row));continue
+            attrs["decision"]=payload["decision"];attrs["reason"]=payload["reason"]
         elif table=="operation_logs" and op=="insert":
             target_table=ENTITY.get(facts.get("entity_type"));target_id=facts.get("entity_id")
             target=_owned(db,scope,target_table,target_id) if target_table else None

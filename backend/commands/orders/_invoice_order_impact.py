@@ -1,11 +1,14 @@
 """Actual invoice-driven order: one source, one child, no alternate posting path."""
+from services.order_intake import SALE_INTAKE, PURCHASE_INTAKE
+from decimal import Decimal
 from types import SimpleNamespace
 import models
-from commands.impact_bank import _day,_journal_scope_permits,_bank_journal_permits
+from commands.impact_journal import journal_day as _day, journal_layout_permits
 from commands.impact_contract import ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,Operation,ResultProof,RowRef,WritePermit,WriteRole
 from commands.impact_runtime import verify_gl_ownership
 from errors import BusinessError,ErrorCode
-from enums import OrderStatus,PaymentMethod
+from services.invoice_partner import resolve_invoice_partner
+from enums import AccountMoveState, OrderStatus,PaymentMethod
 from operation_result import EntityType
 
 
@@ -36,7 +39,6 @@ def _actual_invoice(cmd,db,*,parent=True):
                 or _day(p.business_date)!=_day(cmd.business_date)
                 or invoice.related_order_id is not None):
             raise _invalid("真实父确认的原票、方向、业务日期或建单动作不匹配")
-        from ._invoice_orders import resolve_invoice_partner
         actual=resolve_invoice_partner(db,cmd.account_id,invoice.direction,invoice.counterparty_name,p.confirmed_business,p.partner_id)
         if actual.id!=(cmd.customer_id if sale else cmd.supplier_id):
             raise _invalid("实际子订单往来方与已确认父票不一致")
@@ -61,18 +63,17 @@ def validate_invoice_order(cmd,db):_actual_invoice(cmd,db)
 
 
 def _plan(cmd,db,scope):
-    from account_codes import (ACCOUNTS_RECEIVABLE,ACCOUNTS_PAYABLE,MAIN_BUSINESS_INCOME,MAIN_BUSINESS_COST,INVENTORY_GOODS,VAT_OUTPUT,VAT_SMALL_SCALE)
+    from account_codes import (ACCOUNTS_RECEIVABLE,ACCOUNTS_PAYABLE,INVENTORY_GOODS)
     from engine_finance import FinanceEngine
     from engine_inventory import InventoryEngine
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     from policy.business_date import is_future_business_date
-    from ._impact import _document_permit,_partner_ref,_settlement_permits
-    from ._lifecycle import OrderLifecycle
+    from ._impact import _document_permit,_partner_ref,_settlement_permits,_exact_sale_journal_permits
     sale,invoice,model,lines=_actual_invoice(cmd,db)
     day=_day(cmd.business_date);invoice_ref=RowRef("invoices",invoice.id);table=model.__tablename__
     item_table="sale_items" if sale else "purchase_items";kind=EntityType.SALE_ORDER if sale else EntityType.PURCHASE_ORDER
     partner=cmd.customer_id if sale else cmd.supplier_id
-    intake=OrderLifecycle._sale_intake if sale else OrderLifecycle._purchase_intake
+    intake=SALE_INTAKE if sale else PURCHASE_INTAKE
     if not sale and not cmd.inventory_account_code:
         raise _invalid("采购必须明确用途和对应库存科目")
     intake.validate_lines(db, scope.account_id, cmd.items,
@@ -87,7 +88,7 @@ def _plan(cmd,db,scope):
             expected_attrs=(("entity_type",kind.value),("operation","create")),min_count=1,max_count=1),
         WritePermit("order_snapshot","audit_logs",Operation.INSERT,WriteRole.AUDIT,relation_slots=("order",),
             expected_attrs=(("entity_type",table),),max_count=3)]
-    suspended=is_future_business_date(day);engine=InventoryEngine(db);cost_positive=False
+    suspended=is_future_business_date(day);engine=InventoryEngine(db);total_cost=Decimal("0")
     for item in lines:
         product=db.query(models.Product).filter_by(account_id=scope.account_id,id=item.product_id).one_or_none()
         if product is None:raise _invalid("原票商品不属于当前账套")
@@ -101,7 +102,7 @@ def _plan(cmd,db,scope):
         if not product.track_inventory_l3:continue
         inv=db.query(models.Inventory).filter_by(account_id=scope.account_id,product_id=product.id).one_or_none()
         if sale:
-            _,_,_,cost,_,_,_=engine.prepare_outbound_cost(scope.account_id,product,item.quantity_l1);cost_positive|=cost>0
+            _,_,_,cost,_,_,_=engine.prepare_outbound_cost(scope.account_id,product,item.quantity_l1,move_date=day);total_cost+=cost
         if inv is None:
             permits.append(WritePermit(f"cache_insert_{product.id}","inventory",Operation.INSERT,WriteRole.DERIVED,
                 relation_refs=frozenset({pref}),relation_slots=("order",),min_count=1,max_count=1))
@@ -114,15 +115,12 @@ def _plan(cmd,db,scope):
                 min_count=1,max_count=1)))
     slots={"order"}
     if not suspended:
-        verify_gl_ownership(db,scope,scope.gl_ledger_id);journal=JournalEngine(db);finance=FinanceEngine(db,scope.account_id)
+        verify_gl_ownership(db,scope,scope.gl_ledger_id);journal=JournalLayoutBuilder(db);finance=FinanceEngine(db,scope.account_id)
         if sale:
-            config=finance._account_config(day);tax=VAT_SMALL_SCALE if config["taxpayer_type"]=="small_scale" else VAT_OUTPUT
-            codes=[ACCOUNTS_RECEIVABLE,MAIN_BUSINESS_INCOME,tax]
-            if cost_positive:codes.extend((MAIN_BUSINESS_COST,INVENTORY_GOODS))
-            ids=[journal._get_leaf_account_id(scope.gl_ledger_id,c) for c in codes]
-            layout=tuple((i,partner or 0,EntityType.CUSTOMER.value) if c==ACCOUNTS_RECEIVABLE else (i,None,None) for c,i in zip(codes,ids))
-            permits.extend(_journal_scope_permits(db,scope,day,kind,"SALE",ids,source_type=kind.value,source_slot="order",line_layout=layout))
-            permits.extend(_settlement_permits(db,scope,partner,True,ids[0]))
+            permits.extend(_exact_sale_journal_permits(db,scope,day,partner,invoice.amount_with_tax_l1,
+                invoice.tax_amount_l1,total_cost,source_slot="order"))
+            ar=journal.account_id(scope.gl_ledger_id,ACCOUNTS_RECEIVABLE)
+            permits.extend(_settlement_permits(db,scope,partner,True,ar))
         else:
             # Source is the already persisted, typed invoice rows; reuse the
             # actual purchase payload builder without creating a provisional ORM row.
@@ -131,9 +129,9 @@ def _plan(cmd,db,scope):
                 input_tax_deducted_l1=cmd.input_tax_deducted,total_price_l1=invoice.amount_with_tax_l1,
                 tax_amount_l1=invoice.tax_amount_l1,items=lines)
             payload=finance.purchase_journal_source(temporary)
-            permits.extend(_bank_journal_permits(db,scope,day,financial_type=kind,source_type=kind.value,source_slot="order",source_payload=payload))
+            permits.extend(journal_layout_permits(db,scope,day,financial_type=kind,source_type=kind.value,source_slot="order",source_payload=payload))
             if cmd.payment_method!=PaymentMethod.PRIVATE_ADVANCE:
-                ap=journal._get_leaf_account_id(scope.gl_ledger_id,ACCOUNTS_PAYABLE)
+                ap=journal.account_id(scope.gl_ledger_id,ACCOUNTS_PAYABLE)
                 permits.extend(_settlement_permits(db,scope,partner,False,ap))
         slots.add("voucher")
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({day}),tuple(permits),
@@ -159,7 +157,7 @@ def _read(cmd,db,result,scope):
     proofs=[ResultProof("order",RowRef(order.__tablename__,order.id),scope,True,exact)]
     if order.status!=OrderStatus.SUSPENDED:
         moves=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value,
-                                            source_id=order.id,is_reversal=False,state="posted").all()
+                                            source_id=order.id,is_reversal=False,state=AccountMoveState.POSTED).all()
         if len(moves)!=1:raise _invalid("初始发票订单凭证不唯一")
         proofs.append(ResultProof("voucher",RowRef("account_moves",moves[0].id),scope,True,moves[0].date_l1==_day(cmd.business_date)))
     return tuple(proofs)

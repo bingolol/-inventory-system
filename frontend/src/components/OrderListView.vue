@@ -304,12 +304,14 @@ compactDesktopOrderMedia?.addEventListener('change', syncCompactDesktopOrders)
 onBeforeUnmount(() => {
   desktopOrderMedia?.removeEventListener('change', syncDesktopOrderScan)
   compactDesktopOrderMedia?.removeEventListener('change', syncCompactDesktopOrders)
+  editRequest++
 })
 
 const accountStore = useAccountStore()
 const authority=createLedgerScope(),pageScope=authority.capture()
 const authorityCurrent=snapshot=>snapshot?.verified&&snapshot.writable&&authority.same(snapshot)
 let createBinding=null,editBinding=null,deleteBinding=null
+let editRequest=0
 const writing=ref(false)
 const accountName = computed(() => accountStore.currentAccount?.name || '')
 const noInvoiceLabel = computed(() => (props.orderType === 'sale' ? '新建无票销售' : '新建无票采购'))
@@ -352,6 +354,7 @@ function askDelete(row) {
 
 watch(authority.key, () => {
   clearTaxRateMemory()
+  editRequest++
   createBinding=null;editBinding=null;deleteBinding=null;orderForm.dialogVisible.value=false;returnVisible.value=false;noInvoiceDialogVisible.value=false
   deleteVisible.value = false
   deletingRow.value = null
@@ -439,27 +442,43 @@ function onNoInvoiceSaved() {
   loadData()
 }
 
+// The typed edit response explicitly distinguishes null historical gross price
+// from missing data; do not let form Number()/empty-string conversions invent facts.
+function validSaleEdit(row) {
+  const textOrNull=value=>value===null||typeof value==='string'
+  const price=value=>(typeof value==='number'||(typeof value==='string'&&value.trim()!==''))&&Number.isFinite(Number(value))
+  return Array.isArray(row.items)&&textOrNull(row.customer_name)&&typeof row.notes==='string'&&
+    typeof row.customer_locked==='boolean'&&textOrNull(row.line_lock_reason)&&
+    (typeof row.requires_tax_rate==='boolean'||(Boolean(row.line_lock_reason)&&row.requires_tax_rate===null))&&
+    row.items.every(item=>item&&Number.isInteger(item.product_id)&&item.product_id>0&&
+      textOrNull(item.product_name)&&Number.isInteger(item.quantity)&&item.quantity>0&&
+      (item.gross_unit_price===null||price(item.gross_unit_price))&&price(item.unit_price))
+}
+
 async function showEdit(row) {
   const scope=authority.capture()
-  if(!authorityCurrent(scope)||!isDraft(row))return
+  if(writing.value||!authorityCurrent(scope)||!isDraft(row))return
+  const request=++editRequest
+  const current=()=>request===editRequest&&authorityCurrent(scope)
+  // Another explicit selection invalidates the previous editor even in the same ledger.
+  editBinding=null
+  orderForm.editDialogVisible.value=false
   if (props.orderType === 'sale') {
     try {
       const detail = await ordersApi.getSaleForEdit(row.id,scope.api)
-      if (!authorityCurrent(scope)) return
+      if (!current()) return
       if (!detail || !isDraft(detail)) {
         ElMessage.warning('本单已锁定，请刷新后查看原单。')
         loadData()
         return
       }
-      if (detail.id !== row.id || !Array.isArray(detail.items) ||
-          typeof detail.customer_locked !== 'boolean' ||
-          (!detail.line_lock_reason && typeof detail.requires_tax_rate !== 'boolean')) {
+      if (detail.id !== row.id || !validSaleEdit(detail)) {
         ElMessage.error('销售单编辑信息不完整，请刷新销售记录后重试')
         return
       }
       row = detail
     } catch (error) {
-      handleError(error, { defaultMsg: '读取销售单编辑信息失败' })
+      if(current())handleError(error, { defaultMsg: '读取销售单编辑信息失败' })
       return
     }
   }
@@ -468,7 +487,7 @@ async function showEdit(row) {
     payment_method: row.payment_method, payment_status: row.payment_status,
     notes: row.notes || '',
   }
-  if(!authorityCurrent(scope))return
+  if(!current())return
   editBinding=scope
   orderForm.setEditForm(row, defaults)
   orderForm.editDialogVisible.value = true
@@ -498,18 +517,31 @@ function onPartnerChange(name) {
 
 function _showCreateFeedback(actual){
   orderForm.operationFeedback.value={
-    show:true,type:'success',message:'已读回原订单 '+(actual.order_no||'#'+actual.id),
-    details:[{label:'实际单据状态',value:actual.status||'待核'},{label:'库存/凭证',value:'请从该原订单核对真实关联流水；不从表单数量推测已过账'}],
+    show:true,type:'success',message:'已读回原订单 '+actual.order_no,
+    details:[{label:'实际单据状态',value:actual.status},{label:'库存/凭证',value:'请从该原订单核对真实关联流水；不从表单数量推测已过账'}],
   }
 }
 async function readCreatedOrder(created,scope){
   if(!authorityCurrent(scope))return null
   const raw=created?.data,type=props.orderType==='sale'?'sale_order':'purchase_order'
-  const id=raw?.related_order_id
-  if(created?.entity_type!=='invoice'||raw?.related_order_type!==type||!Number.isInteger(id)||id<=0||
-    (props.orderType==='sale'&&created.sale_order_id!==id))return null
+  const direction=props.orderType==='sale'?'out':'in'
+  const id=raw?.related_order_id,invoiceId=created?.entity_id
+  if(created?.success!==true||created.operation!=='create'||created.entity_type!=='invoice'||
+    !Number.isInteger(invoiceId)||invoiceId<=0||raw?.id!==invoiceId||
+    typeof raw.invoice_no!=='string'||!raw.invoice_no.trim()||
+    raw.direction!==direction||raw.is_red_invoice!==false||raw.related_order_type!==type||
+    !Number.isInteger(id)||id<=0||(props.orderType==='sale'&&created.sale_order_id!==id))return null
+  // Cross-check the exact saved invoice (canonical number is the backend's fact,
+  // not a second normalization of the form). A wrong same-ledger related order
+  // must never receive the draft's attachment or a successful write feedback.
+  const invoice=await invoicesApi.getInvoice(invoiceId,scope.api)
+  if(!authorityCurrent(scope)||invoice?.id!==invoiceId||invoice.invoice_no!==raw.invoice_no||
+    invoice.direction!==direction||invoice.is_red_invoice!==false||invoice.related_order_type!==type||
+    invoice.related_order_id!==id)return null
   const actual=await (props.orderType==='sale'?ordersApi.getSale(id,scope.api):ordersApi.getPurchase(id,scope.api))
-  return authorityCurrent(scope)&&actual?.id===id?actual:null
+  return authorityCurrent(scope)&&actual?.id===id&&actual.has_invoice===true&&actual.source_type==='invoice'&&
+    typeof actual.order_no==='string'&&actual.order_no.trim()&&
+    typeof actual.status==='string'&&actual.status.trim()?actual:null
 }
 async function pendingReadback(scope){
   if(!authorityCurrent(scope))return
@@ -546,12 +578,7 @@ async function _createSaleViaInvoice(keepOpen,scope) {
   let actual;try{actual=await readCreatedOrder(created,scope)}catch{await pendingReadback(scope);return}
   if(!actual){await pendingReadback(scope);return}
   if(attachment){
-    // The quick invoice receipt itself supplies the related sale ID; never infer it by invoice number.
-    const id=created?.sale_order_id
-    const related=created?.data
-    const proven=created?.entity_type==='invoice' && related?.related_order_type==='sale_order' && related?.related_order_id===id
-      ? id : null
-    await bindDraftAfterSave(attachment,'sale',proven,attachmentScope,attachmentBinding)
+    await bindDraftAfterSave(attachment,'sale',actual.id,attachmentScope,attachmentBinding)
   }
   if(attachmentScope.same(attachmentBinding))orderDraftAttachment.value=null
 
@@ -597,9 +624,7 @@ async function _createPurchase(keepOpen,scope) {
     let actual;try{actual=await readCreatedOrder(created,scope)}catch{await pendingReadback(scope);return}
     if(!actual){await pendingReadback(scope);return}
     if(attachment){
-      const related=created?.data
-      const id=created?.entity_type==='invoice' && related?.related_order_type==='purchase_order' ? related.related_order_id : null
-      await bindDraftAfterSave(attachment,'purchase',id,attachmentScope,attachmentBinding)
+      await bindDraftAfterSave(attachment,'purchase',actual.id,attachmentScope,attachmentBinding)
     }
     if(attachmentScope.same(attachmentBinding))orderDraftAttachment.value=null
 

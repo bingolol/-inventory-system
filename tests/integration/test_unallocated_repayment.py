@@ -12,7 +12,7 @@ import pytest
 
 import models
 from helpers import get_entity_id, make_headers
-from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount, LedgerAccountBalance
 from operation_result import EntityType
 
 H = make_headers(operator="user", account_id=1)
@@ -374,23 +374,89 @@ def test_reverse_keeps_bank_flow_and_reopens_ledger_gap(client, db):
     assert _pending_repayment(db, tx_id).is_reversed is True
 
 
+def _repayment_business_snapshot(db):
+    db.expire_all()
+    return tuple(tuple(db.execute(model.__table__.select().order_by(*model.__table__.primary_key.columns)).all())
+                 for model in (models.PersonalAdvance, models.PersonalAdvanceRepayment,
+                               models.PersonalAdvanceRepaymentAllocation, models.BankAccount,
+                               models.BankTransaction, AccountMove, AccountMoveLine,
+                               AccountPartialReconcile, LedgerAccountBalance))
+
+
 def test_reverse_is_idempotent(client, db):
+    from errors import ErrorCode
+    from factories import ensure_default_account
+    from services.accounting_periods import get_ledger
+
     bank_id = _seed_bank(client, Decimal("50000"))
     _create_advance(client, Decimal("12000"), "虚构垫付")
     tx_id = _record_outflow(client, bank_id, Decimal("10000"))
-    client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
+    created = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
+    assert created.status_code == 200, created.text
     db.expire_all()
     repayment_id = _pending_repayment(db, tx_id).id
+    ledger_id = get_ledger(db, 1).id
+    original = db.query(AccountMove).filter_by(ledger_id=ledger_id,
+        source_type=EntityType.PERSONAL_ADVANCE_REPAY.value, source_id=repayment_id,
+        is_reversal=False, state="posted").one()
+    original_id, original_date = original.id, original.date_l1
+    first_balance = _bank_balance(client, bank_id)
+    first_count = db.query(models.BankTransaction).count()
+    before_2241, before_1002 = _account_net(db, "2241"), _account_net(db, "1002")
     url = f"/api/personal-advances/repayments/{repayment_id}/reverse"
-    assert client.post(url, headers=HU).status_code == 200
+    first = client.post(url, headers=HU)
+    assert first.status_code == 200, first.text
+    db.expire_all()
+    assert _pending_repayment(db, tx_id).is_reversed is True
+    assert not db.get(models.BankTransaction, tx_id).is_reversed
+    assert db.get(AccountMove, original_id).state == "posted"
+    reversal = db.query(AccountMove).filter_by(ledger_id=ledger_id,
+        reversed_entry_id=original_id, source_type=EntityType.PERSONAL_ADVANCE_REPAY.value,
+        source_id=repayment_id, is_reversal=True, state="posted").one()
+    assert reversal.date_l1 == original_date
+    assert Decimal(str(reversal.amount_total_l2)) == Decimal("10000")
+    assert _account_net(db, "2241") == before_2241 - Decimal("10000")
+    assert _account_net(db, "1002") == before_1002 + Decimal("10000")
+    assert _bank_balance(client, bank_id) == first_balance
+    assert db.query(models.BankTransaction).count() == first_count
+    after = _repayment_business_snapshot(db)
     second = client.post(url, headers=HU)
     assert second.status_code == 409, second.text
-    assert "REPAYMENT_ALREADY_REVERSED" in second.text, second.text
-    db.expire_all()
+    assert second.json()["error"]["code"] == ErrorCode.REPAYMENT_ALREADY_REVERSED.value
+    assert _repayment_business_snapshot(db) == after
     assert db.query(AccountMove).filter(
         AccountMove.source_type == EntityType.PERSONAL_ADVANCE_REPAY.value,
         AccountMove.is_reversal == True,
     ).count() == 1, "重复红冲只落一张红字凭证"
+
+    # 真实另一账套选择不能把他账已冲状态冒充本账幂等回执。
+    other = ensure_default_account(db, account_id=2, name="虚构他账本", code="reversal_other")
+    after_other = _repayment_business_snapshot(db)
+    foreign = client.post(url, headers=make_headers(account_id=other.id))
+    assert foreign.status_code == 409, foreign.text
+    assert foreign.json()["error"]["code"] == ErrorCode.DATA_INTEGRITY_ERROR.value
+    assert _repayment_business_snapshot(db) == after_other
+
+
+def test_reverse_with_false_historical_flag_stays_integrity_error(client, db):
+    """历史坏账只标记已冲、没有原券反向证据，不能声称是正常重复请求。"""
+    from errors import ErrorCode
+    bank_id = _seed_bank(client, Decimal("50000"))
+    _create_advance(client, Decimal("12000"), "虚构垫付")
+    tx_id = _record_outflow(client, bank_id, Decimal("10000"))
+    created = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
+    assert created.status_code == 200, created.text
+    db.expire_all()
+    repayment = _pending_repayment(db, tx_id)
+    repayment_id = repayment.id
+    db.load_history((repayment, {"is_reversed": True, "reversed_at": datetime(2026, 11, 6)}))
+    assert db.query(AccountMove).filter_by(source_type=EntityType.PERSONAL_ADVANCE_REPAY.value,
+                                          source_id=repayment_id, is_reversal=True).count() == 0
+    before = _repayment_business_snapshot(db)
+    blocked = client.post(f"/api/personal-advances/repayments/{repayment_id}/reverse", headers=HU)
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["error"]["code"] == ErrorCode.DATA_INTEGRITY_ERROR.value
+    assert _repayment_business_snapshot(db) == before
 
 
 def test_reversed_repayment_frees_transaction_for_relink(client, db):

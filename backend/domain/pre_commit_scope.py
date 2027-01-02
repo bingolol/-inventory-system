@@ -4,6 +4,7 @@
 由 uow 最外层开启收集并在提交前交给命令层接线的提交前检查。
 """
 from __future__ import annotations
+from domain.impact_session import IMPACT_FRAME_KEY, IMPACT_ENVELOPE_KEY, active_impact_session
 
 TOUCHED_KEY = "_uow_touched"
 
@@ -69,10 +70,8 @@ def note_flush(session) -> None:
 # Additional factual records for the impact-specific guard. The legacy affected
 # object set above remains the existing reconciliation hook. Records are enabled
 # only by an explicit impact frame; no global policy/authorizer is defined here.
-IMPACT_FRAME_KEY = "_uow_impact_frame"
 IMPACT_RECORDS_KEY = "_uow_impact_records"
 IMPACT_FRAMES_KEY = "_uow_impact_frames"
-IMPACT_ENVELOPE_KEY = "_uow_impact_envelope"
 _IMPACT_PENDING_KEY = "_uow_impact_pending"
 _IMPACT_SQL_COUNTS_KEY = "_uow_impact_sql_counts"
 _IMPACT_AUDIT_PENDING_KEY = "_uow_impact_audit_pending"
@@ -331,7 +330,6 @@ def note_executed_dml(connection, *, table=None, operation=None, rowcount=None,
     count; Core automatic audit is explicitly correlated with its actual PK.
     Every other case remains an unresolved effect. Never copy SQL/parameters.
     """
-    from uow import active_impact_session
     from sqlalchemy import inspect
 
     session = active_impact_session(connection)
@@ -471,7 +469,6 @@ def complete_core_sequence(session, identity, last_number):
 
 
 def begin_core_account_id(connection, *, previous, current_max, explicit):
-    from uow import active_impact_session
     session = active_impact_session(connection)
     if session is None:
         return None

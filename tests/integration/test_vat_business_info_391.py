@@ -142,3 +142,134 @@ class TestNoDefaultsInModel:
             col = cols[name]
             assert col.nullable is True, f"{name} 必须可空（未采集是合法状态）"
             assert col.default is None, f"{name} 不得有默认值"
+
+
+def test_business_info_preserves_exact_fields_and_audits_actual_actor(client, db):
+    from models import OperationLog
+    from test_support.auth import TEST_ADMIN_USERNAME
+    from tests.integration.test_red_invoice_lines import _business_rows
+
+    params = {"period": "2027-Q1"}
+    first = client.put("/api/tax/business-info", params=params, headers=HEADERS, json={
+        "policy_types": [enums.VAT_INFO_POLICY_EXEMPT],
+        "taxpayer_qualification": "small_scale",
+        "taxpayer_qualification_effective_from": "2027-01-01",
+        "notes": "合成原始记录",
+    })
+    assert first.status_code == 200, first.text
+    db.expire_all()
+    info = db.query(models_finance.VatBusinessInfo).filter_by(
+        account_id=1, period="2027-Q1").one()
+    identity = info.id
+    first_log = db.query(OperationLog).filter_by(
+        account_id=1, entity_type="vat_business_info", entity_id=identity, operation="upsert").one()
+    assert first_log.operator == TEST_ADMIN_USERNAME
+    assert first_log.business_source["period"] == "2027-Q1"
+    assert "taxpayer_qualification_source" in first_log.business_source["fields"]
+
+    changed = client.put("/api/tax/business-info", params=params, headers=HEADERS, json={
+        "policy_types": None, "consolidation": enums.VAT_INFO_CONSOLIDATION_NONE,
+        # caller claims cannot change real account/period or supply fabricated source.
+        "account_id": 99999, "period": "2027-Q2", "taxpayer_qualification_source": "derived:fake",
+    })
+    assert changed.status_code == 200, changed.text
+    payload = changed.json()["data"]
+    assert payload["account_id"] == 1 and payload["period"] == "2027-Q1"
+    assert payload["policy_types"] is None and "policy_types" in payload["missing_fields"]
+    assert payload["taxpayer_qualification"] == "small_scale"
+    assert payload["taxpayer_qualification_source"] == "manual"
+    assert payload["taxpayer_qualification_effective_from"] == "2027-01-01"
+    assert payload["notes"] == "合成原始记录"
+    assert db.query(models_finance.VatBusinessInfo).filter_by(id=identity).count() == 1
+    assert db.query(models_finance.VatBusinessInfo).filter_by(period="2027-Q2").count() == 0
+
+    # Repeating the same patch never changes any financial or metadata rows.
+    before = _business_rows(db)
+    repeat = client.put("/api/tax/business-info", params=params, headers=HEADERS,
+                        json={"policy_types": None, "consolidation": enums.VAT_INFO_CONSOLIDATION_NONE})
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json()["data"] == payload
+    assert _business_rows(db) == before
+    logs = db.query(OperationLog).filter_by(
+        account_id=1, entity_type="vat_business_info", entity_id=identity, operation="upsert").order_by(OperationLog.id).all()
+    assert len(logs) == 3 and all(log.operator == TEST_ADMIN_USERNAME for log in logs)
+    assert logs[1].business_source == {"period": "2027-Q1", "fields": ["consolidation", "policy_types"]}
+
+
+def test_business_info_foreign_ledger_identity_cannot_write(client, db):
+    from tests.integration.test_red_invoice_lines import _business_rows
+
+    other = client.post("/api/accounts", json={
+        "name": "合成VAT信息隔离账", "code": "vat-info-other-scope", "type": "company",
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "county",
+    })
+    assert other.status_code == 200, other.text
+    other = other.json()
+    original = client.put("/api/tax/business-info", params={"period": "2027-Q1"},
+                          headers=HEADERS, json={"notes": "合成原账信息"})
+    assert original.status_code == 200, original.text
+    before = _business_rows(db)
+    refused = client.request("PUT", "/api/tax/business-info", bind_ledger=False,
+                             params={"period": "2027-Q1"}, json={"notes": "不得写入"},
+                             headers={**HEADERS, "X-Ledger-UID": other["ledger_uid"]})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "LEDGER_IDENTITY_MISMATCH"
+    assert _business_rows(db) == before
+
+    other_headers = {**make_headers(account_id=other["id"]), "X-Ledger-UID": other["ledger_uid"]}
+    own = client.put("/api/tax/business-info", params={"period": "2027-Q1"},
+                     headers=other_headers, json={"notes": "另一账的合法原件"})
+    assert own.status_code == 200, own.text
+    assert own.json()["data"]["account_id"] == other["id"]
+    assert client.get("/api/tax/business-info", params={"period": "2027-Q1"},
+                      headers=HEADERS).json()["data"]["notes"] == "合成原账信息"
+
+
+@pytest.mark.parametrize("body", [
+    {"policy_types": ["非法值"]},
+    {"taxpayer_qualification_effective_from": "日期错误"},
+])
+def test_business_info_invalid_patch_is_atomic(client, db, body):
+    from tests.integration.test_red_invoice_lines import _business_rows
+    from models import OperationLog
+
+    params = {"period": "2027-Q3"}
+    original = client.put("/api/tax/business-info", params=params, headers=HEADERS,
+                          json={"notes": "原始信息"})
+    assert original.status_code == 200, original.text
+    before = _business_rows(db)
+    audit_count = db.query(OperationLog).filter_by(entity_type="vat_business_info", operation="upsert").count()
+    rejected = client.put("/api/tax/business-info", params=params, headers=HEADERS,
+                          json={**body, "notes": "本次不应保存"})
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert _business_rows(db) == before
+    assert db.query(OperationLog).filter_by(entity_type="vat_business_info", operation="upsert").count() == audit_count
+
+
+def test_business_info_impact_rejects_extra_field_even_inside_handler(client, db, monkeypatch):
+    from crud import vat_business_info
+    from tests.integration.test_red_invoice_lines import _business_rows
+
+    params = {"period": "2027-Q2"}
+    original = client.put("/api/tax/business-info", params=params, headers=HEADERS,
+                          json={"notes": "原始说明", "business_types": [enums.VAT_INFO_BUSINESS_DOMESTIC]})
+    assert original.status_code == 200, original.text
+    before = _business_rows(db)
+    actual = vat_business_info.upsert_business_info
+
+    def unintended_extra_field(session, account_id, period, payload):
+        row = actual(session, account_id, period, payload)
+        row.notes = "未经请求的字段"
+        session.flush()
+        return row
+
+    monkeypatch.setattr(vat_business_info, "upsert_business_info", unintended_extra_field)
+    rejected = client.put("/api/tax/business-info", params=params, headers=HEADERS,
+                          json={"consolidation": enums.VAT_INFO_CONSOLIDATION_NONE})
+    assert rejected.status_code == 422, rejected.text
+    error = rejected.json()["error"]
+    assert error["code"] == "RULE_VIOLATION"
+    assert error["data"]["stage"] == "pre_commit"
+    assert any(item["field"] == "vat_business_info" for item in error["data"]["violations"])
+    assert _business_rows(db) == before

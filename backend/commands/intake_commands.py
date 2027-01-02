@@ -16,7 +16,7 @@ from crud.intake import invoice_order_status, matching_numbers
 from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus, PaymentMethod
 from errors import BusinessError, ErrorCode, invoice_input_error
 from policy.business_date import as_business_date
-from schemas.intake import missing_posting_fields
+from schemas.intake import clean_intake_text, missing_posting_fields
 from utils import Q2, to_decimal
 from utils.price import without_tax_from, ROUND_HALF_UP
 from operation_result import EntityType
@@ -47,16 +47,6 @@ def _face_conflict(invoice_no: str, conflicts: List[str], **references) -> Busin
         data={'invoice_number': invoice_no, 'conflicts': conflicts,
               'fields': '、'.join(_FACE_LABELS[name] for name in conflicts), **references},
         action_data={'fields': conflicts})
-
-
-def _clean_text(value: Any) -> Optional[str]:
-    """空字符串视为未填写，避免把空值当已确认事实"""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        value = value.strip()
-        return value or None
-    return str(value)
 
 
 def _parse_issue_date(value: Any) -> Optional[datetime]:
@@ -124,10 +114,10 @@ def _changes_conflict_with_intake(existing: models.InvoiceIntake, changes: dict)
     """同一票号再次登记时，比较本次传入字段与已有收件"""
     conflicts: List[str] = []
     for name in ("direction", "invoice_type", "counterparty_name"):
-        if name in changes and _clean_text(changes[name]) != getattr(existing, name):
+        if name in changes and clean_intake_text(changes[name]) != getattr(existing, name):
             conflicts.append(name)
     for name in ('seller_name', 'buyer_name'):
-        if changes.get(name) and getattr(existing, name) and _clean_text(changes[name]) != getattr(existing, name):
+        if changes.get(name) and getattr(existing, name) and clean_intake_text(changes[name]) != getattr(existing, name):
             conflicts.append(name)
     for name in ("issue_date", "business_date"):
         if name in changes:
@@ -161,7 +151,7 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
     收件表按原文存（uix_account_intake_invoice_no 钉原文），升级建票时由
     handler 再做同一归一化。
     """
-    invoice_no = _clean_text(intake.invoice_no)
+    invoice_no = clean_intake_text(intake.invoice_no)
     intake.invoice_no = invoice_no
 
     if invoice_no is None:
@@ -207,7 +197,7 @@ def _apply_changes(intake: models.InvoiceIntake, changes: dict) -> None:
     """按提供的字段更新草稿；未提供的字段保持不变"""
     for name in _TEXT_FIELDS:
         if name in changes:
-            setattr(intake, name, _clean_text(changes[name]))
+            setattr(intake, name, clean_intake_text(changes[name]))
     if "notes" in changes:
         intake.notes = changes["notes"] or ""
     if "issue_date" in changes:
@@ -289,7 +279,7 @@ class CreateInvoiceIntake(Command):
 class CreateInvoiceIntakeHandler(CommandHandler):
     def handle(self, cmd: CreateInvoiceIntake, db: Any) -> models.InvoiceIntake:
         # 同一票号再次登记：数据一致则复用已有收件，字段冲突则明确报错
-        incoming_no = _clean_text(cmd.changes.get("invoice_no"))
+        incoming_no = clean_intake_text(cmd.changes.get("invoice_no"))
         if incoming_no:
             from schemas.invoice import normalize_invoice_no
             matches = matching_numbers(db, cmd.account_id, normalize_invoice_no(incoming_no))
@@ -437,7 +427,7 @@ def _check_order_replay(db, cmd, intake, invoice):
             conflicts.append("payment_method")
         elif order.payment_method == PaymentMethod.PRIVATE_ADVANCE:
             advance = get_linked_purchase_advance(db, cmd.account_id, order.id)
-            if advance is None or advance.is_reversed or advance.advancer_name != _clean_text(cmd.advancer_name):
+            if advance is None or advance.is_reversed or advance.advancer_name != clean_intake_text(cmd.advancer_name):
                 conflicts.append("advancer_name")
             if advance is None or advance.advance_date_l1.date() != cmd.advance_date:
                 conflicts.append("advance_date")

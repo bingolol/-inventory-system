@@ -73,8 +73,15 @@ const stubs = {
   },
   'el-input-number': true,
   'el-button': { template: '<button><slot /></button>' },
-  'el-table': { template: '<div class="table-spy"><slot /></div>', props: ['data'] },
-  'el-table-column': { template: '<div />', props: ['prop', 'label'] },
+  'el-table': {
+    template: '<div class="table-spy"><slot /></div>', props: ['data'],
+    provide() { return { tableRows: () => this.data } },
+  },
+  'el-table-column': {
+    props: ['prop', 'label'], inject: ['tableRows'],
+    template: '<div v-if="$slots.default"><template v-for="row in tableRows()" :key="row.id"><slot :row="row" /></template></div>',
+  },
+  'el-alert': { props: ['title'], template: '<div>{{ title }}<slot /></div>' },
   'el-empty': true,
   'el-tag': { template: '<span><slot /></span>' },
   'el-icon': { template: '<span><slot /></span>' },
@@ -110,6 +117,13 @@ beforeEach(() => {
     total: TX_ROWS.length, items: TX_ROWS,
     summary: { inflow_total: '4.34', outflow_total: '10050.00' },
   })
+  advancesApi.getPersonalAdvances.mockResolvedValue({items: [], total: 0})
+  advancesApi.getPersonalAdvanceTotals.mockResolvedValue({
+    total_amount: 0, paid_amount: 0, remaining_amount: 0,
+    pending_repayment_amount: 0, remaining_after_pending: 0,
+  })
+  advancesApi.getUnallocatedRepayments.mockResolvedValue([])
+  advancesApi.listPersonalAdvanceRepayments.mockResolvedValue([])
 })
 
 describe('银行流水页：待分配偿还入口', () => {
@@ -131,6 +145,8 @@ describe('银行流水页：待分配偿还入口', () => {
     // 对话框展示的事实取自流水，不是可编辑输入
     expect(wrapper.text()).toContain('10,000.00')
     expect(wrapper.text()).toContain('不会新建银行支出')
+    expect(wrapper.get('[data-testid="unallocated-recipient-warning"]').text()).toContain('人工核对银行回单')
+    expect(wrapper.get('[data-testid="unallocated-recipient-warning"]').text()).toContain('不限制分配')
     await wrapper.find('[data-testid="submit-unallocated-repayment"]').trigger('click')
     await flushPromises()
     expect(advancesApi.createUnallocatedRepayment).toHaveBeenCalledTimes(1)
@@ -156,13 +172,100 @@ describe('个人垫付页：待分配偿还款消费后端字段', () => {
     expect(text).not.toContain('扣除待分配后未还=2,000.00')
   })
 
-  it('待分配清单来自后端接口，不由垫付列表推导', async () => {
-    advancesApi.getUnallocatedRepayments.mockResolvedValue([
-      { id: 5, advance_id: null, amount: '10000.00', repayment_date: '2026-11-06T00:00:00', bank_transaction_id: 17, description: '回单待核', is_reversed: false },
+  // 与真实 GET /personal-advances/repayments/unallocated 的同账13字段形状一致；
+  // 原偿还金额不是剩余分配额，分配完成以后原件保留、清单不再返回这行。
+  const warning = '待分配偿还的实际收款人及代收授权尚未经系统核验。请人工核对银行回单、实际收款人和相关垫付单；此提示不限制分配。'
+  const pendingRepayment = (overrides = {}) => ({
+    id: 5, account_id: 1, advance_id: null, amount: '10000.00',
+    repayment_date: '2026-11-06T00:00:00', bank_account_id: 1, bank_transaction_id: 17,
+    description: '已确认（备注不是证据）', allocation_status: 'pending',
+    warnings: [warning], is_reversed: false, reversed_at: null,
+    created_at: '2026-11-06T09:00:00', ...overrides,
+  })
+  const advance = (overrides = {}) => ({
+    id: 8, account_id: 1, advance_no: 'PA8', advancer_name: '合成甲', amount: 12000,
+    advance_date: '2026-03-31', remaining_amount: 10000, paid_amount: 2000,
+    repayment_status: 'partial', debit_account_code: '6601', is_reversed: false, ...overrides,
+  })
+
+  it('仅展示后端标出的收款归属风险，分配完成后原件仍在偿还历史展示', async () => {
+    const uncertain = pendingRepayment()
+    const anchored = pendingRepayment({
+      id: 6, advance_id: 8, amount: '2000.00', bank_transaction_id: 18,
+      description: '直接归属的原偿还', allocation_status: 'allocated', warnings: [],
+    })
+    // 第一轮是待分配，下一轮读到分配完成：不能把直偿历史或已分完行伪装成待分配清单。
+    advancesApi.getUnallocatedRepayments.mockResolvedValueOnce([uncertain]).mockResolvedValueOnce([])
+    advancesApi.getPersonalAdvances.mockResolvedValueOnce({ total: 1, items: [advance()] })
+      .mockResolvedValueOnce({ total: 1, items: [advance({ remaining_amount: 0, paid_amount: 12000, repayment_status: 'paid' })] })
+    advancesApi.getPersonalAdvanceTotals.mockResolvedValueOnce({
+      total_amount: 12000, paid_amount: 2000, remaining_amount: 10000,
+      pending_repayment_amount: 10000, remaining_after_pending: 0,
+    }).mockResolvedValueOnce({
+      total_amount: 12000, paid_amount: 12000, remaining_amount: 0,
+      pending_repayment_amount: 0, remaining_after_pending: 0,
+    })
+    advancesApi.listPersonalAdvanceRepayments.mockResolvedValueOnce([
+      { ...uncertain, allocation_status: 'allocated' }, anchored,
     ])
     const wrapper = mountWith(PersonalAdvances)
-    await flushPromises()
-    expect(advancesApi.getUnallocatedRepayments).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('待分配偿还')
+    try {
+      await flushPromises()
+      const state = wrapper.vm.$.setupState
+      expect(state.unallocatedResource.status.value).toBe('success')
+      expect(state.unallocated.map(row => row.id)).toEqual([uncertain.id])
+      expect(wrapper.findAll('[data-testid="repayment-recipient-warning"]').map(node => node.text())).toEqual([warning])
+
+      await state.loadList()
+      await flushPromises()
+      expect(state.unallocatedResource.status.value).toBe('success')
+      expect(state.unallocated).toEqual([])
+      expect(wrapper.findAll('[data-testid="repayment-recipient-warning"]')).toHaveLength(0)
+      expect(wrapper.find('.stat-cards-spy').text()).toContain('待分配偿还款=0.00')
+
+      await wrapper.get('[data-key="repayments"]').trigger('click')
+      await flushPromises()
+      expect(advancesApi.listPersonalAdvanceRepayments).toHaveBeenCalledWith(8)
+      expect(state.repaymentsResource.status.value).toBe('success')
+      expect(state.repayments.map(row => row.id)).toEqual([5, 6])
+      expect(wrapper.text()).toContain('直接归属的原偿还')
+      // 已分完的原偿还仍保留身份待核警告；直接归属的偿还不伪造告警。
+      expect(wrapper.findAll('[data-testid="repayment-recipient-warning"]').map(node => node.text())).toEqual([warning])
+    } finally { wrapper.unmount() }
+  })
+
+  it('待分配清单来自后端真实行，不由空垫付列表推导', async () => {
+    advancesApi.getUnallocatedRepayments.mockResolvedValueOnce([pendingRepayment({description: '回单待核'})])
+    const wrapper = mountWith(PersonalAdvances)
+    try {
+      await flushPromises()
+      const state = wrapper.vm.$.setupState
+      expect(advancesApi.getUnallocatedRepayments).toHaveBeenCalledTimes(1)
+      expect(state.unallocatedResource.status.value).toBe('success')
+      expect(state.unallocated.map(row => row.id)).toEqual([5])
+      expect(wrapper.text()).toContain('回单待核')
+      expect(wrapper.text()).toContain('#17')
+      expect(wrapper.text()).toContain('10,000.00')
+      expect(wrapper.text()).not.toContain('待分配偿还读取失败')
+    } finally { wrapper.unmount() }
+  })
+
+  it.each([
+    { label: '已分完原件', row: pendingRepayment({allocation_status: 'allocated'}) },
+    { label: '直偿历史', row: pendingRepayment({advance_id: 8, warnings: []}) },
+    { label: '异账原件', row: pendingRepayment({account_id: 2}) },
+    { label: '缺银行账户', row: Object.fromEntries(Object.entries(pendingRepayment()).filter(([key]) => key !== 'bank_account_id')) },
+  ])('待分配接口误返回$label时不得显示为已核实的可冲红原件', async ({row}) => {
+    advancesApi.getUnallocatedRepayments.mockResolvedValueOnce([row])
+    const wrapper = mountWith(PersonalAdvances)
+    try {
+      await flushPromises()
+      const state = wrapper.vm.$.setupState
+      expect(state.unallocatedResource.status.value).toBe('error')
+      expect(state.unallocated).toEqual([])
+      expect(wrapper.text()).toContain('待分配偿还读取失败')
+      expect(wrapper.findAll('[data-testid="repayment-recipient-warning"]')).toHaveLength(0)
+      expect(wrapper.find('[data-key="reverse"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
   })
 })

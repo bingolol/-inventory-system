@@ -7,6 +7,7 @@
 # 导入各模块以触发 @register 装饰器
 from . import _order  # noqa: F401
 from . import _invoice  # noqa: F401
+from . import _invoice_reversal  # noqa: F401
 from . import _no_invoice  # noqa: F401
 from . import _no_invoice_sale  # noqa: F401
 from . import _event_handlers  # noqa: F401
@@ -37,9 +38,9 @@ from ._invoice import (
     UpdateInvoice,
     CertifyInvoice,
     CreateInvoiceWithFixedAsset,
-    ReverseInvoice,
     UpdateAssetWithInvoice,
 )
+from ._invoice_reversal import ReverseInvoice
 
 __all__ = [
     # 参数化订单命令

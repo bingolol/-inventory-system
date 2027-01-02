@@ -15,9 +15,10 @@ from models import Invoice
 from schemas import (
     DeriveAmountsLineInput, DeriveAmountsLineResult, DeriveAmountsRequest,
     DeriveAmountsResponse, InvoiceCreate, InvoiceItemOut, InvoiceOut,
-    InvoiceQuickCreate, InvoiceUpdate,
+    InvoiceQuickCreate, InvoiceUpdate, InvoicePdfUploadResponse,
     InvoiceListResponse, InvoiceListSummary,
 )
+from schemas.invoice import QuickInvoiceReceiptOut
 from account_dep import get_account_id, get_operator
 from enums import InvoiceDirection
 from commands.base import dispatch
@@ -39,12 +40,13 @@ from workspace import get_pdfs_dir as _get_pdfs_dir
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
 from services.red_invoice import invoice_red_summary, item_red_summary
-from services.invoice_entry import (
+from services.invoice_master_scope import require_invoice_item_product
+from commands.invoice_entry import (
     build_invoice_command,
     build_quick_invoice_command,
     validate_invoice_order_entry,
 )
-from commands.orders._invoice_lines import duplicate_product_ids
+from domain.invoice_lines import duplicate_product_ids
 
 router = APIRouter()
 logger = logging.getLogger("inventory")
@@ -123,7 +125,7 @@ if not os.path.exists(PDF_DIR):
     os.makedirs(PDF_DIR)
 
 
-def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
+def _invoice_to_out(inv: Invoice, db: Session) -> InvoiceOut:
     """Invoice ORM 对象 → InvoiceOut 响应模型"""
     summary = invoice_red_summary(db, inv) if db is not None else {}
     from crud.invoice_linkage import invoice_edit_available
@@ -140,6 +142,8 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
         tax_amount=inv.tax_amount_l1,
         amount_with_tax=inv.amount_with_tax_l1,
         counterparty_name=inv.counterparty_name,
+        seller_name=inv.seller_name,
+        buyer_name=inv.buyer_name,
         issue_date=inv.issue_date_l1.strftime("%Y-%m-%d") if inv.issue_date_l1 else None,
         pdf_path=inv.pdf_path,
         certification_status=inv.certification_status_l3,
@@ -167,7 +171,7 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
             InvoiceItemOut(
                 id=item.id,
                 product_id=item.product_id,
-                product_name=item.product.name if item.product else None,
+                product_name=require_invoice_item_product(db, inv, item.product_id).name,
                 quantity=item.quantity_l1,
                 unit_price=item.unit_price_l1,
                 tax_rate=item.tax_rate_l1,
@@ -175,7 +179,7 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
                 tax_amount=item.tax_amount_l1,
                 amount_with_tax=item.amount_with_tax_l1,
                 original_invoice_item_id=item.original_invoice_item_id,
-                **(item_red_summary(db, item) if db is not None and not inv.is_red_invoice else {}),
+                **(item_red_summary(db, item, invoice=inv) if db is not None and not inv.is_red_invoice else {}),
             )
             for item in inv.items
         ],
@@ -334,7 +338,7 @@ async def create_invoice(
     return _with_purchase_discrepancy(result.to_dict(), db, db_invoice)
 
 
-@router.post("/quick")
+@router.post("/quick", response_model=QuickInvoiceReceiptOut, response_model_exclude_unset=True)
 async def quick_create_invoice(
     invoice: InvoiceQuickCreate,
     db: Session = Depends(get_db),
@@ -346,7 +350,7 @@ async def quick_create_invoice(
     - tax_amount 为外部输入（发票上的实际税额），系统不再内部推导（BR-27）。
     - amount_without_tax = amount_with_tax - tax_amount。
     - 携带可选 `fixed_asset` 嵌套对象时，同事务内原子创建发票 + 固定资产并关联。
-    - 命令组装走 services.invoice_entry，与普通建票、上传、收件执行同一接缝。
+    - 命令组装走 commands.invoice_entry，与普通建票、上传、收件执行同一接缝。
     """
     if (invoice.fixed_asset is None
             and (invoice.sale_order_action == "auto_create"
@@ -403,7 +407,7 @@ async def quick_create_invoice(
     return out
 
 
-@router.post("/upload")
+@router.post("/upload", response_model=InvoicePdfUploadResponse)
 async def upload_pdf(
     file: UploadFile = File(...),
     account_id: int = Depends(get_account_id),

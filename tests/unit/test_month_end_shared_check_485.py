@@ -16,11 +16,12 @@ import pytest
 from test_support import command_session as command_fixtures
 
 import commands.month_end as month_end_mod
-import commands.month_end_preview as preview_mod
-import commands.reconciliation_summary as summary_mod
+import commands.month_end_precheck as precheck_mod
+import commands.reconciliation_observations as business_mod
+from commands.month_end_preview import preview_month_close
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
-from commands.reconciliation_summary import business_check_view
+from services.reconciliation_business import business_check_view
 from errors import BusinessError, ErrorCode
 from services.observation_period import (
     CONDITION_DUPLICATE_ENTRY,
@@ -95,9 +96,9 @@ class TestPreviewSharedCheck:
         ensure_default_account(db, account_id=1)
         fake = _confirmed_business(
             _item("receipt_voucher", root_cause="receipt_voucher_active_after_reversal"))
-        monkeypatch.setattr(preview_mod, "build_business_check", lambda *a, **k: fake)
+        monkeypatch.setattr(precheck_mod, "build_business_check", lambda *a, **k: fake)
 
-        result = preview_mod.preview_month_close(db, 1, "2026-06")
+        result = preview_month_close(db, 1, "2026-06")
 
         assert result["can_close"] is False
         missed = [
@@ -133,9 +134,9 @@ class TestPreviewSharedCheck:
             calls.append(kwargs.get("period"))
             return fake
 
-        monkeypatch.setattr(preview_mod, "build_business_check", fake_build)
+        monkeypatch.setattr(precheck_mod, "build_business_check", fake_build)
 
-        result = preview_mod.preview_month_close(db, 1, "2026-06")
+        result = preview_month_close(db, 1, "2026-06")
 
         assert calls == ["2026-06"]
         assert result["can_close"] is True
@@ -149,14 +150,15 @@ class TestExecutionGate:
         ensure_default_account(db, account_id=1)
         fake = _confirmed_business(
             _item("receipt_voucher", root_cause="receipt_voucher_active_after_reversal"))
-        monkeypatch.setattr(summary_mod, "build_business_check", lambda *a, **k: fake)
+        monkeypatch.setattr(business_mod, "build_business_check", lambda *a, **k: fake)
 
         def must_not_accrue(*args, **kwargs):
             raise AssertionError("放行核对未通过时不得进入计提/结转")
 
-        from finance_orchestrator import FinanceOrchestrator
-        monkeypatch.setattr(FinanceOrchestrator, "batch_depreciate", must_not_accrue)
-        monkeypatch.setattr(FinanceOrchestrator, "close_period", must_not_accrue)
+        # Pre-check must reject before the actual parent can dispatch any
+        # posting/period child, even if there are no assets to depreciate.
+        from commands.month_end import MonthEndCloseHandler
+        monkeypatch.setattr(MonthEndCloseHandler, "handle", must_not_accrue)
 
         cmd = MonthEndClose(account_id=1, operator="user", period="2026-06",
                             require_confirm=False)
@@ -175,7 +177,7 @@ class TestExecutionGate:
         ensure_default_account(db, account_id=1)
         fake = _confirmed_business(
             _item("receipt_voucher", root_cause="receipt_voucher_active_after_reversal"))
-        monkeypatch.setattr(summary_mod, "build_business_check", lambda *a, **k: fake)
+        monkeypatch.setattr(business_mod, "build_business_check", lambda *a, **k: fake)
 
         with pytest.raises(BusinessError) as exc_info:
             month_end_mod.assert_month_end_releasable(
@@ -198,7 +200,7 @@ class TestExecutionGate:
             seen["period"] = period
             return fake
 
-        monkeypatch.setattr(summary_mod, "build_business_check", fake_build)
+        monkeypatch.setattr(business_mod, "build_business_check", fake_build)
 
         result = month_end_mod.evaluate_month_end_release(db, 1, "2026-06")
 

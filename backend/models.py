@@ -6,7 +6,7 @@ from datetime import datetime
 from database import Base
 from ledger_identity import new_ledger_uid
 from enums import OrderStatus
-from policy.defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
+from model_defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # noqa: F401  注册独立报表记录
 from models_todos import TodoDecision  # noqa: F401  注册待办决定，不写会计余额
 from models_facts import BusinessFactRecord  # noqa: F401  注册业务事实人工记录，与推导状态分开

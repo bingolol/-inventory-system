@@ -97,7 +97,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watchEffect } from 'vue'
+import { computed, ref, watchEffect,onBeforeUnmount } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { getBusinessTodos, saveTodoDecision } from '../api/businessTodos'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
@@ -107,7 +107,8 @@ import { formatDateTime } from '../utils/format'
 import { todoActionLabel } from '../utils/todoActions'
 import { groupWorkbenchTodos } from '../utils/workbenchPresentation'
 import { today } from '../utils/date'
-const store = useAccountStore()
+import {createLedgerScope} from '../utils/ledgerScope'
+const store = useAccountStore(),authority=createLedgerScope()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref(''), noAccount = ref(false)
 const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), notice = ref('')
 const draftFingerprint = ref('')
@@ -153,10 +154,12 @@ function sourceSummary(source) {
     source.remaining_proof && `尚缺缴款证明：${source.remaining_proof}元`, source.source,
     source.description, source.evidence_id && `资料编号：${source.evidence_id}`].filter(Boolean).join('；') || '请从“去核对”查看原始业务及资料'
 }
-let sequence = 0
+let sequence = 0,alive=true
+let editingScope=null,editingAsOf=null
+onBeforeUnmount(()=>{alive=false;sequence++})
 function closeForm(message = '') {
   editing.value = null; editingAccount.value = ''; editingTitle.value = ''; notice.value = message
-  draftFingerprint.value = ''
+  draftFingerprint.value = '';editingScope=null;editingAsOf=null
   reason.value = ''; dueOn.value = ''; deadlineSource.value = ''; deadlineConfirmed.value = false
   deadlineStart.value = ''; deadlineEnd.value = ''; deadlineTaxpayer.value = 'unverified'
 }
@@ -165,57 +168,73 @@ function editDecision(item) {
   closeForm()
   if (sameItem) return
   editing.value = item.key; editingAccount.value = store.currentAccountId; editingTitle.value = item.title
+  editingScope=authority.capture();editingAsOf=asOf.value
   draftFingerprint.value = item.fingerprint
   deadlineStart.value = item.period_start || ''; deadlineEnd.value = item.period_end || ''
   deadlineTaxpayer.value = item.taxpayer_identity.type
 }
 async function load() {
-  const current = ++sequence
-  const account = store.currentAccountId
-  items.value = []; activeCount.value = 0; error.value = ''; noAccount.value = false; notice.value = ''
-  if (editing.value && editingAccount.value !== account) closeForm()
-  // 未选账本与查询失败是两种空态：前者只提示选账本（侧栏选择器去选），后者才暗示「无法判断」并给刷新
-  if (!account) { loading.value = false; noAccount.value = true; return }
-  loading.value = true
-  try {
-    const result = await getBusinessTodos(asOf.value)
-    if (current !== sequence) return
-    items.value = result.items; activeCount.value = result.active_count
-    if (editing.value && editingAccount.value === account && !items.value.some(item => item.key === editing.value))
-      closeForm(`「${editingTitle.value}」已不在当前待办清单，未保存的处理决定已关闭。`)
-  } catch (e) {
-    if (current === sequence) {
-      handleError(e, { defaultMsg: '待办查询失败', feedback: 'silent' })
-      error.value = '待办查询失败'
+  const current=++sequence,scope=authority.capture(),requested=asOf.value
+  const account=store.currentAccountId
+  const isCurrent=()=>alive&&current===sequence&&authority.same(scope)&&asOf.value===requested
+  items.value=[];activeCount.value=0;error.value='';noAccount.value=false;notice.value=''
+  if(editing.value&&(!authority.same(editingScope)||editingAsOf!==requested))closeForm()
+  if(!account){loading.value=false;noAccount.value=true;return}
+  if(!scope.verified){loading.value=false;error.value='待办查询失败';return}
+  loading.value=true
+  try{
+    const result=await getBusinessTodos(requested,scope.api)
+    if(!isCurrent())return
+    if(result?.account_id!==Number(scope.api._boundAccountId) || result.as_of!==requested || !Array.isArray(result.items) ||
+      !Number.isSafeInteger(result.active_count) ||
+      result.active_count!==result.items.filter(item=>item.status!=='deferred').length){
+      throw new Error('待办回读截至日期或数量与实际清单不一致，请重新查询')
     }
-  } finally { if (current === sequence) loading.value = false }
+    items.value=result.items;activeCount.value=result.active_count
+    if(editing.value&&editingAccount.value===account&&!items.value.some(item=>item.key===editing.value))
+      closeForm(`「${editingTitle.value}」已不在当前待办清单，未保存的处理决定已关闭。`)
+  }catch(e){
+    if(isCurrent()){
+      handleError(e,{defaultMsg:'待办查询失败',feedback:'silent'})
+      error.value='待办查询失败'
+    }
+  }finally{if(isCurrent())loading.value=false}
+}
+function decisionData(action,target,requested){
+  const data={key:target.key,as_of:requested,expected_fingerprint:target.fingerprint,
+    expected_revision:target.decision_revision,action,reason:reason.value}
+  if(action==='set_deadline')data.deadline={due_on:dueOn.value,source:deadlineSource.value,
+    confirmed:deadlineConfirmed.value,tax_kind:target.tax_kind,period_start:deadlineStart.value,
+    period_end:deadlineEnd.value,taxpayer_type:deadlineTaxpayer.value}
+  return data
 }
 async function decide(action) {
-  if (contentChanged.value) {
-    try {
-      await ElMessageBox.confirm(
-        `这项待办的内容在你填写期间已经变化。你填的理由：「${reason.value}」。确认这句理由仍适用于变化后的内容才会提交；选择不提交时，理由和表单都保留。`,
-        '待办内容有变化',
-        { confirmButtonText: '仍然适用，提交', cancelButtonText: '先不提交', type: 'warning' }
-      )
-    } catch { return }
-  }
-  const target = editingItem.value
-  if (!target) { closeForm(`「${editingTitle.value}」已不在当前待办清单，未保存的处理决定已关闭。`); return }
-  const account = store.currentAccountId, current = sequence
-  draftFingerprint.value = target.fingerprint
-  saving.value = true
-  const data = { key: target.key, as_of: asOf.value, expected_fingerprint: target.fingerprint,
-    expected_revision: target.decision_revision, action, reason: reason.value }
-  if (action === 'set_deadline') data.deadline = { due_on: dueOn.value, source: deadlineSource.value,
-    confirmed: deadlineConfirmed.value, tax_kind: target.tax_kind, period_start: deadlineStart.value,
-    period_end: deadlineEnd.value, taxpayer_type: deadlineTaxpayer.value }
-  try {
-    await saveTodoDecision(data)
-    if (account === store.currentAccountId && current === sequence) { closeForm(); await load() }
-  } catch (e) {
-    if (account === store.currentAccountId && current === sequence) handleError(e, { defaultMsg: '保存待办决定失败' })
-  } finally { saving.value = false }
+  const target=editingItem.value,scope=authority.capture(),current=sequence,requested=asOf.value
+  if(saving.value||loading.value||!scope.verified||!scope.writable||!authority.same(editingScope)||editingAsOf!==requested||!target)return
+  const data=decisionData(action,target,requested)
+  const isCurrent=()=>alive&&current===sequence&&authority.same(scope)&&asOf.value===requested
+  saving.value=true
+  try{
+    if(contentChanged.value){
+      try{
+        await ElMessageBox.confirm(
+          `这项待办的内容在你填写期间已经变化。你填的理由：「${data.reason}」。确认这句理由仍适用于变化后的内容才会提交；选择不提交时，理由和表单都保留。`,
+          '待办内容有变化',
+          {confirmButtonText:'仍然适用，提交',cancelButtonText:'先不提交',type:'warning'}
+        )
+      }catch{return}
+    }
+    if(!isCurrent()||editingItem.value!==target||JSON.stringify(data)!==JSON.stringify(decisionData(action,target,requested))){
+      if(alive&&authority.same(scope)&&editing.value===target.key)
+        notice.value='待办内容或填写内容已变化，请重新核对后提交。'
+      return
+    }
+    draftFingerprint.value=data.expected_fingerprint
+    await saveTodoDecision(data,scope.api)
+    if(isCurrent()){closeForm();await load()}
+  }catch(e){
+    if(isCurrent())handleError(e,{defaultMsg:'保存待办决定失败'})
+  }finally{if(alive)saving.value=false}
 }
 useAccountAwareData(load)
 watchEffect(() => {

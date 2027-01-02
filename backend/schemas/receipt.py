@@ -76,3 +76,30 @@ class ReceiptListSummary(BaseModel):
 
 class ReceiptListResponse(PaginatedResponse[ReceiptOut]):
     summary: ReceiptListSummary
+
+
+from .common import OperationResultOut
+
+
+class ReceiptCreateData(BaseModel):
+    """Existing posted receipt facts in the command's public JSON.
+
+    Preserve other receipt fields and legacy replay metadata. The command has
+    already serialized monetary values as JSON numbers; this is readback only.
+    """
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    id: int
+    account_id: int
+    receipt_type: str
+    related_entity_type: str
+    related_entity_id: int
+    receipt_method: str
+    bank_account_id: int | None
+    receipt_date: datetime
+    amount: float
+    idempotency_key: str
+
+
+class ReceiptCreateOut(OperationResultOut):
+    data: ReceiptCreateData

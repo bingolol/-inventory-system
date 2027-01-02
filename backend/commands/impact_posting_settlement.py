@@ -4,9 +4,9 @@ from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile
 
 
 def posting_settlement_permits(db, scope, move_type, journal, keys, *, voucher_slot="voucher"):
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     from engine_receivable import ReceivableEngine, RECONCILABLE_ACCOUNT_TYPES
-    rows, _, _ = JournalEngine(db)._build(move_type, journal)
+    rows, _, _ = JournalLayoutBuilder(db).build(move_type, journal)
     engine = ReceivableEngine(db)
     candidates, new_accounts = {}, {}
     for row in rows:

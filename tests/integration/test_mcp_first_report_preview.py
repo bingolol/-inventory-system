@@ -1,22 +1,18 @@
 """An empty company's first local report and explanation are neither filing nor entries."""
 import asyncio
 
-from helpers import get_account_id, make_headers
+from helpers import make_headers
 from models_finance import Ledger
-from tests.integration.test_report_first_open_blank import _session, facts
+from tests.integration.test_report_first_open_blank import (
+    _legacy_metadata_only_book, _select_book, _session, facts,
+)
 
 
 def test_first_local_report_and_note_use_readonly_prerequisites(client, db, tmp_path):
     code = "fictional-first-local-note"
-    company = client.post(
-        "/api/accounts", headers=make_headers(account_id=get_account_id()),
-        json=dict(name="首日留底模拟账", code=code, type="company",
-                  taxpayer_type="small_scale", urban_tax_rate_tier="county"),
-    )
-    assert company.status_code == 200
-    aid = company.json()["id"]
+    aid, uid = _legacy_metadata_only_book(db, name="首日留底模拟账", code=code)
     headers = make_headers(account_id=aid)
-    assert not db.query(Ledger).filter_by(code=code).first()
+    assert not db.query(Ledger).filter_by(account_uid=uid).first()
     before = facts(db)
     fiscal_fields = ("submission_status", "income_tax_submission_status", "payment_status")
 
@@ -27,7 +23,7 @@ def test_first_local_report_and_note_use_readonly_prerequisites(client, db, tmp_
         async with _session(db, tmp_path) as call:
             ctx = await call("get_connection_context")
             assert ctx["current_account"] is None
-            await call("set_current_account", account_id=aid, instance_id=ctx["identity"]["instance_id"])
+            await _select_book(call, ctx, aid, uid)
             recent = await call("get_financial_report", **june)
             assert recent["account_id"] == aid and not recent["precheck"]["ready"]
             assert any(x["code"] == "ledger_missing" for x in recent["precheck"]["issues"])
@@ -65,7 +61,7 @@ def test_first_local_report_and_note_use_readonly_prerequisites(client, db, tmp_
         async with _session(db, tmp_path) as call:
             ctx = await call("get_connection_context")
             assert ctx["current_account"] is None
-            await call("set_current_account", account_id=aid, instance_id=ctx["identity"]["instance_id"])
+            await _select_book(call, ctx, aid, uid)
             for dry in (True, False):
                 stale = await call("confirm_explanation_draft", **ref, dry_run=dry)
                 mismatches.append((dry, stale.get("error", {}).get("code")))
@@ -95,7 +91,7 @@ def test_first_local_report_and_note_use_readonly_prerequisites(client, db, tmp_
             note, = trace["explanation_drafts"]
             assert note["id"] == done["id"] and note["status"] == "confirmed"
             assert trace["amount"] is None
-            assert not db.query(Ledger).filter_by(code=code).first()
+            assert not db.query(Ledger).filter_by(account_uid=uid).first()
             assert facts(db) == final
         assert mismatches == [
             (True, "REPORT_VERSION_STALE", "REPORT_VERSION_INPUT_INVALID"),

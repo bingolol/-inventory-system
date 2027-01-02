@@ -129,7 +129,8 @@ def _expense_source(**overrides):
 
 
 def _build(db, move_type, source):
-    return JournalEngine(db)._build(move_type, source)
+    from services.journal_layout import JournalLayoutBuilder
+    return JournalLayoutBuilder(db).build(move_type, source)
 
 
 def _codes(lines):
@@ -392,9 +393,9 @@ class TestMutationSelfCheck:
     def test_engine_reads_truth_keys_without_business_default(self):
         import ast
         import inspect
-        from engine_journal import JournalEngine
+        from services.journal_layout import JournalLayoutBuilder
 
-        tree = ast.parse(inspect.getsource(JournalEngine))
+        tree = ast.parse(inspect.getsource(JournalEngine) + "\n" + inspect.getsource(JournalLayoutBuilder))
         offenders = []
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

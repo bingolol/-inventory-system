@@ -8,6 +8,7 @@ commands/reversal_ops 写入）。判定必须回查这张反向单，不能读�
 from typing import Any
 
 from models import Payment, Receipt
+from utils import to_decimal
 
 
 def reversed_ids(db: Any, model, account_id: int, ids) -> set[int]:
@@ -32,3 +33,17 @@ def receipt_is_reversed(db: Any, receipt: Receipt) -> bool:
 def payment_is_reversed(db: Any, payment: Payment) -> bool:
     """这笔付款是否已有对应的冲红反向付款。"""
     return payment.id in reversed_ids(db, Payment, payment.account_id, [payment.id])
+
+
+def original_reversal_business_date(db, *, model, account_id, record_id, date_attr, is_reversed):
+    """红冲命令的入账日期：记回原单日期所在月。
+
+    找不到原单或已冲红时不取日期：原样重试返回首次冲红结果，不因后来月结被拒。
+    """
+    record = db.query(model).filter(
+        model.id == record_id,
+        model.account_id == account_id,
+    ).first()
+    if record is None or to_decimal(record.amount_l1) <= 0 or is_reversed(db, record):
+        return None
+    return getattr(record, date_attr)

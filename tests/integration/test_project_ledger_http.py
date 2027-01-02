@@ -119,7 +119,7 @@ def _seed_product_with_stock(db, quantity=10):
     db.flush()
     InventoryEngine(db).inbound(
         1, product.id, quantity, Decimal("10"), "purchase", 101,
-        move_date=datetime(2026, 6, 1))
+        operator="fixture-stock", move_date=datetime(2026, 6, 1))
     db.commit()
     return product
 
@@ -674,3 +674,69 @@ class TestPersonalAdvanceCollection:
         other = _advance(client, '60.00', '2026-06-12')
         untouched = client.post(f"/api/personal-advances/{other['id']}/reverse", headers=HEADERS)
         assert untouched.status_code == 200, untouched.text
+
+
+def test_reversal_requires_expected_project_even_on_replay(db, client):
+    """真实同账 A/B，错项目不能冲红 A 或冒充 A 的幂等重放。"""
+    project_a = _project(client, f'核对甲-{uuid.uuid4().hex[:6]}')
+    project_b = _project(client, f'核对乙-{uuid.uuid4().hex[:6]}')
+    entry_a = _outsource(client, project_a, '120.00', '2026-06-10')
+    _outsource(client, project_b, '200.00', '2026-06-10')
+    response = client.post('/api/projects/transfers', json={
+        'project_id': project_a, 'transfer_date': '2026-06-30',
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    batch_id = response.json()['entity_id']
+
+    def actual_state():
+        db.expire_all()
+        batch = db.query(models.ProjectCostTransfer).filter_by(
+            account_id=1, id=batch_id).one()
+        lines = db.query(models.ProjectCostTransferItem).filter_by(
+            account_id=1, transfer_id=batch_id).all()
+        original = db.query(AccountMove).filter_by(id=batch.voucher_ref).one()
+        moves = db.query(AccountMove).filter_by(
+            ledger_id=original.ledger_id, source_type=EntityType.PROJECT_TRANSFER.value,
+            source_id=batch_id).order_by(AccountMove.id).all()
+        return (
+            batch.status, batch.project_id, batch.voucher_ref,
+            tuple((item.id, item.project_cost_entry_id, item.amount_l1) for item in lines),
+            tuple((move.id, move.is_reversal, move.reversed_entry_id) for move in moves),
+            _account_balance(db, 1, PRODUCTION_COST),
+        )
+
+    def wrong_project():
+        rejected = client.post('/api/projects/transfers/reverse', json={
+            'transfer_id': batch_id, 'expected_project_id': project_b,
+        }, headers=HEADERS)
+        assert rejected.status_code == 422, rejected.text
+        assert _error(rejected)['code'] == ErrorCode.VALIDATION_ERROR.value
+        assert '当前核对项目不一致' in rejected.text
+
+    before = actual_state()
+    assert before[0] == 'posted'
+    assert before[1] == project_a
+    assert len(before[3]) == 1
+    assert before[3][0][1:] == (entry_a, Decimal('120.00'))
+    assert before[4] == ((before[2], False, None),)
+    wrong_project()
+    assert actual_state() == before
+
+    valid = {'transfer_id': batch_id, 'expected_project_id': project_a}
+    reversed_response = client.post('/api/projects/transfers/reverse', json=valid, headers=HEADERS)
+    assert reversed_response.status_code == 200, reversed_response.text
+    assert reversed_response.json()['data']['project_id'] == project_a
+    after = actual_state()
+    assert after[0] == 'reversed'
+    assert after[1:4] == before[1:4]
+    assert len(after[4]) == 2
+    assert after[4][0] == before[4][0]
+    assert after[4][1][1:] == (True, before[2])
+    assert after[5] - before[5] == Decimal('120.00')
+    wrong_project()
+    assert actual_state() == after
+    replay = client.post('/api/projects/transfers/reverse', json=valid, headers=HEADERS)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['data']['idempotent_replay'] is True
+    assert replay.json()['entity_id'] == batch_id
+    assert actual_state() == after

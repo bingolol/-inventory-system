@@ -17,9 +17,10 @@ from mcp import types
 
 import enums
 import models
-from commands.confirmation import IRREVERSIBLE_COMMANDS, pending_command_store
+from commands.confirmation import IRREVERSIBLE_COMMANDS
 from errors import BusinessError, ErrorCode
-from helpers import get_account_id
+from helpers import get_account_id, make_headers
+from tests.integration.test_cash_entry_parity import authenticated_cash_mcp  # noqa: F401
 
 ERROR_KEYS = {"code", "message", "action", "action_data", "data", "ai_instruction"}
 
@@ -37,16 +38,64 @@ def _no_auto_confirm():
 
 
 @pytest.fixture
-def mcp(client, fresh_tables, db):
-    from mcp_server import account_context, tools
+def mcp(client, authenticated_cash_mcp, db):
+    from mcp_server import tools
 
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                               "instance_id": identity["instance_id"]})
-    try:
-        yield tools, db
-    finally:
-        account_context._current_account_id = 0
+    # Reuse the actual isolated host login. Its per-case login counter starts
+    # empty for each freshly installed synthetic database; auth is not bypassed.
+    assert tools.get_connection_context({})["current_account"] is None
+    _select_book(tools, get_account_id())
+    yield tools, db
+
+
+def _select_book(tools, aid):
+    context = tools.get_connection_context({})
+    book = next(row for row in context["accounts"] if row["id"] == aid)
+    selected = tools.set_current_account({
+        "account_id": aid,
+        "instance_id": context["identity"]["instance_id"],
+        "ledger_uid": book["ledger_uid"],
+    })
+    assert selected["current_account"]["ledger_uid"] == book["ledger_uid"]
+    assert selected["current_account"]["id"] == aid
+    return book
+
+
+@pytest.fixture
+def approve_card(client, mcp):
+    """Human approval goes through the production HTTP authority and scoped card API."""
+    tools, _ = mcp
+    import os
+
+    def approve(token):
+        context = tools.get_connection_context({})
+        book = context["current_account"]
+        assert book is not None
+        headers = {
+            **make_headers(account_id=book["id"]),
+            "Authorization": "Bearer " + os.environ["INVENTORY_MCP_ACCESS_TOKEN"],
+            "X-Ledger-UID": book["ledger_uid"],
+        }
+        response = client.post(f"/api/confirm/{token}", headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "approved"
+        return True
+
+    return approve
+
+
+def _other_book(client, tools):
+    """Create a real second, authorized company ledger and select its discovered UID."""
+    response = client.post("/api/accounts", headers=make_headers(account_id=get_account_id()), json={
+        "name": "另一个账本", "type": "company", "code": "proto-other",
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+    })
+    assert response.status_code == 200, response.text
+    other = response.json()
+    assert other["id"] != get_account_id()
+    selected = _select_book(tools, other["id"])
+    assert selected["ledger_uid"] == other["ledger_uid"]
+    return selected
 
 
 def _call(name, arguments):
@@ -77,7 +126,7 @@ class Test确认令牌走协议层:
         db.expire_all()
         return db.query(models.Product).filter(models.Product.sku == sku).first().id
 
-    def test_已批准的不可逆工具带令牌重试能真正执行(self, mcp):
+    def test_已批准的不可逆工具带令牌重试能真正执行(self, mcp, approve_card):
         """delete_product 的契约禁止额外字段：令牌必须能穿过协议层到达工具。"""
         tools, db = mcp
         tools.add_product({"name": "协议层样例", "sku": "PROTO-01", "category": "商品",
@@ -91,7 +140,7 @@ class Test确认令牌走协议层:
         token = _payload(first)["confirm_token"]
         assert _payload(first)["status"] == "pending_confirmation"
 
-        assert pending_command_store.approve(token) is True
+        assert approve_card(token) is True
         done = _call("delete_product", {"product_id": product_id, "confirm_token": token})
         assert done.isError is False, done
         assert _payload(done)["ok"] is True
@@ -197,6 +246,252 @@ def _bare_command(cls):
     return cls(account_id=1, operator="ai", **values)
 
 
+def _summary_business_rows(db):
+    """Physical source rows; creating a confirmation card must not post business."""
+    from models_finance import AccountMove, AccountMoveLine
+    models_to_check = (models.Product, models.Inventory, models.StockMove, models.SaleOrder,
+                       models.SaleItem, models.Invoice, models.InvoiceItem,
+                       models.BankTransaction, models.Receipt, models.Payment,
+                       AccountMove, AccountMoveLine, models.OperationLog)
+    db.expire_all()
+    return tuple(sorted(map(repr, db.execute(model.__table__.select()).all()))
+                 for model in models_to_check)
+
+
+def _actual_summary_case(name, mcp, client, approve, check_final_card=None):
+    from factories import api_create_product, api_create_customer
+    from os import environ
+    tools, db = mcp
+    aid = get_account_id()
+    book = tools.get_connection_context({})["current_account"]
+    headers = {**make_headers(account_id=aid),
+               "Authorization": "Bearer " + environ["INVENTORY_MCP_ACCESS_TOKEN"],
+               "X-Ledger-UID": book["ledger_uid"]}
+
+    def post(path, payload):
+        response = client.post(path, headers=headers, json=payload)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def card(tool, args):
+        before = _summary_business_rows(db)
+        result = _call(tool, args)
+        assert result.isError is False, result
+        pending = _payload(result)
+        assert pending["status"] == "pending_confirmation", pending
+        assert _summary_business_rows(db) == before
+        return pending
+
+    if name in ("AdjustInventory", "ApproveInventoryAdjustment", "ReverseInventoryAdjustment"):
+        product_id, _ = api_create_product(client, headers, track_inventory=True)
+        # Start from real opening inventory, not a fabricated existing balance.
+        post("/api/opening-balances", {
+            "date": "2026-06-01", "cash_balance": "0", "bank_balance": "0",
+            "accounts_receivable": "0", "inventory_value": "300.00",
+            "fixed_assets_original": "0", "accumulated_depreciation": "0",
+            "intangible_assets_original": "0", "accumulated_amortization": "0",
+            "accounts_payable": "0", "tax_payable": "0", "long_term_borrowings": "0",
+            "paid_in_capital": "300.00", "retained_earnings": "0", "force": False,
+            "items": [{"product_id": product_id, "quantity": 10, "unit_cost": "30.00"}],
+        })
+        args = {"product_id": product_id, "quantity": 8, "adjust_date": "2026-06-15",
+                "reason": "实盘短少两件", "idempotency_key": "proto-summary-adjust", "gain_account_code": "6601"}
+        pending = card("adjust_inventory", args)
+        if name == "AdjustInventory":
+            assert "2026-06-15" in pending["summary"] and "60.00" in pending["summary"]
+            return pending["summary"], (product_id,)
+        token = pending["confirm_token"]
+        assert approve(token)
+        result = _call("adjust_inventory", {**args, "confirm_token": token})
+        assert result.isError is False, result
+        adj_id = _payload(result)["adjustment_id"]
+        if name == "ApproveInventoryAdjustment":
+            tool = "approve_inventory_adjustment"
+            final_args = {
+                "product_id": product_id, "adj_id": adj_id, "disposition": "management",
+                "approve_date": "2026-06-30", "gain_account_code": "6601",
+            }
+            pending = card(tool, final_args)
+            assert "2026-06-30" in pending["summary"] and "60.00" in pending["summary"]
+        else:
+            tool = "reverse_inventory_adjustment"
+            final_args = {
+                "product_id": product_id, "adj_id": adj_id, "reason": "合成原盘点差异复核",
+            }
+            pending = card(tool, final_args)
+            assert "2026-06-15" in pending["summary"]
+        if check_final_card is not None:
+            check_final_card(tool, final_args, pending)
+        return pending["summary"], (product_id, adj_id)
+
+    # One real unpaid service sale. The order has an actual party, amount, and journal.
+    product_id, _ = api_create_product(client, headers, track_inventory=False, category="服务")
+    customer_id, _ = api_create_customer(client, headers, name="协议摘要客户")
+    if name in ("CancelOrder", "ReturnOrder"):
+        posted = post("/api/sales/no-invoice", {
+            "customer_id": customer_id, "business_date": "2026-06-03",
+            "items": [{"product_id": product_id, "quantity": 2, "gross_unit_price": "101.00"}],
+            "payment_status": "unpaid", "idempotency_key": "proto-summary-sale",
+        })
+        order_id = posted["data"]["sale_id"]
+        if name == "CancelOrder":
+            pending = card("cancel_sale_order", {"order_id": order_id})
+            assert "2026-06-03" in pending["summary"] and "202.00" in pending["summary"]
+            return pending["summary"], (order_id,)
+        pending = card("return_sale_order", {
+            "order_id": order_id, "return_date": "2026-06-05", "reason": "实际退一件",
+            "idempotency_key": "proto-summary-return", "items": [{"product_id": product_id, "quantity": 1}],
+        })
+        assert "2026-06-05" in pending["summary"] and "×1" in pending["summary"]
+        return pending["summary"], (order_id, product_id)
+
+    assert name == "ReverseInvoice"
+    common = {"direction": "out", "invoice_type": "ordinary", "certification_status": "n_a",
+              "counterparty_name": "协议摘要客户", "seller_name": "合成账本",
+              "buyer_name": "协议摘要客户", "partner_id": customer_id}
+    post("/api/invoices/quick", {
+        **common, "invoice_no": "PROTO-SUMMARY-BLUE", "issue_date": "2026-06-03",
+        "business_date": "2026-06-03", "is_red_invoice": False, "sale_order_action": "auto_create",
+        "amount_with_tax": "101.00", "tax_amount": "1.00", "tax_rate": "0.01",
+        "items": [{"product_id": product_id, "quantity": 1, "unit_price": "100.00",
+                   "tax_rate": "0.01", "tax_amount": "1.00", "amount_with_tax": "101.00"}],
+    })
+    db.expire_all()
+    blue = db.query(models.Invoice).filter_by(account_id=aid, invoice_no="PROTO-SUMMARY-BLUE").one()
+    line = blue.items[0]
+    post("/api/invoices/quick", {
+        **common, "invoice_no": "PROTO-SUMMARY-RED", "issue_date": "2026-06-03",
+        "is_red_invoice": True, "related_original_invoice_id": blue.id,
+        "change_type": "return", "change_date": "2026-06-03",
+        "amount_without_tax": "-100.00", "amount_with_tax": "-101.00", "tax_amount": "-1.00",
+        "tax_rate": "0.01",
+        "items": [{"product_id": product_id, "quantity": 1, "unit_price": "100.00",
+                   "tax_rate": "0.01", "amount_without_tax": "-100.00", "tax_amount": "-1.00",
+                   "amount_with_tax": "-101.00", "original_invoice_item_id": line.id}],
+    })
+    db.expire_all()
+    red = db.query(models.Invoice).filter_by(account_id=aid, invoice_no="PROTO-SUMMARY-RED").one()
+    final_args = {"invoice_id": blue.id, "red_invoice_id": red.id, "reason": "同日真实红票"}
+    pending = card("reverse_invoice", final_args)
+    assert "PROTO-SUMMARY-BLUE" in pending["summary"] and "PROTO-SUMMARY-RED" in pending["summary"]
+    assert "2026-06-03" in pending["summary"] and "-101.00" in pending["summary"]
+    if check_final_card is not None:
+        check_final_card("reverse_invoice", final_args, pending)
+    return pending["summary"], (blue.id, red.id)
+
+
+
+@pytest.mark.parametrize("name", ["ApproveInventoryAdjustment", "ReverseInventoryAdjustment", "ReverseInvoice"])
+@pytest.mark.parametrize("close_after_approval", [False, True], ids=["real_write", "closed_after_approval"])
+def test_preconfirmation_does_not_hold_business_write_lock(
+        name, close_after_approval, mcp, client, approve_card, monkeypatch):
+    """A real pending card must coexist with an independent SQLite writer;
+    only the approved, revalidated command may post or reverse business facts.
+    """
+    from datetime import date
+    from sqlalchemy import event
+    from database import get_engine
+    from models_finance import Ledger, AccountMove
+    from services.accounting_periods import mark_period_closed
+    from services import inventory_adjustment_source as adjustment_source
+    from operation_result import EntityType
+
+    tools, db = mcp
+
+    def verify(tool, args, pending):
+        selected = tools.get_connection_context({})["current_account"]
+        token = pending["confirm_token"]
+        prior = _summary_business_rows(db)
+        listing = tools.get_pending_confirmations({})["pending"]
+        assert any(card["confirm_token"] == token and not card["approved"] for card in listing)
+
+        # A host without a real token cannot obtain a write card or touch the original.
+        with monkeypatch.context() as anonymous:
+            anonymous.delenv("INVENTORY_MCP_ACCESS_TOKEN")
+            refused = _call(tool, args)
+            assert refused.isError and _payload(refused)["error"]["code"] == "AUTH_REQUIRED"
+        assert _summary_business_rows(db) == prior
+
+        # Even an authorized user selecting the wrong book must not read/use
+        # these original IDs. Select the intended book again explicitly.
+        db.rollback()
+        _other_book(client, tools)
+        wrong_book_before = _summary_business_rows(db)
+        refused = _call(tool, args)
+        assert refused.isError and "confirm_token" not in _payload(refused)
+        assert _payload(refused)["error"]["code"] in {"INVOICE_NOT_FOUND", "VALIDATION_ERROR", "PRODUCT_NOT_FOUND"}
+        assert _summary_business_rows(db) == wrong_book_before
+        _select_book(tools, selected["id"])
+        db.rollback()
+        assert approve_card(token)
+        before = _summary_business_rows(db)
+        assert any(card["confirm_token"] == token and card["approved"]
+                   for card in tools.get_pending_confirmations({})["pending"])
+
+        ledger = db.query(Ledger).filter_by(account_uid=selected["ledger_uid"]).one()
+        ledger_id = ledger.id
+        if close_after_approval:
+            # Synthetic independent month-close fact, not an authorization bypass;
+            # the live approved request must freshly enforce it and preserve all business rows.
+            mark_period_closed(db, ledger_id, "2026-06")
+            db.commit()
+
+        statements = []
+        engine = get_engine()
+        def observe(connection, cursor, statement, parameters, context, executemany):
+            if statement.strip().upper() == "BEGIN IMMEDIATE":
+                statements.append("locked")
+        event.listen(engine, "before_cursor_execute", observe)
+        try:
+            result = _call(tool, {**args, "confirm_token": token})
+        finally:
+            event.remove(engine, "before_cursor_execute", observe)
+        if close_after_approval:
+            assert result.isError and _payload(result)["error"]["code"] == "PERIOD_CLOSED", result
+            assert _summary_business_rows(db) == before
+            return
+        assert result.isError is False and _payload(result)["ok"] is True, result
+        assert statements, "正式执行必须仍用上一层实际 BEGIN IMMEDIATE 写锁"
+        db.expire_all()
+        if tool == "reverse_invoice":
+            blue = db.get(models.Invoice, args["invoice_id"])
+            red = db.get(models.Invoice, args["red_invoice_id"])
+            assert blue.is_reversed and red.booked_date_l1 == date(2026, 6, 3)
+            moves = db.query(AccountMove).filter_by(
+                ledger_id=ledger_id, source_type=EntityType.INVOICE.value,
+                source_id=red.id, state="posted").all()
+            assert len(moves) == 1
+            assert sum((line.debit_l2 for line in moves[0].line_ids), Decimal(0)) == Decimal("101.00")
+            assert sum((line.credit_l2 for line in moves[0].line_ids), Decimal(0)) == Decimal("101.00")
+        else:
+            actual = db.query(models.Inventory).filter_by(
+                account_id=selected["id"], product_id=args["product_id"]).one()
+            original = db.query(models.StockMove).filter_by(
+                account_id=selected["id"], product_id=args["product_id"],
+                source_type=adjustment_source.SOURCE, source_id=args["adj_id"]).one()
+            orig_move = db.query(AccountMove).filter_by(
+                ledger_id=ledger_id, source_type=adjustment_source.SOURCE,
+                source_id=args["adj_id"], is_reversal=False).one()
+            assert original.quantity_l1 == -2 and original.total_cost_l2 == Decimal("60.00")
+            if tool == "approve_inventory_adjustment":
+                approval = db.query(AccountMove).filter_by(
+                    ledger_id=ledger_id, source_type=adjustment_source.APPROVAL,
+                    source_id=args["adj_id"], is_reversal=False, state="posted").one()
+                assert approval.date_l1 == date(2026, 6, 30)
+                assert actual.quantity_l4 == 8
+            else:
+                mirror = db.query(models.StockMove).filter_by(
+                    account_id=selected["id"], source_type=adjustment_source.SOURCE + "_reversal",
+                    source_id=args["adj_id"]).one()
+                reversal = db.query(AccountMove).filter_by(
+                    ledger_id=ledger_id, reversed_entry_id=orig_move.id, is_reversal=True).one()
+                assert mirror.quantity_l1 == 2 and mirror.total_cost_l2 == Decimal("60.00")
+                assert reversal.date_l1 == orig_move.date_l1 and actual.quantity_l4 == 10
+        assert _summary_business_rows(db) != before
+
+    _actual_summary_case(name, mcp, client, approve_card, check_final_card=verify)
+
+
 class Test待确认摘要与清单:
     def test_摘要带出对象名称金额日期(self, mcp):
         tools, _ = mcp
@@ -210,8 +505,8 @@ class Test待确认摘要与清单:
         assert "get_pending_confirmations" in pending["ai_instruction"]
 
     @pytest.mark.parametrize("name", sorted(IRREVERSIBLE_COMMANDS))
-    def test_每条不可逆命令的摘要都取得到编号(self, name):
-        """模板里的字段必须真的在命令上，否则界面只会显示「红冲发票 #?」。"""
+    def test_每条不可逆命令的摘要都取得到编号(self, name, request):
+        """Static templates render fixture IDs; facts-dependent cards must read real source records."""
         import commands  # noqa: F401  导入即完成命令注册
         from commands.base import _registry
         from commands.confirmation import declaration_for
@@ -221,32 +516,61 @@ class Test待确认摘要与清单:
         if name == "ReverseProjectCostTransfer":
             cmd.data = SimpleNamespace(transfer_id=7)
 
-        summary = declaration_for(cmd).summary
+        dynamic = {"AdjustInventory", "ApproveInventoryAdjustment", "ReverseInventoryAdjustment",
+                   "CancelOrder", "ReturnOrder", "ReverseInvoice"}
+        if name in dynamic:
+            summary, expected_ids = _actual_summary_case(
+                name, request.getfixturevalue("mcp"), request.getfixturevalue("client"),
+                request.getfixturevalue("approve_card"),
+            )
+            assert "?" not in summary, summary
+            assert all(f"#{identity}" in summary for identity in expected_ids), summary
+        else:
+            summary = declaration_for(cmd).summary
+            assert "?" not in summary, summary
+            assert "7" in summary or name == "SwitchTaxpayerType", summary
 
-        assert "?" not in summary, summary
-        assert "7" in summary or name == "SwitchTaxpayerType", summary
-
-    def test_有效期半小时且过期记录会被清掉(self, client, fresh_tables, db):
+    def test_有效期半小时且过期记录会被清掉(self, mcp, client):
         from sqlalchemy import text
-
         from commands import confirmation
+        from os import environ
 
+        tools, db = mcp
         assert confirmation.TOKEN_TTL == 30 * 60
-        stale = confirmation.PendingCommand(
-            token="f" * 32, command_name="ReverseExpense", summary="过期项",
-            account_id=get_account_id(), operator="ai")
+        tools.add_product({"name": "过期确认样例", "sku": "PROTO-STALE", "category": "商品",
+                           "unit": "个", "track_inventory": False})
+        product = db.query(models.Product).filter_by(sku="PROTO-STALE").one()
+        first = _payload(_call("delete_product", {"product_id": product.id}))
+        token = first["confirm_token"]
+        stale = confirmation.pending_command_store.get(token)
+        assert stale is not None and not stale.approved
         stale.created_at = time.time() - confirmation.TOKEN_TTL - 1
-        confirmation.pending_command_store.put(stale)
+        confirmation.pending_command_store.put(stale)  # isolated historical card age only
 
-        listing = confirmation.pending_command_store.list_pending()
+        book = tools.get_connection_context({})["current_account"]
+        headers = {**make_headers(account_id=book["id"]),
+                   "Authorization": "Bearer " + environ["INVENTORY_MCP_ACCESS_TOKEN"],
+                   "X-Ledger-UID": book["ledger_uid"]}
 
-        assert all(row["token"] != stale.token for row in listing)
-        db.expire_all()
-        assert db.execute(text(
-            "SELECT COUNT(*) FROM pending_command_confirms WHERE token = :t"),
-            {"t": stale.token}).scalar() == 0
+        def physical_count():
+            db.expire_all()
+            return db.execute(text(
+                "SELECT COUNT(*) FROM pending_command_confirms WHERE token = :t"),
+                {"t": token}).scalar()
 
-    def test_AI能查到用户是否已在界面确认(self, mcp):
+        assert physical_count() == 1
+        listing = _payload(_call("get_pending_confirmations", {}))["pending"]
+        assert all(row["confirm_token"] != token for row in listing)
+        assert client.get(f"/api/confirm/{token}/status", headers=headers).json()["status"] == "not_found"
+        assert client.post(f"/api/confirm/{token}", headers=headers).status_code == 404
+        assert physical_count() == 1  # read API does not mutate expired records
+        assert db.get(models.Product, product.id) is not None
+        # Physical cleanup is an explicit maintenance operation, not a GET side effect.
+        db.rollback()
+        confirmation.pending_command_store.purge_expired()
+        assert physical_count() == 0
+
+    def test_AI能查到用户是否已在界面确认(self, mcp, approve_card):
         tools, _ = mcp
         expense_id = _create_expense(tools)
         token = _payload(_call("reverse_expense", {"expense_id": expense_id}))["confirm_token"]
@@ -258,20 +582,15 @@ class Test待确认摘要与清单:
         assert listed()["approved"] is False
         assert listed()["seconds_left"] > 29 * 60
 
-        assert pending_command_store.approve(token) is True
+        assert approve_card(token) is True
         assert listed()["approved"] is True
 
-    def test_别的账本的待确认不外泄(self, mcp):
-        from tests.factories import ensure_default_account
+    def test_别的账本的待确认不外泄(self, mcp, client):
 
         tools, db = mcp
         expense_id = _create_expense(tools)
         _call("reverse_expense", {"expense_id": expense_id})
-        ensure_default_account(db, account_id=2, name="另一个账本", code="proto-other")
-        db.commit()
-
-        tools.set_current_account({"account_id": 2, "instance_id":
-                                   tools.get_connection_context({})["identity"]["instance_id"]})
+        _other_book(client, tools)
 
         assert _payload(_call("get_pending_confirmations", {}))["pending"] == []
 
@@ -500,10 +819,10 @@ class Test收件草稿清理:
         db.refresh(row)
         return row.id
 
-    def _approved_call(self, name, arguments):
+    def _approved_call(self, name, arguments, approve_card):
         """不可逆工具：先拿令牌、由用户批准，再带令牌重试。"""
         token = _payload(_call(name, arguments))["confirm_token"]
-        assert pending_command_store.approve(token) is True
+        assert approve_card(token) is True
         return _call(name, {**arguments, "confirm_token": token})
 
     def test_update_cannot_create_second_normalized_number(self, mcp):
@@ -527,14 +846,14 @@ class Test收件草稿清理:
         assert _payload(_call("get_recording_status", {"intake_id": first}))["status"] == "draft"
         assert db.query(models.IntakeBusiness).count() == 0
 
-    def test_待补全草稿删得掉且不动总账(self, mcp):
+    def test_待补全草稿删得掉且不动总账(self, mcp, approve_card):
         from models_finance import AccountMove
 
         tools, db = mcp
         intake_id = self._draft(db, invoice_no="CLEAN-0001")
         moves_before = db.query(AccountMove).count()
 
-        done = self._approved_call("delete_invoice_intake", {"intake_id": intake_id})
+        done = self._approved_call("delete_invoice_intake", {"intake_id": intake_id}, approve_card)
         assert done.isError is False, done
         assert _payload(done)["ok"] is True
 
@@ -543,12 +862,12 @@ class Test收件草稿清理:
             models.InvoiceIntake.id == intake_id).first() is None
         assert db.query(AccountMove).count() == moves_before, "删草稿不该产生或删除凭证"
 
-    def test_已入账草稿删不掉(self, mcp):
+    def test_已入账草稿删不掉(self, mcp, approve_card):
         """已入账是业务事实，撤销只能冲红发票，不能靠删草稿。"""
         tools, db = mcp
         intake_id = self._draft(db, status="posted", invoice_no="CLEAN-0002")
 
-        refused = self._approved_call("delete_invoice_intake", {"intake_id": intake_id})
+        refused = self._approved_call("delete_invoice_intake", {"intake_id": intake_id}, approve_card)
 
         assert refused.isError is True, refused
         assert _payload(refused)["error"]["code"] == ErrorCode.INTAKE_BUSINESS_LOCKED.value
@@ -557,15 +876,16 @@ class Test收件草稿清理:
             models.InvoiceIntake.id == intake_id).first() is not None
 
     def test_编号不存在给结构化错误(self, mcp):
-        """编造编号不静默成功：确认闸先拦一次，批准后由命令层判「没有这张草稿」。
-
-        存在性判据只在命令层（与网页 DELETE 同一处），工具不另写一份。
-        """
+        """A missing source must be refused before a card can ask the user to approve it."""
         tools, db = mcp
-        refused = self._approved_call("delete_invoice_intake", {"intake_id": 987654321})
-
+        before = tools.get_pending_confirmations({})["pending"]
+        source_rows = _summary_business_rows(db)
+        refused = _call("delete_invoice_intake", {"intake_id": 987654321})
         assert refused.isError is True, refused
         assert _payload(refused)["error"]["code"] == ErrorCode.INTAKE_NOT_FOUND.value
+        assert "confirm_token" not in _payload(refused)
+        assert tools.get_pending_confirmations({})["pending"] == before
+        assert _summary_business_rows(db) == source_rows
 
 
 @pytest.mark.parametrize("value", [None, 0, "false", [], {}])
@@ -689,25 +1009,44 @@ def test_echo_preview_lists_missing_fields_and_discloses_scope(mcp):
     args = {"dry_run": True, "name": "预演商品", "sku": "TEST-PREVIEW",
             "unit": "个", "category": "商品", "track_inventory": False}
     preview = _payload(_call("add_product", args))
-    assert preview["dry_run"] and preview["preview_scope"] == "parameters_only"
-    assert "未执行" in preview["message"]
+    assert preview["dry_run"] and preview["preview_scope"] == "master_data"
+    assert "全批预演回滚" in preview["message"] and "未建档" in preview["message"]
     assert not _payload(_call("list_products", {}))["products"]
 
 
-def test_missing_ledger_is_not_zero_journals(mcp):
+def test_missing_ledger_is_not_zero_journals(mcp, client):
+    from models_finance import Ledger, LedgerAccount, LedgerAccountBalance, AccountMove
+
     tools, db = mcp
-    account = models.Account(name="无账簿", type="company", code="no-ledger-mcp",
-                             taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3="city")
-    db.add(account)
-    db.commit()
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": account.id, "instance_id": identity["instance_id"]})
+    book = _other_book(client, tools)
+    ledger = db.query(Ledger).filter_by(account_uid=book["ledger_uid"]).one()
+    chart = db.query(LedgerAccount).filter_by(ledger_id=ledger.id).all()
+    balances = db.query(LedgerAccountBalance).filter(
+        LedgerAccountBalance.ledger_account_id.in_([row.id for row in chart])).all()
+    assert chart and balances
+    assert db.query(AccountMove).filter_by(ledger_id=ledger.id).count() == 0
+    normal = _call("list_journal_entries", {})
+    assert not normal.isError and _payload(normal)["total"] == 0
+
+    # New accounts have a real chart. Missing GL is a historical read-only case,
+    # represented only by an independent copied fixture; never alter the real source.
+    source_bind = db.bind
+    source_rows = _summary_business_rows(db)
+    chart_ids = tuple(row.id for row in chart)
+    ledger_id = ledger.id
+    db.load_history(*[(row, None) for row in [*balances, *chart, ledger]])
+    assert db.query(Ledger).filter_by(account_uid=book["ledger_uid"]).count() == 0
     result = _call("list_journal_entries", {})
     assert result.isError
     assert _payload(result)["error"]["code"] == "LEDGER_NOT_INITIALIZED"
+    assert _summary_business_rows(db) == source_rows
+    with source_bind.connect() as connection:
+        assert connection.execute(Ledger.__table__.select().where(Ledger.id == ledger_id)).one()
+        assert len(connection.execute(LedgerAccount.__table__.select().where(
+            LedgerAccount.id.in_(chart_ids))).all()) == len(chart_ids)
 
 
-def test_preview_targets_exact_expense_even_if_another_one_arrives(mcp):
+def test_preview_targets_exact_expense_even_if_another_one_arrives(mcp, approve_card):
     tools, _ = mcp
     first = _create_expense(tools)
     preview = _payload(_call("undo_last_operation", {"dry_run": True}))
@@ -717,7 +1056,7 @@ def test_preview_targets_exact_expense_even_if_another_one_arrives(mcp):
     assert action == {"tool": "reverse_expense", "arguments": {"expense_id": first}}
     pending = _payload(_call(action["tool"], action["arguments"]))
     assert pending["status"] == "pending_confirmation"
-    assert pending_command_store.approve(pending["confirm_token"])
+    assert approve_card(pending["confirm_token"])
     done = _call(action["tool"], dict(action["arguments"], confirm_token=pending["confirm_token"]))
     assert not done.isError
     assert {e["id"]: e["is_reversed"] for e in tools.list_expenses({})["expenses"]} == {
@@ -767,8 +1106,7 @@ def test_recording_status_needs_one_exact_key(mcp, args):
     assert _payload(result)["error"]["code"] in ("VALIDATION_ERROR", "INTAKE_INVALID_REFERENCE")
 
 
-def test_recording_status_tracks_reversal_and_isolates_accounts(mcp):
-    from tests.factories import ensure_default_account
+def test_recording_status_tracks_reversal_and_isolates_accounts(mcp, client, approve_card):
 
     tools, db = mcp
     key = {"request_id": "reconnect"}
@@ -778,13 +1116,11 @@ def test_recording_status_tracks_reversal_and_isolates_accounts(mcp):
     assert status["status"] == "recorded" and status["amount"] == 100 and status["expense_id"] == expense_id
     initial = _payload(_call("reverse_expense", {"expense_id": expense_id}))
     assert _payload(_call("get_recording_status", key))["status"] == "recorded"
-    assert pending_command_store.approve(initial["confirm_token"])
+    assert approve_card(initial["confirm_token"])
     assert not _call("reverse_expense", {"expense_id": expense_id, "confirm_token": initial["confirm_token"]}).isError
     assert _payload(_call("get_recording_status", key))["status"] == "reversed"
     draft = Test收件草稿清理()._draft(db, invoice_no="ABC-OTHER")
-    ensure_default_account(db, account_id=2, name="另一个账本", code="proto-other")
-    db.commit()
-    tools.set_current_account({"account_id": 2, "instance_id": tools.get_connection_context({})["identity"]["instance_id"]})
+    _other_book(client, tools)
     for args in (key, {"intake_id": draft}, {"invoice_no": "ABC-OTHER"}):
         assert _payload(_call("get_recording_status", args))["status"] == "not_found"
 

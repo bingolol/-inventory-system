@@ -1,5 +1,6 @@
 """独立核对的金额/单据视图与明细项构造（从 independent_reconciliation 拆出）。"""
 from __future__ import annotations
+from utils.date_text import iso_date as _iso_date
 
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -12,8 +13,11 @@ from enums import (
     RECONCILIATION_DIRECTION_LABELS,
     RelatedDocumentKind,
 )
+from errors import BusinessError, ErrorCode
 from operation_result import EntityType
-from services.reconciliation_types import ReconciliationItem
+from services.reconciliation_types import (
+    ReconciliationItem, STATUS_DIFFERENCES, STATUS_NEEDS_REVIEW, STATUS_PASSED,
+)
 from utils import Q2, to_decimal
 from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 
@@ -57,14 +61,6 @@ def _fmt_qty(value) -> Optional[str]:
     return str(q)
 
 
-def _iso_date(value) -> Optional[str]:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date().isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    return str(value)[:10]
 
 
 def _as_datetime(value) -> Optional[datetime]:
@@ -152,12 +148,15 @@ def _make_item(
     basis: str,
     handling_entry: dict,
     key_suffix: str = "",
-    status: str = ITEM_DIFFERENCE,
+    status: str,
     missing_actual: bool = False,
     notes: Optional[list] = None,
     actual_display: Optional[str] = None,
     evidence_identity: str,
 ) -> ReconciliationItem:
+    if status not in (ITEM_DIFFERENCE, ITEM_PENDING):
+        raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,
+                            data={"details": "独立核对明细必须有明确的已证实差异或待核状态"})
     if actual_display is None:
         actual_display = actual_value if actual_value is not None else "未找到"
     key = _object_key(
@@ -193,9 +192,9 @@ def _make_item(
     }
 
 
-def _independent_item(**kwargs) -> ReconciliationItem:
+def _independent_item(*, status: str, **kwargs) -> ReconciliationItem:
     """本模块产出的明细项是跨源独立证据（独立核对）；其他证据身份必须显式声明。"""
-    return _make_item(evidence_identity="independent", **kwargs)
+    return _make_item(evidence_identity="independent", status=status, **kwargs)
 
 
 def _difference_item(
@@ -213,6 +212,7 @@ def _difference_item(
         if expected == 0:
             return None
         return _make_item(
+            status=ITEM_DIFFERENCE,
             expected_value=fmt(expected),
             actual_value=None,
             actual_display="未找到",
@@ -226,6 +226,7 @@ def _difference_item(
         return None
     delta = actual - expected
     return _make_item(
+        status=ITEM_DIFFERENCE,
         expected_value=fmt(expected),
         actual_value=fmt(actual),
         difference_amount=fmt(abs(delta)),
@@ -388,3 +389,52 @@ def _voucher_view(move, lines: list, account_codes: dict) -> dict:
             for line in lines if account_codes.get(line.ledger_account_id)
         }),
     }
+
+
+def _section_status(items: list) -> str:
+    if any(item["status"] == ITEM_DIFFERENCE for item in items):
+        return STATUS_DIFFERENCES
+    if any(item["status"] == ITEM_PENDING for item in items):
+        return STATUS_NEEDS_REVIEW
+    return STATUS_PASSED
+
+
+def _item_summary(items: list) -> dict:
+    differences = sum(1 for item in items if item["status"] == ITEM_DIFFERENCE)
+    pending = sum(1 for item in items if item["status"] == ITEM_PENDING)
+    return {
+        "total": len(items),
+        "differences": differences,
+        "pending": pending,
+    }
+
+
+ADVANCER_PARTNER_TYPE = "advancer"
+
+PARTNER_TYPE_LABELS = {
+    ADVANCER_PARTNER_TYPE: "垫付人",
+    EntityType.SUPPLIER.value: "供应商",
+    EntityType.CUSTOMER.value: "客户",
+}
+
+
+def _order_lines_view(items, products) -> list:
+    lines = []
+    for item in items:
+        product = products.get(item.product_id)
+        lines.append({
+            "product_id": item.product_id,
+            "product_name": product.name if product else None,
+            "quantity": _fmt_qty(item.quantity_l1),
+            "unit_price": _format_money(item.unit_price_l1),
+            "total_price": _format_money(item.total_price_l1),
+        })
+    return lines
+
+def _partner_label(partner_type: Optional[str], partner_id) -> str:
+    if not partner_type:
+        return "未挂往来对象"
+    label = PARTNER_TYPE_LABELS.get(partner_type, partner_type)
+    if partner_id:
+        return f"{label} #{partner_id}"
+    return label

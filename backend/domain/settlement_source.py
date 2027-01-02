@@ -12,6 +12,12 @@ CONFIRMED = "confirmed"
 UNKNOWN = "unknown"
 CONFLICT = "conflict"
 
+# 核销确认方案的依据标识由领域层统一；预演和独立核对共用同一口径。
+BASIS_LINKED_SALE_ORDER = "linked_sale_order"
+BASIS_SAME_CUSTOMER_SAME_AMOUNT = "same_customer_same_amount"
+BASIS_SINGLE_CANDIDATE = "single_candidate"
+BASIS_BUSINESS_DATE_FIFO = "business_date_fifo"
+
 
 def strict_document_ref(kind, entity_id) -> SourceRef | None:
     """真实单据主键是正整数，不将文本、布尔或报表定位符当成实体 ID。"""

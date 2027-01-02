@@ -69,9 +69,21 @@ def test_bank_mismatch_on_legacy_same_key_conflicts_without_a_new_write(client, 
         assert rejected["data"]["receipt_id"] == receipt_id
         assert rejected["data"]["original_bank_account_id"] == original_bank
     same = {**request, "bank_account_id": original_bank}
-    assert _receipt_call(same, True)["receipt_id"] == receipt_id
-    assert _receipt_call(same, False)["result"]["_idempotent"]
+    for dry_run in (True, False):
+        # The stopped private-collection row was never backed by a real
+        # bank/GL original. It must not look like a verified receipt.
+        assert _receipt_call(same, dry_run)["error"]["code"] == "DATA_INTEGRITY_ERROR"
     assert _sizes(db) == before
+
+    from helpers import get_entity_id
+    real = {**_sale_receipt_input(client, setup), "bank_account_id": original_bank}
+    posted = client.post("/api/receipts", headers=headers, json=real)
+    assert posted.status_code == 200, posted.text
+    real_id = get_entity_id(posted.json())
+    before_real = _sizes(db)
+    assert _receipt_call(real, True)["receipt_id"] == real_id
+    assert _receipt_call(real, False)["result"]["entity_id"] == real_id
+    assert _sizes(db) == before_real
 
 
 def _new_invoice(db, aid, **overrides):

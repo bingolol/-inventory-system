@@ -128,6 +128,7 @@ class ErrorCode(str, Enum):
     OPENING_BALANCE_HAS_POSTED_MOVES = "OPENING_BALANCE_HAS_POSTED_MOVES"
     OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED = "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
     OPENING_BALANCE_LATE_CONFIRM_REQUIRED = "OPENING_BALANCE_LATE_CONFIRM_REQUIRED"
+    OPENING_BALANCE_PREVIEW_STALE = "OPENING_BALANCE_PREVIEW_STALE"
     OPENING_BALANCE_REBUILD_BLOCKED = "OPENING_BALANCE_REBUILD_BLOCKED"
     OPENING_BALANCE_REBUILD_CHECK_FAILED = "OPENING_BALANCE_REBUILD_CHECK_FAILED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
@@ -313,6 +314,7 @@ class ErrorCode(str, Enum):
     INVENTORY_COST_BASIS_INVALID = "INVENTORY_COST_BASIS_INVALID"
     JOURNAL_REVERSAL_INVALID = "JOURNAL_REVERSAL_INVALID"
     PERIOD_NOT_CLOSED = "PERIOD_NOT_CLOSED"
+    PERIOD_REOPEN_DEPENDENCY = "PERIOD_REOPEN_DEPENDENCY"
     CORRECTION_REQUEST_INVALID = "CORRECTION_REQUEST_INVALID"
     CORRECTION_BLOCKED = "CORRECTION_BLOCKED"
     HISTORY_REPLAY_INVALID = "HISTORY_REPLAY_INVALID"
@@ -821,7 +823,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str | ContextMessage, str
     ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED: (
         409, ActionType.USER_CONFIRM,
         "新建期初 {date} 会冲红旧期初 #{previous_id}（{previous_date}）并按新数字重建："
-        "旧期初凭证与库存流水将被冲红，原记录保留为历史；请用户明确确认后重传 force=True",
+        "旧期初凭证与库存流水将被冲红，原记录保留为历史；请先预演、取得明确确认后重传完整预演依据及 force=True",
         "STOP_RETRYING. 冲红旧期初并重建不可自行确认，必须先向用户说明重建影响并取得明确同意。"
     ),
     ErrorCode.OPENING_BALANCE_LATE_CONFIRM_REQUIRED: (
@@ -829,6 +831,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str | ContextMessage, str
         "账套已有 {move_count} 张已过账业务凭证，此时新建期初 {date} 会晚于业务发生，"
         "报表期初与已入账凭证重复计入；请用户明确确认后重传 force=True",
         "STOP_RETRYING. 期初晚于业务会造成重复计入，不可自行确认；先向用户核对建账套顺序。"
+    ),
+    ErrorCode.OPENING_BALANCE_PREVIEW_STALE: (
+        409, ActionType.USER_INPUT,
+        "期初更正的原件或目标已变化，或缺少实际预演依据；本次未改账。请刷新后重做更正预演。",
+        "STOP_RETRYING. 重新读取同一账套的活动期初、原凭证与分户及本次完整目标；"
+        "重新预演并由用户核对确认。不能替换指纹自动重试或仅传 force=True。"
     ),
     ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED: (
         409, ActionType.NONE,
@@ -1101,7 +1109,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str | ContextMessage, str
     ),
     ErrorCode.ALLOCATION_DUPLICATE: (
         409, ActionType.NONE,
-        "偿还 #{repayment_id} 已有分配到垫付单 {advance_no} 的活跃明细，不可重复分配",
+        ContextMessage("同一偿还对同一垫付单只允许一条活跃分配明细，不可重复分配", (
+            ("within_request", "本次偿还 #{repayment_id} 请求重复填写垫付单 {advance_no}，请合并为一行后提交"),
+            ("active_existing", "偿还 #{repayment_id} 已有分配到垫付单 {advance_no} 的活跃明细，不可重复分配"),
+        )),
         "STOP_RETRYING. 同一偿还对同一垫付单只允许一条活跃分配明细；"
         "如需调整金额请先撤销原分配再重新分配。"
     ),
@@ -1321,6 +1332,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str | ContextMessage, str
         422, ActionType.USER_INPUT,
         "{details}",
         "STOP_RETRYING. 该期间未月结，无需反月结；先核对期间状态。"
+    ),
+    ErrorCode.PERIOD_REOPEN_DEPENDENCY: (
+        409, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 后续有效关闭或年结依赖前期；请按最新期间向前走正式反月结流程并复核原申报事实。"
     ),
     ErrorCode.CORRECTION_REQUEST_INVALID: (
         422, ActionType.USER_INPUT,

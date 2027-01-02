@@ -1,24 +1,10 @@
-"""冲销操作 — 取消/删除订单时反转收款/付款/银行流水
+"""Single-source reversal execution for receipt, payment and bank facts.
 
-本模块提供模块级函数：
-- reverse_receipts / reverse_payments — 批量冲销（被 order_lifecycle 调用）
-- reverse_single_receipt / reverse_single_payment — 单笔冲销（被 cash_commands Handler 调用）
-- reverse_bank_transaction — 单笔银行流水冲销（被 personal_advance_commands 调用）
-
-设计原则：
-- 生成反向分录（非删除），保留审计痕迹
-- 银行余额同步回滚
-- 重置关联订单的付款状态
-
-凭证冲红口径（#476）：单笔与批量冲销都逐笔冲红原收款/付款凭证，不设测试开关——
-红字发票级联、整单取消（含显式已实际退款）都走同一条路径；已冲销的收付款由
-reverse_single_* 的幂等键识别并返回原冲销行，不重复生成反向凭证。
-测试构造历史遗留形态（收付款已冲、凭证未冲）用 test_support 里的上下文旁路，
-不改生产函数签名。
-
-整单取消与收付款（BR-6）：默认拒绝带有效收付款的取消（services.order_cancel_guard），
-须先单笔冲销收付款再取消；用户显式确认已实际退款时，取消流程复用这里的
-reverse_receipts / reverse_payments 逐笔冲销，与逐笔冲销后取消结果一致。
+Each caller owns the formal command and transaction. This module only
+mirrors one actual original row and its journal/bank facts, keeping the
+existing reversal idempotency and derived order status. Order cancellation
+orchestrates several formal child commands in orders._cash_cancel, never
+from this low-level owner.
 """
 
 from datetime import datetime
@@ -285,60 +271,6 @@ def reverse_single_payment(db, account_id: int, payment_id: int, date: Optional[
 
     db.flush()
     return reversal
-
-
-def reverse_receipts(db, account_id: int, sale_order_id: int, *, operator: str) -> None:
-    """冲销销售单关联的所有有效收款（直接挂订单的 + 经销项发票挂进来的），
-    委托 reverse_single_receipt 逐笔冲红凭证；已冲销的不重冲。"""
-
-    from services.order_cancel_guard import (
-        active_receipts_for_sale,
-        ensure_cash_reversal_periods_open,
-    )
-
-    receipts = active_receipts_for_sale(db, account_id, sale_order_id)
-    ensure_cash_reversal_periods_open(db, account_id, receipts, "收款", "receipt_date_l1")
-    from commands.base import dispatch
-    from commands.cash_commands import ReverseReceipt
-    for receipt in receipts:
-        dispatch(ReverseReceipt(account_id=account_id,operator=operator,receipt_id=receipt.id),db)
-
-    sale_order = db.query(models.SaleOrder).filter(
-        models.SaleOrder.id == sale_order_id,
-        models.SaleOrder.account_id == account_id,
-    ).first()
-    if sale_order:
-        # #179：与单笔红冲同一套派生规则，全部收款冲掉后累计净收款归零，状态自然回 unpaid
-        recalculate_sale_order_status(db, account_id, sale_order_id)
-
-    db.flush()
-
-
-def reverse_payments(db, account_id: int, purchase_order_id: int, *, operator: str) -> None:
-    """冲销采购单关联的所有有效付款，委托 reverse_single_payment 逐笔冲红凭证；
-    已冲销的不重冲。"""
-
-    from services.order_cancel_guard import (
-        active_payments_for_purchase,
-        ensure_cash_reversal_periods_open,
-    )
-
-    payments = active_payments_for_purchase(db, account_id, purchase_order_id)
-    ensure_cash_reversal_periods_open(db, account_id, payments, "付款", "payment_date_l1")
-    from commands.base import dispatch
-    from commands.cash_commands import ReversePayment
-    for payment in payments:
-        dispatch(ReversePayment(account_id=account_id,operator=operator,payment_id=payment.id),db)
-
-    purchase_order = db.query(models.PurchaseOrder).filter(
-        models.PurchaseOrder.id == purchase_order_id,
-        models.PurchaseOrder.account_id == account_id,
-    ).first()
-    if purchase_order:
-        # 与单笔冲红同一套派生规则：按有效退货净额与累计净付款重算状态
-        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id)
-
-    db.flush()
 
 
 def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[datetime] = None) -> Optional[models.BankTransaction]:

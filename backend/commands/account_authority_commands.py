@@ -90,7 +90,7 @@ class SetAccountLifecycleHandler(CommandHandler):
 
 def recheck_lifecycle_transition(db, cmd, before, result):
     """提交前针对这一种生命周期命令验真实一步变化，普通命令永远要求原代际不变。"""
-    from commands.impact_runtime import _normalize_scope
+    from ledger_authority import normalize_ledger_scope
     from dataclasses import replace
 
     if type(cmd) is not SetAccountLifecycle or not isinstance(result, AccountOut):
@@ -98,7 +98,7 @@ def recheck_lifecycle_transition(db, cmd, before, result):
     if (result.id != before.account_id or result.ledger_uid != before.ledger_uid
             or result.lifecycle_state != cmd.data.state):
         raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
-    actual = _normalize_scope(require_account_lifecycle_result(db, account_id=before.account_id,
+    actual = normalize_ledger_scope(require_account_lifecycle_result(db, account_id=before.account_id,
                                                                revision=result.lifecycle_revision))
     if replace(actual, lifecycle_revision=before.lifecycle_revision) != before:
         raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
@@ -176,13 +176,13 @@ class RetireEmptyAccountHandler(CommandHandler):
 
 def recheck_account_retirement(db, cmd, before, result):
     """实际注销落点只允许同一独立事务的同一管理员验证；不恢复任何业务权限。"""
-    from commands.impact_runtime import _normalize_scope
+    from ledger_authority import normalize_ledger_scope
     from ledger_authority import require_account_retirement_result
 
     if (type(cmd) is not RetireEmptyAccount or result.get("account_id") != before.account_id
             or result.get("retired") is not True):
         raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
     actual = require_account_retirement_result(db, account_id=before.account_id)
-    if _normalize_scope(actual) != before:
+    if normalize_ledger_scope(actual) != before:
         raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
     return before

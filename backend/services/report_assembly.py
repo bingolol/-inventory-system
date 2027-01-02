@@ -7,6 +7,8 @@ coverage、来源引用）分家：本模块只吃已取好的事实包，不 im
 """
 from __future__ import annotations
 
+from enums import ReportVerification
+
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
@@ -20,9 +22,13 @@ from enums import ReportSourceKind
 from knowledge import report_rows
 from knowledge.report_rows import row_data_keys
 from operation_result import EntityType
-from reports.cash_flow_lines import CF_NET_CODES, CF_OUTFLOW_CODES
+from reports.cash_flow_lines import CF_NET_CODES as CF_NET_CODES, CF_OUTFLOW_CODES
 from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET, TAX_PAYABLE_FIELD
+# Public trace helpers formerly defined here remain the same imported objects.
+from reports.trace_policy import (
+    IS_COMPOSITE_KEYS, IS_PROFIT_SIGNS, cf_codes_for_row, cf_period,
+)
 from services.report_contract import format_amount
 from services.report_facts import FactBundle, FactRequest, require_fact
 from services.report_labels import source_type_label
@@ -106,7 +112,7 @@ def account_move_source(*, move_id, amount, move_date, move_name) -> dict:
     """凭证来源引用字典；period 只留日期部分。"""
     period = str(move_date)[:10] if move_date else None
     return account_move_source_ref(move_id).to_dict(
-        verification='system_query', amount=format_amount(amount),
+        verification=ReportVerification.SYSTEM_QUERY, amount=format_amount(amount),
         period=period, note=move_name,
     )
 
@@ -347,10 +353,11 @@ def pl_fallback_components(revenue_lines, expense_lines) -> list[dict]:
 
 @dataclass(frozen=True)
 class StockFact:
-    """库存流水按商品聚合的原料。"""
+    """库存流水按商品聚合，商品来源须由真实账套核验后明确提供。"""
     product_id: int
     quantity: Decimal
     value: Decimal
+    product_source_verified: bool
 
 
 @dataclass(frozen=True)
@@ -425,7 +432,7 @@ class NonOperatingEntry:
 class FactSource(Protocol):
     """取数口：装配只从这里拿原料，不接触 Session/LedgerSnapshot。
 
-    只有**一个**方法。生产实现是 report_trace.SnapshotFactSource（真快照），
+    只有**一个**方法。生产实现是 report_trace_snapshot.SnapshotFactSource（真快照），
     测试实现是 DictFactSource（字典）。两者方法集完全相等：没有「可选方法」、
     没有「测试实现少两个」，也没有 `hasattr` 分支——缺事实就显式失败。
     """
@@ -607,15 +614,24 @@ def stock_components(facts) -> list[dict]:
     for fact in facts:
         if fact.quantity <= 0 or fact.value == 0:
             continue
-        components.append({
-            'label': f'库存商品 #{fact.product_id}', 'amount': format_amount(fact.value),
+        component = {
+            'label': '历史库存流水（商品归属待核）', 'amount': format_amount(fact.value),
             'period': None, 'account_code': INVENTORY_GOODS, 'rule_ids': [],
-            # 汇总口径落在商品上，标识就是 Product 主键；标成业务事实会查不回原表（#210）
-            'sources': [SourceRef.document(EntityType.PRODUCT, fact.product_id).to_dict(
-                        verification='system_query', amount=format_amount(fact.value),
-                        period=None, note='库存流水按商品汇总')],
+            'sources': [],
             'note': '无正式库存科目凭证时的库存流水来源',
-        })
+        }
+        if fact.product_source_verified is True:
+            # Only the proven same-book Product PK is a queryable source.
+            component['label'] = f'库存商品 #{fact.product_id}'
+            component['sources'].append(SourceRef.document(EntityType.PRODUCT, fact.product_id).to_dict(
+                verification=ReportVerification.SYSTEM_QUERY, amount=format_amount(fact.value),
+                period=None, note='库存流水按商品汇总'))
+        else:
+            # Historical stock amount remains a fact; unknown identity is not
+            # a confirmed product or an invitation to expose another book's ID.
+            component['source_gap'] = source_gap(
+                '历史库存流水商品无法在当前账套核实，保留库存组成金额，商品来源待核')
+        components.append(component)
     return components
 
 
@@ -626,7 +642,7 @@ def opening_component(opening: OpeningFacts, label: str) -> dict:
         'period': opening.date,
         'account_code': '', 'rule_ids': [],
         'sources': [SourceRef.document(EntityType.OPENING_BALANCE, opening.ref_id).to_dict(
-                    verification='system_query', amount=format_amount(opening.amount),
+                    verification=ReportVerification.SYSTEM_QUERY, amount=format_amount(opening.amount),
                     period=opening.date, note='期初余额')],
         'note': '期初余额，无凭证来源',
     }
@@ -742,25 +758,6 @@ def assemble_retained(facts: FactBundle, start, end) -> list[dict]:
 # 利润表装配策略
 # ═══════════════════════════════════════════════════════════
 
-# 利润计算行由哪些取数键合成；子键金额按 IS_PROFIT_SIGNS 定号。
-IS_COMPOSITE_KEYS = {
-    'operating_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
-                         'selling_expenses', 'administrative_expenses', 'financial_expenses'),
-    'gross_profit_total': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
-                           'selling_expenses', 'administrative_expenses', 'financial_expenses',
-                           'non_operating_income', 'non_operating_expense'),
-    'net_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
-                   'selling_expenses', 'administrative_expenses', 'financial_expenses',
-                   'non_operating_income', 'non_operating_expense', 'income_tax_expense'),
-}
-# 计算利润行时，成本和费用要从收入中减去；单行报表仍按正数展示发生额。
-IS_PROFIT_SIGNS = {
-    'revenue': 1, 'cost_of_goods_sold': -1, 'tax_surcharges': -1,
-    'selling_expenses': -1, 'administrative_expenses': -1, 'financial_expenses': -1,
-    'non_operating_income': 1, 'non_operating_expense': -1, 'income_tax_expense': -1,
-}
-
-
 def assemble_income_statement(facts: FactBundle, statement: str, line_no,
                               row_amount, start, end) -> list[dict]:
     """利润表通用组成项：取数键定号合并后按科目分组，单行只兜分位尾差。"""
@@ -818,7 +815,7 @@ def invoice_item_note(fact: InvoiceFact) -> str:
 def invoice_source_ref(fact: InvoiceFact) -> dict:
     """发票来源引用：单据族 Invoice 主键；票面字段逐项独立命名，供前端按列排。"""
     return SourceRef.document(EntityType.INVOICE, fact.invoice_id).to_dict(
-        verification='system_query',
+        verification=ReportVerification.SYSTEM_QUERY,
         amount=format_amount(fact.amount_with_tax),
         period=fact.issue_date,
         note=invoice_item_note(fact),
@@ -1001,7 +998,7 @@ def assemble_tax_late_fee(facts: FactBundle, start, end) -> list[dict]:
             move_date=line.move_date, move_name=line.move_name))
         if line.advance_id:
             group['sources'].append(SourceRef.document(EntityType.PERSONAL_ADVANCE, line.advance_id).to_dict(
-                verification='system_query', amount=format_amount(line.amount),
+                verification=ReportVerification.SYSTEM_QUERY, amount=format_amount(line.amount),
                 period=str(line.move_date)[:10] if line.move_date else None,
                 note=f'{line.advance_no} {line.advancer_name}：{line.advance_description}',
             ))
@@ -1030,37 +1027,6 @@ CF_BANK_GROUP = 'bank_txn'
 CF_CASH_GROUP = 'cash_txn'
 
 
-def cf_period(report: dict, column: str):
-    """现金流水的追溯区间（字符串口径，与生成器一致）。"""
-    periods = report.get('periods') or {}
-    if column == 'prior_amount':
-        return periods.get('prior_year_start'), periods.get('prior_year_end')
-    if column == 'cumulative_amount':
-        return periods.get('year_start'), report['period_end']
-    return report['period_start'], report['period_end']
-
-
-def cf_codes_for_row(keys) -> tuple[list[str], bool]:
-    """一行的现金流水项目代码；期初/期末行需要带出期初余额。"""
-    codes = []
-    include_opening = False
-    for key in keys:
-        if key == 'beginning_cash':
-            include_opening = True
-        elif key == 'ending_cash':
-            include_opening = True
-            for code in CF_NET_CODES['net_cash_flow']:
-                if code not in codes:
-                    codes.append(code)
-        elif key in CF_NET_CODES:
-            for code in CF_NET_CODES[key]:
-                if code not in codes:
-                    codes.append(code)
-        elif str(key).startswith('CF') and key not in codes:
-            codes.append(key)
-    return codes, include_opening
-
-
 def cf_flow_components(entries, codes: list[str]) -> list[dict]:
     """现金流量表按业务流水来源展示，不强行套凭证科目。"""
     wanted = set(codes)
@@ -1082,7 +1048,7 @@ def cf_flow_components(entries, codes: list[str]) -> list[dict]:
         group['amount'] += amount
         group['dates'].append(entry.date)
         group['sources'].append(ref.to_dict(
-            verification='system_query', amount=format_amount(amount),
+            verification=ReportVerification.SYSTEM_QUERY, amount=format_amount(amount),
             period=entry.date, note=entry.description or default_note,
         ))
     components = []

@@ -20,6 +20,21 @@ def _expense(client, book, **extra):
     return response.json()["entity_id"]
 
 
+def _binary_preview(response, body, mime):
+    assert response.status_code == 200, response.text
+    assert response.content == body and response.content
+    assert response.headers["Content-Type"].split(";", 1)[0] == mime
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def _hidden_original(response, body, code):
+    assert response.status_code == 404, response.text
+    assert response.headers["Content-Type"].split(";", 1)[0] == "application/json"
+    assert response.json()["error"]["code"] == code
+    assert body not in response.content
+
+
 def test_owned_registered_image_receipt_and_nonmutating_read(client, db):
     book = _new(client, "t1-image-owner")
     other = _new(client, "t1-image-other")
@@ -27,6 +42,20 @@ def test_owned_registered_image_receipt_and_nonmutating_read(client, db):
     initial_moves = db.query(AccountMove).count()
     payload = {"business_type": "expense", "record_id": str(item)}
     file = {"file": ("假账测试图片.png", _PNG, "image/png")}
+    # Uploaded bytes and declared image MIME must agree. Neither a mismatched
+    # image nor active HTML can become an authorized original.
+    owned_folder = Path(get_uploads_dir()) / book["ledger_uid"]
+    originals_before = set(owned_folder.glob("*"))
+    rows_before = db.query(BusinessImageAttachment).count()
+    for invalid in (("wrong.jpg", _PNG, "image/jpeg"),
+                    ("active.html", b"<html>not an image</html>", "text/html")):
+        blocked = _scoped(client, "POST", "/api/upload/image", book,
+                          data=payload, files={"file": invalid})
+        assert blocked.status_code == 422, blocked.text
+        assert blocked.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert db.query(BusinessImageAttachment).count() == rows_before
+        assert set(owned_folder.glob("*")) == originals_before
+        assert db.query(AccountMove).count() == initial_moves
     attached = _scoped(client, "POST", "/api/upload/image", book, data=payload, files=file)
     assert attached.status_code == 200, attached.text
     image = attached.json()
@@ -34,10 +63,10 @@ def test_owned_registered_image_receipt_and_nonmutating_read(client, db):
 
     visible = _scoped(client, "GET", "/api/attachments/images", book, params=payload)
     assert visible.json() == {"items": [image], "legacy_pending": False}
+    assert image["mime_type"] == "image/png"
     seen = _scoped(client, "GET", image["image_url"], book)
-    assert seen.status_code == 200, seen.text
-    assert seen.content == _PNG and seen.headers["Cache-Control"] == "private, no-store"
-    assert _scoped(client, "GET", image["image_url"], other).status_code == 404
+    _binary_preview(seen, _PNG, image["mime_type"])
+    _hidden_original(_scoped(client, "GET", image["image_url"], other), _PNG, "ORDER_NOT_FOUND")
 
     replacement = _scoped(client, "PUT", "/api/upload/image", book,
                           data={**payload, "old_image_url": image["image_url"]}, files=file)
@@ -66,11 +95,13 @@ def test_private_temp_has_no_auto_binding_and_same_original_retries_return_one(c
                     data={"business_type": "expense", "record_id": "0"}, files=file)
     assert saved.status_code == 200, saved.text
     stage = saved.json()
+    assert stage["mime_type"] == "image/png"
+    _binary_preview(_scoped(client, "GET", stage["image_url"], book), _PNG, stage["mime_type"])
     private_viewer = auth_headers(db=db, username=another_member.username)
     denied = client.request("GET", stage["image_url"], bind_ledger=False,
                             headers={**_headers(book), **private_viewer})
-    assert denied.status_code == 404, denied.text
-    assert _scoped(client, "GET", stage["image_url"], other).status_code == 404
+    _hidden_original(denied, _PNG, "ORDER_NOT_FOUND")
+    _hidden_original(_scoped(client, "GET", stage["image_url"], other), _PNG, "ORDER_NOT_FOUND")
     item = _expense(client, book)
     path = stage["image_url"] + "/bind"
     request = {"business_type": "expense", "record_id": item}
@@ -101,10 +132,14 @@ def test_invoice_pdf_bound_by_actual_posting_and_read_on_same_scope(client):
         "purchase_price": 0, "sale_price": 100, "min_stock": 0, "initial_stock": 0,
     })
     assert product.status_code == 200, product.text
+    customer = _scoped(client, "POST", "/api/customers", first,
+                       json={"name": "真实假客户", "confirm_duplicate_name": False})
+    assert customer.status_code == 200, customer.text
     invoice = _scoped(client, "POST", "/api/invoices", first, json={
         "invoice_no": "T1OWNEDPDF00001", "direction": "out", "invoice_type": "ordinary",
         "amount_without_tax": "100.00", "amount_with_tax": "101.00", "tax_amount": "1.00",
         "tax_rate": "0.01", "counterparty_name": "真实假客户", "buyer_name": "真实假客户",
+        "partner_id": customer.json()["entity_id"],
         "issue_date": "2026-07-01", "business_date": "2026-07-01", "is_red_invoice": False,
         "pdf_path": ref, "certification_status": "n_a", "sale_order_action": "auto_create",
         "items": [{"product_id": product.json()["entity_id"], "quantity": 1, "unit_price": "100.00",
@@ -114,8 +149,8 @@ def test_invoice_pdf_bound_by_actual_posting_and_read_on_same_scope(client):
     ident = invoice.json()["data"]["id"]
     path = f"/api/invoices/{ident}/pdf"
     content = _scoped(client, "GET", path, first)
-    assert content.status_code == 200 and content.content == blob
-    assert _scoped(client, "GET", path, second).status_code == 404
+    _binary_preview(content, blob, "application/pdf")
+    _hidden_original(_scoped(client, "GET", path, second), blob, "INVOICE_NOT_FOUND")
 
 
 def test_same_fake_original_is_single_draft_across_real_http_and_mcp(client, db, tmp_path, monkeypatch):

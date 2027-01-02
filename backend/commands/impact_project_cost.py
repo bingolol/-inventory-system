@@ -3,14 +3,14 @@ from dataclasses import replace
 from decimal import Decimal
 
 import models
-from commands.impact_bank import observe_bank_posting
+from commands.impact_bank import observe_bank_and_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
 )
 from commands.impact_expense import journal_plan
 from commands.impact_posting_settlement import posting_settlement_permits, observe_posting_settlement
-from enums import LaborEngagement, ProjectCostChannel, ProjectCostEntryType
+from enums import AccountMoveState, LaborEngagement, ProjectCostChannel, ProjectCostEntryType
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove
 from models_facts import BusinessFactRecord
@@ -58,7 +58,7 @@ def _actual(db,scope,entry):
     source=EntityType.PERSONAL_ADVANCE.value if linked else SOURCE
     source_id=entry.source_id if linked else entry.id
     original=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,id=entry.voucher_ref,
-        source_type=source,source_id=source_id,is_reversal=False,state="posted").first()
+        source_type=source,source_id=source_id,is_reversal=False,state=AccountMoveState.POSTED).first()
     if original is None:
         _deny("项目归集缺少同账套同来源正式凭证")
     advance=None
@@ -76,14 +76,16 @@ def _actual(db,scope,entry):
 
 
 def _prior(cmd,db,scope):
-    from commands.project_commands import (
-        _assert_pending_labor_shape, _find_idempotent_entry,
-        _normalize_idempotency_key, _verify_unpaid_outsource_replay,
+    from domain.idempotency_keys import normalize_key
+    from services.project_reads import (
+        assert_pending_labor_shape, find_idempotent_entry,
+        verify_unpaid_outsource_replay, _require_project_cost_channel,
     )
-    _assert_pending_labor_shape(cmd.data)
-    entry=_find_idempotent_entry(db,scope.account_id,_normalize_idempotency_key(cmd.data.idempotency_key))
+    _require_project_cost_channel(cmd.data)
+    assert_pending_labor_shape(cmd.data)
+    entry=find_idempotent_entry(db,scope.account_id,normalize_key(cmd.data.idempotency_key))
     if entry is not None:
-        _verify_unpaid_outsource_replay(db,scope.account_id,cmd.data,entry)
+        verify_unpaid_outsource_replay(db,scope.account_id,cmd.data,entry)
         data=cmd.data
         if entry.project_id!=data.project_id or entry.entry_type!=data.entry_type or (
             data.amount is not None and entry.amount_l1!=data.amount):
@@ -92,7 +94,7 @@ def _prior(cmd,db,scope):
 
 
 def _resolve(cmd,db,scope):
-    from commands.project_commands import prepare_project_cost,project_cost_journal_source,project_bank_actual_amount
+    from services.project_reads import prepare_project_cost,project_cost_journal_source,project_bank_actual_amount
     data=cmd.data
     old=_prior(cmd,db,scope)
     if old is not None:
@@ -106,7 +108,7 @@ def _resolve(cmd,db,scope):
         if labor is not None:refs.append(("labor",RowRef(FACT,labor.id)))
         return ImpactPlan(type(cmd).__name__,scope,ImpactKind.POSTING,frozenset({original.date_l1}),(),
             frozenset(k for k,_ in refs),proven_replay_refs=tuple(refs))
-    prepared=prepare_project_cost(cmd,db)
+    prepared=prepare_project_cost(db,cmd.account_id,data)
     project,advance,amount=prepared["project"],prepared["advance"],prepared["amount"]
     source_ref=_source_ref(db,scope.account_id,prepared["source_type"],prepared["source_id"])
     _partner_ref(db,scope.account_id,data)
@@ -168,7 +170,7 @@ def _read_result(cmd,db,result,scope):
 def _observe(db,records,scope):
     common=tuple(r for r in records if r.get("table") not in (ENTRY,FACT,"account_partial_reconciles")
         and not (r.get("table")=="account_move_lines" and r.get("operation")=="update"))
-    writes,failures=observe_bank_posting(db,common,scope,source_models={SOURCE:(models.ProjectCostEntry,ENTRY)},
+    writes,failures=observe_bank_and_journal_posting(db,common,scope,source_models={SOURCE:(models.ProjectCostEntry,ENTRY)},
         audit_targets={SOURCE:ENTRY},partner_models={"supplier":(models.Supplier,"suppliers"),
             "customer":(models.Customer,"customers")})
     writes,failures=list(writes),list(failures)

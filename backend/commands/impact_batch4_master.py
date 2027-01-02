@@ -47,7 +47,7 @@ def _resolve(cmd, db, scope: LedgerScope):
                         if getattr(cmd, name) is not None}
             audit_count = 1
         else:
-            from commands.fixed_asset_commands import CARD_FIELD_COLUMNS
+            from services.fixed_asset_facts import CARD_FIELD_COLUMNS
             allowed = {"asset_code", "name", "category", "salvage_rate", "useful_life", "depreciation_method"}
             expected = {CARD_FIELD_COLUMNS[name]: value for name, value in (cmd.changes or {}).items()
                         if name in allowed}
@@ -93,7 +93,7 @@ def _read_result(cmd, db, result, scope):
             verified = verified and all(getattr(cmd, key) is None or
                 getattr(row, key) == getattr(cmd, key) for key in ("name", "status"))
         elif verified:
-            from commands.fixed_asset_commands import CARD_FIELD_COLUMNS
+            from services.fixed_asset_facts import CARD_FIELD_COLUMNS
             from decimal import Decimal
             for key, value in (cmd.changes or {}).items():
                 if key not in CARD_FIELD_COLUMNS:

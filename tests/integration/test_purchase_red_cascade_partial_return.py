@@ -1,8 +1,8 @@
-"""#87 无行红字采购票 + 事先部分退货的级联凭证契约回归。
+"""#87 明确原票行红字采购票 + 事先部分退货的级联凭证契约回归。
 
-采购侧无行红冲级联（commands/orders/_cascade.py 的部分退货分支）此前传
-cost_return/taxpayer_type，而凭证构建（engine_journal._build_purchase_return）
-要求 inventory_cost_return/enable_vat_deduction，缺字段即 FIELD_REQUIRED 整笔回滚。
+原无行冲销剩余路径已不再允许按金额推断原票行。保留无行明确拒绝的原场景；
+相同业务事实改由真实逐行红票、明确原蓝票行和实际已退数量提供正向凭证证据。
+已认证原进项专票必须经独立正式人工税务复核，不能直接写数据库状态。
 
 修复口径（与 _purchase.return_purchase_order / _red_cascade 同一套取数）：
 - inventory_cost_return = ReturnAllocation.current_cost（实际库存流水成本真相源）
@@ -14,6 +14,8 @@ cost_return/taxpayer_type，而凭证构建（engine_journal._build_purchase_ret
 不读账本当前类型（Account.taxpayer_type_l3）。
 """
 import uuid
+
+import pytest
 from datetime import date
 from decimal import Decimal
 
@@ -67,6 +69,7 @@ def _purchase_with_certified_special(client, db, product_id, *,
 def _partial_return(client, order_id, product_id, *, return_date, quantity):
     response = client.post(f'/api/purchases/{order_id}/return', headers=_headers(), json={
         'return_date': return_date, 'reason': '部分退货（#87 前置）',
+        'idempotency_key': uuid.uuid4().hex,
         'items': [{'product_id': product_id, 'quantity': quantity}]})
     assert response.status_code == 200, response.text
 
@@ -90,13 +93,7 @@ def _no_line_red_correction(client, db, original, *, net, tax, gross,
     assert response.status_code == 200, response.text
     red_id = response.json()['data']['id']
     db.expire_all()
-    red = db.get(Invoice, red_id)
-    # 原进项专票已认证（GT-D06 后专票须认证才抵扣），红票进入人工核对状态；
-    # 本用例验证的是核对通过后的级联凭证，这里模拟人工复核结论。
-    red.review_status_l1 = 'confirmed'
-    red.review_reason_l1 = ''
-    db.commit()
-    db.expire_all()
+    # Registration alone must not fabricate human tax review.
     return db.get(Invoice, red_id)
 
 
@@ -130,14 +127,14 @@ def _switch_back_to_small(client, effective_date):
     assert response.status_code == 200, response.text
 
 
-def test_no_line_red_after_partial_purchase_return_posts_contract_journal(client, db):
-    """#87 复现主用例：部分退货后无行红字票冲红剩余，凭证必须按构建侧契约落账。"""
+def test_explicit_line_red_after_partial_purchase_return_posts_contract_journal(client, db):
+    """#87 部分退货后明确原蓝票行、实际剩余数量与复核，保原凭证金额契约。"""
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
     blue, order_id = _purchase_with_certified_special(client, db, product_id)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
-    red = _no_line_red_correction(
-        client, db, blue,
+    red = _line_red_correction(
+        client, db, blue, quantity=2,
         net=Decimal('200.00'), tax=Decimal('26.00'), gross=Decimal('226.00'))
     assert red.review_status_l1 == 'confirmed'
 
@@ -166,16 +163,16 @@ def test_no_line_red_after_partial_purchase_return_posts_contract_journal(client
     assert db.get(Invoice, blue.id).is_reversed is False
 
 
-def test_no_line_red_voucher_date_follows_booked_period_across_months(client, db):
-    """跨月回归：红票开票日与原票开票日不同月时，采购无行红票部分退货分支的凭证
+def test_explicit_line_red_voucher_date_follows_booked_period_across_months(client, db):
+    """跨月回归：红票开票日与原票开票日不同月时，采购明确原红行的部分退货分支凭证
     按记账期间（booked_date_l1=红票开票日）落账，不落原票期间——与销售分支
     及 _red_cascade 有行采购分支同一口径。"""
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
     blue, order_id = _purchase_with_certified_special(client, db, product_id)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
-    red = _no_line_red_correction(
-        client, db, blue,
+    red = _line_red_correction(
+        client, db, blue, quantity=2,
         net=Decimal('200.00'), tax=Decimal('26.00'), gross=Decimal('226.00'),
         issue_date='2026-07-02')
 
@@ -196,8 +193,8 @@ def test_identity_switch_general_to_small_red_transfer_follows_purchase_segment(
     product_id, _ = api_create_product(client, _headers())
     blue, order_id = _purchase_with_certified_special(client, db, product_id)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
-    red = _no_line_red_correction(
-        client, db, blue,
+    red = _line_red_correction(
+        client, db, blue, quantity=2,
         net=Decimal('200.00'), tax=Decimal('26.00'), gross=Decimal('226.00'))
 
     response = _reverse(client, blue.id, red.id)
@@ -226,8 +223,8 @@ def test_identity_switch_small_to_general_red_has_no_input_tax_transfer(client, 
         client, db, product_id, tax_rate='0.00', unit_price='113.00', quantity=3,
         deductible=False)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
-    red = _no_line_red_correction(
-        client, db, blue, net=Decimal('226.00'), tax=Decimal('0.00'),
+    red = _line_red_correction(
+        client, db, blue, quantity=2, net=Decimal('226.00'), tax=Decimal('0.00'),
         gross=Decimal('226.00'))
 
     response = _reverse(client, blue.id, red.id)
@@ -250,8 +247,8 @@ def test_purchase_return_and_red_same_id_are_independent(client, db):
     blue, order_id = _purchase_with_certified_special(client, db, pid, quantity=4)
     for day in ("2026-06-17", "2026-06-18"):
         _partial_return(client, order_id, pid, return_date=day, quantity=1)
-    red = _no_line_red_correction(
-        client, db, blue, net=Decimal("200"), tax=Decimal("26"), gross=Decimal("226"))
+    red = _line_red_correction(
+        client, db, blue, quantity=2, net=Decimal("200"), tax=Decimal("26"), gross=Decimal("226"))
     doc = db.query(PurchaseReturn).filter_by(original_order_id=order_id).order_by(
         PurchaseReturn.id.desc()).first()
     assert doc.id == red.id
@@ -286,3 +283,165 @@ def test_purchase_return_and_red_same_id_are_independent(client, db):
         correction.id: {"source_model": "purchase_return", "source_id": doc.id,
                         "move_id": correction.id}})
     assert ("purchase_return", doc.id) not in other
+
+
+def _red_line_payload(original, *, quantity, net, tax, gross, issue_date="2026-06-20",
+                      change_date=None):
+    """Build the actual red invoice evidence against the unique original invoice row."""
+    item, = original.items
+    return {
+        "certification_status": "n_a",
+        "invoice_no": f"P87-LINE-{uuid.uuid4().hex[:10].upper()}",
+        "direction": original.direction, "invoice_type": original.invoice_type,
+        "amount_without_tax": str(-net), "tax_amount": str(-tax),
+        "amount_with_tax": str(-gross), "tax_rate": None,
+        "counterparty_name": original.counterparty_name,
+        "seller_name": original.seller_name or "",
+        "buyer_name": original.buyer_name or "",
+        "issue_date": issue_date, "is_red_invoice": True,
+        "related_original_invoice_id": original.id, "change_type": "correction",
+        "change_date": change_date if change_date is not None else issue_date, "items": [{
+            "product_id": item.product_id, "quantity": quantity,
+            "unit_price": str(item.unit_price_l1), "tax_rate": str(item.tax_rate_l1),
+            "amount_without_tax": str(-net), "tax_amount": str(-tax),
+            "amount_with_tax": str(-gross), "original_invoice_item_id": item.id,
+        }],
+    }
+
+
+
+def _line_red_correction(client, db, original, *, quantity, net, tax, gross,
+                         issue_date="2026-06-20", change_date=None):
+    """Register exact red lines and, where necessary, use the formal input-VAT review."""
+    payload = _red_line_payload(original, quantity=quantity, net=net, tax=tax, gross=gross,
+                                issue_date=issue_date, change_date=change_date)
+    posted = client.post("/api/invoices/quick", headers=_headers(), json=payload)
+    assert posted.status_code == 200, posted.text
+    red_id = posted.json()["data"]["id"]
+    db.expire_all()
+    red = db.get(Invoice, red_id)
+    line, = red.items
+    original_line, = original.items
+    assert line.original_invoice_item_id == original_line.id
+    assert line.product_id == original_line.product_id and abs(line.quantity_l1) == quantity
+    assert (line.total_price_l1, line.tax_amount_l1, line.amount_with_tax_l1) == (-net, -tax, -gross)
+    assert (red.amount_without_tax_l1, red.tax_amount_l1, red.amount_with_tax_l1) == (-net, -tax, -gross)
+    assert red.booked_date_l1 is None
+    if original.certification_status_l3 == "certified":
+        from models import OperationLog
+        from tests.integration.test_ledger_identity import _physical_snapshot
+        assert red.review_status_l1 == "pending" and "认证" in red.review_reason_l1
+        basis = (f"合成真实人工税务核对：原已认证采购票#{original.id}，"
+                 f"本次原票行#{original_line.id}对应实际剩余{quantity}件；"
+                 f"实际红票价税合计{gross}，进项转出{tax}，核对原认证及本次税务属期无申报阻断。")
+        db.rollback()
+        before = dict(_physical_snapshot(db.get_bind()))
+        reviewed = client.put(f"/api/invoices/{red_id}", headers=_headers(), json={
+            "review_status": "confirmed", "review_reason": basis,
+        })
+        assert reviewed.status_code == 200, reviewed.text
+        assert reviewed.json()["data"]["review_status"] == "confirmed"
+        db.rollback()
+        after = dict(_physical_snapshot(db.get_bind()))
+        # Review is authorized evidence editing, never a financial posting.
+        unchanged_tables = set(before) - {"invoices", "operation_logs", "audit_logs"}
+        assert {name: after[name] for name in unchanged_tables} == {
+            name: before[name] for name in unchanged_tables}
+        assert len(after["operation_logs"]) == len(before["operation_logs"]) + 1
+        assert after["operation_logs"][:-1] == before["operation_logs"]
+        log = db.get(OperationLog, after["operation_logs"][-1][0])
+        assert (log.operation, log.entity_type, log.entity_id, log.account_id) == (
+            "update", "invoice", red_id, original.account_id)
+        assert log.business_source["kind"] == "certified_red_review"
+        assert log.business_source["original_invoice_id"] == original.id
+        assert log.business_source["red_invoice_id"] == red_id
+        assert log.business_source["basis"] == basis
+        assert log.business_source["reviewer_user_id"] and log.business_source["fingerprint"]
+        db.expire_all()
+        red = db.get(Invoice, red_id)
+        assert red.review_reason_l1 == basis
+    assert red.review_status_l1 == "confirmed" and red.booked_date_l1 is None
+    return red
+
+
+@pytest.mark.parametrize("deductible", [True, False], ids=["certified", "not-deducted"])
+def test_no_line_partial_purchase_red_cannot_infer_remaining_rows(client, db, deductible):
+    """Keep the previous no-line scenario as an actual exact refusal, not an inferred write."""
+    from tests.integration.test_ledger_identity import _physical_snapshot
+    from models import PurchaseOrder
+
+    _switch_to_general(client)
+    pid, _ = api_create_product(client, _headers())
+    blue, order_id = _purchase_with_certified_special(client, db, pid, deductible=deductible)
+    assert db.get(PurchaseOrder, order_id).input_tax_deducted_l1 is deductible
+    _partial_return(client, order_id, pid, return_date="2026-06-18", quantity=1)
+    red = _no_line_red_correction(client, db, blue, net=Decimal("200.00"),
+                                  tax=Decimal("26.00"), gross=Decimal("226.00"))
+    assert not red.items and red.amount_with_tax_l1 == Decimal("-226.00")
+    db.rollback()
+    before = _physical_snapshot(db.get_bind())
+    if deductible:
+        assert red.review_status_l1 == "pending"
+        review = client.put(f"/api/invoices/{red.id}", headers=_headers(), json={
+            "review_status": "confirmed", "review_reason": "合成实际核对原认证进项；红票缺少逐行事实",
+        })
+        assert review.status_code == 409, review.text
+        assert review.json()["error"]["code"] == "RED_INVOICE_REVIEW_REQUIRED"
+        assert "逐行" in review.json()["error"]["data"]["reason"]
+        result = _reverse(client, blue.id, red.id)
+        assert result.status_code == 409, result.text
+        assert result.json()["error"]["code"] == "RED_INVOICE_REVIEW_REQUIRED"
+    else:
+        assert red.review_status_l1 == "confirmed"
+        result = _reverse(client, blue.id, red.id)
+        assert result.status_code == 422, result.text
+        assert result.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert "不能猜原商品/剩余数量或重复冲回" in result.json()["error"]["data"]["details"]
+    db.rollback()
+    assert _physical_snapshot(db.get_bind()) == before
+    assert db.get(Invoice, red.id).booked_date_l1 is None
+
+def test_certified_red_requires_real_tax_review_not_a_status_field(client, db):
+    """A client-provided status is not actual review of the original deducted input VAT."""
+    from tests.integration.test_ledger_identity import _physical_snapshot
+
+    _switch_to_general(client)
+    pid, _ = api_create_product(client, _headers())
+    blue, order_id = _purchase_with_certified_special(client, db, pid)
+    assert blue.certification_status_l3 == "certified"
+    _partial_return(client, order_id, pid, return_date="2026-06-18", quantity=1)
+
+    payload = _red_line_payload(blue, quantity=2, net=Decimal("200.00"),
+                                tax=Decimal("26.00"), gross=Decimal("226.00"))
+    created = client.post("/api/invoices/quick", headers=_headers(),
+                          json={**payload, "review_status": "confirmed"})
+    assert created.status_code == 200, created.text
+    red_id = created.json()["data"]["id"]
+    db.expire_all()
+    red = db.get(Invoice, red_id)
+    assert red.review_status_l1 == "pending" and "认证" in red.review_reason_l1
+    line, = red.items
+    assert line.original_invoice_item_id == blue.items[0].id
+    assert (line.total_price_l1, line.tax_amount_l1, line.amount_with_tax_l1) == (
+        Decimal("-200.00"), Decimal("-26.00"), Decimal("-226.00"))
+
+    amended = client.put(f"/api/invoices/{red.id}", headers=_headers(), json={
+        "review_status": "confirmed", "change_type": "correction",
+        "change_date": payload["change_date"],
+        "amount_without_tax": payload["amount_without_tax"],
+        "tax_amount": payload["tax_amount"], "amount_with_tax": payload["amount_with_tax"],
+        "items": payload["items"],
+    })
+    assert amended.status_code == 200, amended.text
+    db.expire_all()
+    assert db.get(Invoice, red_id).review_status_l1 == "pending"
+    assert "认证" in db.get(Invoice, red_id).review_reason_l1
+
+    db.rollback()
+    before = _physical_snapshot(db.get_bind())
+    refused = _reverse(client, blue.id, red_id)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "RED_INVOICE_REVIEW_REQUIRED"
+    db.rollback()
+    assert _physical_snapshot(db.get_bind()) == before
+    assert db.get(Invoice, red_id).booked_date_l1 is None

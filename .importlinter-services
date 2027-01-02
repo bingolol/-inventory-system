@@ -1,0 +1,159 @@
+# 服务层在原有分层图中是 namespace 包，原配置没有扫描其内部。
+# 单独扫描 services，避免改变原有分层基线；禁止服务反向调用入口并防止服务间循环。
+[importlinter]
+include_external_packages = True
+root_packages =
+    services
+    backend
+
+[importlinter:contract:service-entrypoints]
+name = 服务不得反向依赖命令和入口
+type = forbidden
+source_modules =
+    services
+forbidden_modules =
+    commands
+    routers
+    handlers
+    mcp_server
+    backend.commands
+    backend.routers
+    backend.handlers
+allow_indirect_imports = True
+
+[importlinter:contract:service-cycles]
+name = 服务之间不得循环依赖
+type = acyclic_siblings
+ancestors =
+    services
+depth = 0
+
+[importlinter:contract:funds-direction]
+name = 资金核对规则不得反向调用编排
+type = forbidden
+source_modules =
+    services.reconciliation_cash_checks
+    services.reconciliation_settlement_checks
+    services.reconciliation_bank_balances
+    services.reconciliation_order_checks
+    services.reconciliation_receivables
+    services.reconciliation_payables
+forbidden_modules =
+    services.reconciliation_funds
+    services.independent_reconciliation
+allow_indirect_imports = True
+
+[importlinter:contract:receivable-not-payable]
+name = 应收核对不得调用应付核对
+type = forbidden
+source_modules =
+    services.reconciliation_receivables
+forbidden_modules =
+    services.reconciliation_payables
+allow_indirect_imports = True
+
+[importlinter:contract:payable-not-receivable]
+name = 应付核对不得调用应收核对
+type = forbidden
+source_modules =
+    services.reconciliation_payables
+forbidden_modules =
+    services.reconciliation_receivables
+allow_indirect_imports = True
+
+[importlinter:contract:funds-shared-rules]
+name = 资金与订单共用核对不得依赖具体往来业务
+type = forbidden
+source_modules =
+    services.reconciliation_cash_checks
+    services.reconciliation_settlement_checks
+    services.reconciliation_bank_balances
+    services.reconciliation_order_checks
+forbidden_modules =
+    services.reconciliation_receivables
+    services.reconciliation_payables
+allow_indirect_imports = True
+
+[importlinter:contract:ledger-read-not-posting]
+name = 总账身份读取不得依赖过账执行层
+type = forbidden
+source_modules =
+    services.general_ledger_identity
+forbidden_modules =
+    finance_integration
+    backend.finance_integration
+allow_indirect_imports = True
+
+[importlinter:contract:trace-children-not-facade]
+name = 报表追溯子域不得反向依赖编排入口
+type = forbidden
+source_modules =
+    services.report_trace_snapshot
+    services.report_trace_sources
+    services.report_trace_comparison
+    services.report_trace_rules
+forbidden_modules =
+    services.report_trace
+allow_indirect_imports = True
+
+[importlinter:contract:trace-base-not-derived]
+name = 快照与规则不得依赖来源链或历史比较
+type = forbidden
+source_modules =
+    services.report_trace_snapshot
+    services.report_trace_rules
+forbidden_modules =
+    services.report_trace_sources
+    services.report_trace_comparison
+allow_indirect_imports = True
+
+[importlinter:contract:trace-derived-separate]
+name = 来源链与历史比较各自独立
+type = forbidden
+source_modules =
+    services.report_trace_sources
+forbidden_modules =
+    services.report_trace_comparison
+allow_indirect_imports = True
+
+[importlinter:contract:trace-comparison-not-sources]
+name = 历史比较不得依赖版本来源编排
+type = forbidden
+source_modules =
+    services.report_trace_comparison
+forbidden_modules =
+    services.report_trace_sources
+allow_indirect_imports = True
+
+[importlinter:contract:bank-classification-read]
+name = 现金流分类事实不得调用银行命令或过账
+type = forbidden
+source_modules =
+    services.bank_classification_source
+forbidden_modules =
+    commands
+    backend.commands
+    finance_integration
+    backend.finance_integration
+    engine_bank
+    backend.engine_bank
+allow_indirect_imports = True
+
+[importlinter:contract:bank-reads-not-engines]
+name = 银行来源与对账读层不得构造写入引擎
+type = forbidden
+source_modules =
+    services.bank_account_source
+    services.bank_action_source
+    services.bank_reconciliation_source
+    services.bank_statement_source
+    services.reconciliation_inputs
+    services.payment_entry
+    services.receipt_entry
+    services.repayment_facts
+forbidden_modules =
+    engine_bank
+    engine_bank_reconcile
+    backend.engine_bank
+    backend.engine_bank_reconcile
+allow_indirect_imports = True

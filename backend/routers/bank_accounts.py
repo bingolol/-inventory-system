@@ -8,7 +8,7 @@ from models import BankAccount
 from schemas.bank import BankAccountCreate, BankAccountUpdate, BankAccountOut, BankAccountList
 from account_dep import get_account_id, get_operator
 from commands.base import dispatch
-from commands.bank_commands import CreateBankAccount, UpdateBankAccount, DeleteBankAccount
+from commands.bank_master_commands import CreateBankAccount, UpdateBankAccount, DeleteBankAccount
 
 router = APIRouter()
 

@@ -1,14 +1,15 @@
 """Actual manual return effects: original order, actual current return date and
 precise new return root, per-product allocation/stock, source-bound journal.
 """
-from dataclasses import replace
+from enums import AccountMoveState, InvoiceDirection
+from decimal import Decimal
 
-from commands.impact_bank import _day, _journal_scope_permits, observe_bank_posting
+from commands.impact_journal import journal_day as _day, journal_layout_permits, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,ObservedWrite,Operation,ResultProof,RowRef,WritePermit,WriteRole,
 )
 from commands.impact_runtime import verify_gl_ownership
-from commands.orders._impact import _observed_settlement
+from commands.orders._impact import _observed_settlement, _exact_order_journal_permits
 from commands.orders._return_request import return_request_identity,validate_return_request,read_return_replay
 from errors import BusinessError,ErrorCode
 from operation_result import EntityType
@@ -71,12 +72,12 @@ def _settlements(db,scope,account_id,order,sale,partner_id,partner_type):
 
 def _resolve(cmd,db,scope):
     import models
-    from account_codes import (
-        ACCOUNTS_RECEIVABLE,ADMINISTRATIVE_EXPENSES,INVENTORY_GOODS,
-        MAIN_BUSINESS_INCOME,MAIN_BUSINESS_COST,VAT_INPUT,VAT_OUTPUT,VAT_SMALL_SCALE,
-    )
-    from engine_finance import FinanceEngine
-    from engine_journal import JournalEngine
+    from account_codes import ACCOUNTS_RECEIVABLE
+    from services.journal_layout import JournalLayoutBuilder
+    from services.return_allocation import prepare_return
+    from services.purchase_return_source import group_purchase_return_costs
+    from ._sale import prepare_sale_return
+    from ._purchase import prepare_purchase_return
 
     sale,order,ret_model,kind=_source(db,cmd,scope)
     prior=read_return_replay(cmd,db)
@@ -107,18 +108,36 @@ def _resolve(cmd,db,scope):
         WritePermit("request_receipt","operation_logs",Operation.INSERT,WriteRole.AUDIT,
             relation_slots=("return",),expected_attrs=(("entity_type",kind.value),("operation","record_return_request")),min_count=1,max_count=1),
     ]
+    journal=JournalLayoutBuilder(db)
     if sale:
-        config=FinanceEngine(db,scope.account_id)._account_config(day)
-        tax=VAT_SMALL_SCALE if config["taxpayer_type"]=="small_scale" else VAT_OUTPUT
-        codes=[MAIN_BUSINESS_INCOME,tax,ACCOUNTS_RECEIVABLE]
+        (_, prepared_day, taxpayer, _, _, _, reverse_plan, gross, net, tax, tax_info) = prepare_sale_return(
+            db,scope.account_id,order.id,cmd.return_date,cmd.items,cmd.red_invoice_id)
+        # Same cumulative allocation as allocate_return in the writer. No new
+        # return row or journal is consulted, and no prepared allocation is saved.
+        allocations=[prepare_return(db,account_id=scope.account_id,order_type=order_kind,order_id=order.id,
+            product_id=line["product_id"],return_type=kind.value,return_date=prepared_day.date(),
+            quantity=line["quantity"],original_quantity=line["original_quantity"],
+            original_cost=line["original_cost"],original_tax=Decimal("0"),
+            basis={"source":"return_sale_order","original_move_id":line["original_move_id"],
+                   "cost_source":"locked_sale_cost",**tax_info}) for line in reverse_plan]
+        from utils import Q2
+        from utils.price import ROUND_HALF_UP
+        cost=sum((allocation.current_cost for allocation in allocations),Decimal("0")).quantize(Q2,rounding=ROUND_HALF_UP)
         liability,partner,partner_type=ACCOUNTS_RECEIVABLE,order.customer_id or 0,EntityType.CUSTOMER.value
-        optional=set()
+        payload={"partner_id":partner,"total_with_tax":gross,"total_without_tax":net,
+                 "tax_amount":tax,"cost_return":cost,"taxpayer_type":taxpayer}
+        gl=journal_layout_permits(db,scope,day,financial_type=kind,source_type=kind.value,
+                                    source_slot="return",source_payload=payload)
     else:
-        from services.purchase_effective_basis import effective_purchase_basis
-        effective=effective_purchase_basis(db,scope.account_id,order,as_of=day)
-        liability,partner,partner_type,debits=effective["liability"],effective["partner"],effective["partner_type"],effective["debits"]
-        codes=[liability]
-        optional=set()
+        _, prepared_day, effective, allocations, _, tax, gross=prepare_purchase_return(
+            db,scope.account_id,order.id,cmd.return_date,cmd.items)
+        liability,partner,partner_type,debits=(effective["liability"],effective["partner"],
+                                              effective["partner_type"],effective["debits"])
+        groups=group_purchase_return_costs(db,scope.account_id,order,allocations,debits)
+        lines,journal_code,_=journal.build_purchase_return_from_allocations(liability,partner,partner_type,
+            gross,groups,effective["vat"],tax)
+        gl=_exact_order_journal_permits(db,scope,day,kind,journal_code,lines,source_type=kind.value,source_slot="return")
+    prepared_allocations={allocation.product_id:allocation for allocation in allocations}
     original_items={item.product_id:item for item in order.items}
     for row in cmd.items:
         pid,qty=row["product_id"],row["quantity"]
@@ -131,14 +150,12 @@ def _resolve(cmd,db,scope):
                 relation_refs=frozenset({ref}),relation_slots=("return",),expected_attrs=(("quantity_l1",qty),),
                 min_count=1,max_count=1))
         if not sale or product.track_inventory_l3:
+            allocation=prepared_allocations[pid]
             permits.append(WritePermit(f"allocation_{pid}","return_allocations",Operation.INSERT,WriteRole.FACT,
                 relation_refs=frozenset({ref,original}),relation_slots=("return",),
-                expected_attrs=(("quantity",qty),("return_type",kind.value),("order_type",order_kind)),
+                expected_attrs=(("quantity",qty),("return_type",kind.value),("order_type",order_kind),
+                                ("current_cost",allocation.current_cost),("current_tax",allocation.current_tax)),
                 min_count=1,max_count=1))
-        if not sale:
-            code=order.inventory_account_code_l3 if product.track_inventory_l3 else ADMINISTRATIVE_EXPENSES
-            if code in debits and code not in codes:
-                codes.append(code);optional.add(code)
         if not product.track_inventory_l3:continue
         historic=db.query(models.StockMove).filter_by(account_id=scope.account_id,source_type=order_kind,
                                                        source_id=order.id,product_id=pid).all()
@@ -146,8 +163,6 @@ def _resolve(cmd,db,scope):
         if len(historic)!=1 or inv is None:
             raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_stock_move",
                 "field_label":"原采购/销售实际唯一库存流水与库存池"})
-        if sale and historic[0].total_cost_l2 and MAIN_BUSINESS_COST not in codes:
-            codes.extend((INVENTORY_GOODS,MAIN_BUSINESS_COST));optional.update((INVENTORY_GOODS,MAIN_BUSINESS_COST))
         permits.extend((
             WritePermit(f"stock_{pid}","stock_moves",Operation.INSERT,WriteRole.FACT,
                 relation_refs=frozenset({ref,original}),relation_slots=("return",),
@@ -158,11 +173,9 @@ def _resolve(cmd,db,scope):
                 relation_slots=("return",),fields=frozenset({"quantity_l4","average_cost_l4","total_value_l4","last_updated"}),
                 min_count=1,max_count=1),
         ))
-    if not sale and effective["vat"]:
-        codes.append(VAT_INPUT);optional.add(VAT_INPUT)
     if sale and cmd.red_invoice_id is not None:
         red=db.query(models.Invoice).filter_by(account_id=scope.account_id,id=cmd.red_invoice_id).one_or_none()
-        raw=db.query(models.Invoice).filter_by(account_id=scope.account_id,direction="out",related_order_type=order_kind,
+        raw=db.query(models.Invoice).filter_by(account_id=scope.account_id,direction=InvoiceDirection.OUT,related_order_type=order_kind,
                  related_order_id=order.id,is_reversed=False).all()
         if len(raw)!=1 or red is None or red.related_original_invoice_id!=raw[0].id:
             raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={
@@ -177,23 +190,10 @@ def _resolve(cmd,db,scope):
                 WritePermit(f"invoice_audit_{invoice.id}","audit_logs",Operation.INSERT,WriteRole.AUDIT,
                     relation_refs=frozenset({ref}),expected_attrs=(("entity_type","invoices"),),max_count=1),
             ))
-    journal=JournalEngine(db)
-    ids=[journal._get_leaf_account_id(scope.gl_ledger_id,code) for code in codes]
-    layout=tuple((i,partner,partner_type) if code==liability else (i,None,None) for code,i in zip(codes,ids))
-    gl=_journal_scope_permits(db,scope,day,kind,"SRET" if sale else "PRET",ids,
-                             source_type=kind.value,source_slot="return",line_layout=layout)
-    # Some exact accounts are conditional only on actual nonzero allocation.
-    # The final observer additionally requires a cache update for every actual
-    # nonzero journal account; an optional scope does not waive that effect.
-    optional_ids={i for code,i in zip(codes,ids) if code in optional}
-    for p in gl:
-        conditional=(p.table in ("account_move_lines","ledger_account_balances") and
-          any(r.table=="ledger_accounts" and r.id in optional_ids for r in p.relation_refs))
-        if p.table=="ledger_account_balances" and sale and RowRef("ledger_accounts",ids[1]) in p.relation_refs:
-            conditional=True
-        permits.append(replace(p,min_count=0) if conditional else p)
+    permits.extend(gl)
     if partner:
-        permits.extend(_settlements(db,scope,ids[codes.index(liability)],order,sale,partner,partner_type))
+        liability_id=journal.account_id(scope.gl_ledger_id,liability)
+        permits.extend(_settlements(db,scope,liability_id,order,sale,partner,partner_type))
     return ImpactPlan(type(cmd).__name__,scope,ImpactKind.REVERSAL,frozenset({day}),tuple(permits),slots,source_refs=frozenset({original}))
 
 
@@ -205,7 +205,7 @@ def _read(cmd,db,result,scope):
     if doc is None:
         raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"return_id","field_label":"实际退货原次"})
     move=db.query(AccountMove).filter_by(id=doc.move_id,ledger_id=scope.gl_ledger_id,
-                 source_type=kind.value,source_id=doc.id,state="posted",is_reversal=False).one_or_none()
+                 source_type=kind.value,source_id=doc.id,state=AccountMoveState.POSTED,is_reversal=False).one_or_none()
     if move is None:
         raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"return_move","field_label":"实际原退货凭证"})
     key,fingerprint=return_request_identity(cmd)
@@ -242,7 +242,7 @@ def _observe(db,records,scope):
          "invoices","document_sequences","audit_logs"}
     journal=tuple(r for r in records if r.get("table") not in own and r.get("table")!="account_partial_reconciles"
                   and not (r.get("table")=="account_move_lines" and r.get("operation")=="update"))
-    writes,errors=observe_bank_posting(db,journal,scope,source_models={kind:(ret_model,ret.__tablename__,"ledger")},
+    writes,errors=observe_journal_posting(db,journal,scope,source_models={kind:(ret_model,ret.__tablename__,"ledger")},
                                        audit_targets={kind:ret.__tablename__,order_kind:order.__tablename__})
     writes,errors=list(writes),list(errors)
     nonzero_accounts={line.ledger_account_id for line in db.query(AccountMoveLine).filter_by(move_id=movement.id)
@@ -295,7 +295,7 @@ def _observe(db,records,scope):
                 if after.get("return_id")!=ret.id or after.get("order_id")!=order.id:
                     errors.append(ImpactViolation("UNOBSERVED_WRITE",t,row));continue
                 dates=frozenset({_day(after["return_date"])})
-                attrs=tuple((k,after.get(k)) for k in ("return_type","order_type","quantity"))
+                attrs=tuple((k,after.get(k)) for k in ("return_type","order_type","quantity","current_cost","current_tax"))
             else:
                 if after.get("return_id")!=ret.id:
                     errors.append(ImpactViolation("UNOBSERVED_WRITE",t,row));continue

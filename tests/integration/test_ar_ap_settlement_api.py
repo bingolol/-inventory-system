@@ -25,7 +25,7 @@ from models import (
     BankTransaction, OperationLog, Payment, PurchaseOrder, Receipt, SaleOrder,
 )
 from models_finance import (
-    AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
+    AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount, LedgerAccountBalance, SaleReturn, SaleReturnItem,
 )
 
 HEADERS = make_headers()
@@ -92,6 +92,7 @@ def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00",
         "business_date": issue_date,
         "purchase_order_action": "auto_create",
         "payment_method": "company",
+        "purpose": "resale",
         "items": [{"product_id": product_id, "quantity": quantity,
                    "unit_price": unit_price, "tax_rate": "0.01"}],
     }, headers=HEADERS)
@@ -400,23 +401,78 @@ class TestCustomerAging:
         assert _bucket(data, "0-30") == Decimal("101.00")
         assert _sum_aging(data) == Decimal("101.00")
 
-    def test_sale_return_offsets_invoice(self, client):
-        """销售退货按退货金额冲减应收，不留下重复挂账"""
+    def test_sale_return_offsets_invoice(self, client, db):
+        """销售退货按退货金额冲减应收；原次稳定键重放不新增退货/凭证/核销。"""
+        from errors import ErrorCode
+        from services.accounting_periods import get_ledger
+
         cid, name = _customer(client, "退货")
         pid = _service(client, "退货")
         sale_id = _sale(client, name, pid, gross="202.00", tax="2.00",
                         quantity=2, unit_price="100.00")
+        account_id = get_account_id()
+        ledger_id = get_ledger(db, account_id).id
+        sale = db.query(SaleOrder).filter_by(account_id=account_id, id=sale_id).one()
+        original = (sale.id, sale.sale_date_l1, sale.total_price_l1, sale.customer_id)
+        original_ar = _receivable_line(db, "sale_order", sale_id)
+        assert original[2] == Decimal("202.00")
+        assert original_ar is not None and original_ar.debit_l2 == Decimal("202.00")
+        original_move_id = original_ar.move_id
+        assert db.get(AccountMove, original_move_id).ledger_id == ledger_id
+        before = _aging(client, cid)
+        assert Decimal(str(before["balance"])) == _sum_aging(before) == Decimal("202.00")
 
-        resp = client.post(f"/api/sales/{sale_id}/return", json={
-            "return_date": "2026-06-20",
-            "reason": "虚构部分退货",
-            "items": [{"product_id": pid, "quantity": 1}],
-        }, headers=HEADERS)
+        def snapshot():
+            db.expire_all()
+            return tuple(tuple(db.execute(model.__table__.select().order_by(*model.__table__.primary_key.columns)).all())
+                         for model in (SaleOrder, SaleReturn, SaleReturnItem, Receipt, BankTransaction,
+                                       AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccountBalance))
+
+        payload = {"return_date": "2026-06-20", "reason": "虚构部分退货",
+                   "items": [{"product_id": pid, "quantity": 1}]}
+        url = f"/api/sales/{sale_id}/return"
+        initial = snapshot()
+        # 旧客户端无稳定键必须零写，不能为通过测试而放开请求校验。
+        missing = client.post(url, json=payload, headers=HEADERS)
+        assert missing.status_code == 422, missing.text
+        assert missing.json()["error"]["data"]["field"] == "idempotency_key"
+        assert snapshot() == initial
+        payload["idempotency_key"] = "settlement-return-" + _tag()
+        resp = client.post(url, json=payload, headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
+        first = resp.json()["data"]
+        receipt = first["return_receipt"]
+        db.expire_all()
+        ret = db.query(SaleReturn).filter_by(ledger_id=ledger_id, original_order_id=sale_id).one()
+        assert ret.id == receipt["return_id"] and ret.move_id == receipt["move_id"]
+        assert ret.customer_id == cid and ret.status == "posted"
+        assert ret.total_with_tax_l1 == Decimal("101.00")
+        assert ret.return_date_l1.date().isoformat() == "2026-06-20"
+        move = db.get(AccountMove, ret.move_id)
+        assert move.ledger_id == ledger_id and move.source_type == "sale_return" and move.source_id == ret.id
+        ar = _receivable_line(db, "sale_return", ret.id)
+        assert ar is not None and ar.move_id == move.id and ar.credit_l2 == Decimal("101.00")
+        sale = db.get(SaleOrder, sale_id)
+        assert (sale.id, sale.sale_date_l1, sale.total_price_l1, sale.customer_id) == original
+        assert db.get(AccountMove, original_move_id).state == "posted"
+        assert _receivable_line(db, "sale_order", sale_id).debit_l2 == Decimal("202.00")
+        assert not first["idempotent_replay"]
+        after_first = snapshot()
+        assert len(after_first[3]) == len(initial[3]) and len(after_first[4]) == len(initial[4])
+        second = client.post(url, json=payload, headers=HEADERS)
+        assert second.status_code in (200, 201), second.text
+        assert second.json()["data"]["idempotent_replay"] is True
+        assert second.json()["data"]["return_receipt"] == receipt
+        assert snapshot() == after_first
+        conflict = client.post(url, json={**payload, "reason": "不允许同一稳定键改变事实"}, headers=HEADERS)
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["error"]["code"] == ErrorCode.DUPLICATE_ENTRY.value
+        assert snapshot() == after_first
 
         data = _aging(client, cid)
         assert Decimal(str(data["balance"])) == Decimal("101.00")
         assert _bucket(data, "0-30") == Decimal("101.00")
+        assert _sum_aging(data) == Decimal("101.00")
 
     def test_historical_as_of_keeps_pre_payment_aging(self, client):
         """3/14 应收 101、5/20 全额收款：3/31 的余额和账龄都必须是 101"""
@@ -1116,3 +1172,45 @@ class TestReconciliationApplyValidation:
         }, headers=HEADERS)
         assert partial.status_code == 422, partial.text
         assert db.query(AccountPartialReconcile).count() == 0
+
+
+def test_reconciliation_requires_explicit_confirmation_action(client, db):
+    cid, name = _customer(client, "逐笔明确确认")
+    product = _service(client, "逐笔明确确认")
+    bank = _bank_account(client)
+    sale = _sale(client, name, product, issue_date="2026-05-01")
+    receipt = _receipt(client, sale, "101.00", "2026-06-20", bank_account_id=bank)
+    _make_historic_unreconciled(db, receipt)
+    plan = _plan_payload(client)
+    row = next(item for item in plan["receipts"] if item["receipt_id"] == receipt)
+    confirmation = _confirmation(row)
+    payload = {"as_of": AS_OF, "plan_hash": plan["plan_hash"]}
+    before = (db.query(AccountPartialReconcile).count(), db.query(OperationLog).count(),
+              _book_snapshot(db))
+
+    missing = {key: value for key, value in confirmation.items() if key != "action"}
+    for invalid in (missing, {**confirmation, "action": None},
+                    {**confirmation, "action": ""}, {**confirmation, "action": "typo"}):
+        response = client.post("/api/finance/receivable-reconciliation/apply",
+                               json={**payload, "confirmations": [invalid]}, headers=HEADERS)
+        assert response.status_code == 422, response.text
+        db.expire_all()
+        assert (db.query(AccountPartialReconcile).count(), db.query(OperationLog).count(),
+                _book_snapshot(db)) == before
+
+    valid = client.post("/api/finance/receivable-reconciliation/apply",
+                        json={**payload, "confirmations": [confirmation]}, headers=HEADERS)
+    assert valid.status_code == 200, valid.text
+    entity, replay = _response_entity(valid)
+    assert replay is False and entity["data"]["created_count"] == 1
+    assert db.query(AccountPartialReconcile).count() == before[0] + 1
+    assert _book_snapshot(db) == before[2]
+
+    changed_date = client.post("/api/finance/receivable-reconciliation/apply",
+                               json={**payload, "as_of": "2026-07-01",
+                                     "confirmations": [confirmation]}, headers=HEADERS)
+    assert changed_date.status_code == 422, changed_date.text
+    db.expire_all()
+    assert db.query(AccountPartialReconcile).count() == before[0] + 1
+    assert db.query(OperationLog).count() == before[1] + 1
+    assert _book_snapshot(db) == before[2]

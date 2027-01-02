@@ -3,7 +3,8 @@
 覆盖：
 1. 1 月期初（银行 100/存货 300）→ 7 月重建（银行 200/存货 600）：不再叠加成 300/900/1200，
    总账、逐户银行、逐商品库存都对上；旧期初记录保留为历史并留下更正审计；
-2. 跨日期重建（含把新期初建在更早日期）与同日期替换都只生效一次、核对三项；
+2. 跨日期重建（含把新期初建在更早日期）与同日期异事实替换都只生效一次、核对三项；
+   同日期同完整事实原次重放返回原期初及原券，force 也不得再次冲红和入账；
 3. 旧期初已影响后续出库/业务凭证/已结月份时拒绝自动替换并带出影响范围，
    库存、资金、凭证一律不变（force=True 也不能绕过）；
 4. 重建前核对不一致（银行缓存对不上总账、旧期初存货总额没有逐商品明细）时拒绝，
@@ -11,16 +12,18 @@
 """
 from datetime import date
 from decimal import Decimal
+from tests.integration.test_opening_correction_478 import reviewed_opening_payload
 
 import pytest
 
 import models
 from factories import (
-    api_create_bank_account, api_create_product,
+    api_create_bank_account, api_create_product, api_create_customer,
 )
 from helpers import make_headers
 from models import OpeningBalance
-from models_finance import AccountMove, AccountMoveLine, AccountPeriod, LedgerAccount
+from models_finance import AccountMove, AccountMoveLine, AccountPeriod, LedgerAccount, LedgerAccountBalance
+from tests.integration.test_month_end_shared_check_485 import _post_close
 
 pytestmark = pytest.mark.integration
 
@@ -143,7 +146,7 @@ def test_rebuild_jan_to_jul_replaces_old_opening_once(client, db):
     assert len(client.get("/api/opening-balances", headers=HEADERS).json()) == 1
 
     # 确认后：冲红旧期初并按新数字重建，只生效一次
-    accepted = _post_opening(client, _july_payload(product_id, force=True))
+    accepted = _post_opening(client, reviewed_opening_payload(client, _july_payload(product_id, force=True), headers=HEADERS))
     assert accepted.status_code == 200, accepted.text
     new_id = accepted.json()["data"]["id"]
     assert new_id != old_id
@@ -228,7 +231,7 @@ def test_rebuild_to_earlier_date_replaces_old_opening_once(client, db):
         items=[{"product_id": product_id, "quantity": 10, "unit_cost": "30.00"}],
         force=True,
     )
-    accepted = _post_opening(client, january_payload)
+    accepted = _post_opening(client, reviewed_opening_payload(client, january_payload, headers=HEADERS))
     assert accepted.status_code == 200, accepted.text
     new_id = accepted.json()["data"]["id"]
 
@@ -251,47 +254,59 @@ def test_rebuild_to_earlier_date_replaces_old_opening_once(client, db):
     assert len([m for m in _opening_moves(db) if m.source_id == new_id and not m.is_reversal]) == 1
 
 
+def _opening_state(db):
+    db.expire_all()
+    return tuple(tuple(db.execute(model.__table__.select().order_by(*model.__table__.primary_key.columns)).all())
+                 for model in (OpeningBalance, models.OpeningBalanceBankAllocation, models.BankAccount,
+                               models.StockMove, models.Inventory, AccountMove, AccountMoveLine,
+                               LedgerAccountBalance, AccountPeriod, models.OperationLog))
+
+
 def test_same_date_repeat_submission_replaces_once_without_double_counting(client, db):
-    """同日期再提交按替换口径：未确认先拦，确认后冲红旧记录、新期初同日生效，账只计一次。"""
+    """同日同事实只回原记录；同日异事实必须确认后正式冲红、正确数据只生效一次。"""
     bank_id, product_id = _setup_product_and_bank(client, "repeat")
     old_id = _seed_january_opening(client, bank_id, product_id)
-    accepted = _post_opening(client, _july_payload(product_id, force=True))
+    # 与最后目标明确区分：实际用户核对发现7月期初180/540需更正为200/600。
+    previous = _opening_payload(
+        "2026-07-01", bank="180.00", inventory="540.00", paid="720.00",
+        items=[{"product_id": product_id, "quantity": 18, "unit_cost": "30.00"}], force=True,
+    )
+    previous = reviewed_opening_payload(client, previous, headers=HEADERS)
+    accepted = _post_opening(client, previous)
     assert accepted.status_code == 200, accepted.text
     july_id = accepted.json()["data"]["id"]
+    july_move = accepted.json()["data"]["journal_move_id"]
+    assert july_id != old_id and july_move is not None
+    snapshot = _opening_state(db)
+    assert Decimal(str(_bank_row(db, bank_id).balance_l4)) == Decimal("180.00")
+    assert Decimal(str(_inventory_row(db, product_id).quantity_l4)) == Decimal("18")
+    assert Decimal(str(_inventory_row(db, product_id).total_value_l4)) == Decimal("540.00")
+    assert _ledger_net(db, "1002") == Decimal("180.00")
+    assert _ledger_net(db, "1405") == Decimal("540.00")
+    assert _ledger_net(db, "3001") == Decimal("-720.00")
 
-    snapshot = {
-        "active": [row["id"] for row in client.get("/api/opening-balances", headers=HEADERS).json()],
-        "opening_moves": len(_opening_moves(db)),
-        "stock_moves": len(_stock_moves(db)),
-        "logs": db.query(models.OperationLog).count(),
-        "bank": Decimal(str(_bank_row(db, bank_id).balance_l4)),
-        "qty": Decimal(str(_inventory_row(db, product_id).quantity_l4)),
-        "value": Decimal(str(_inventory_row(db, product_id).total_value_l4)),
-        "net_1002": _ledger_net(db, "1002"),
-        "net_1405": _ledger_net(db, "1405"),
-    }
+    # 完整原事实重送是原次幂等（不因force=true或原响应丢失而反向重建）。
+    for force in (False, True):
+        replay = _post_opening(client, {**previous, "force": force})
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["data"]["id"] == july_id
+        assert replay.json()["data"]["journal_move_id"] == july_move
+        assert _opening_state(db) == snapshot
 
-    # 未确认：同日再提交返回确认门，状态一字不改
+    # 同日不同事实不得套原幂等；未确认先显示原记录且一字不改。
     error = _error_of(_post_opening(client, _july_payload(product_id, force=False)))
     assert error["code"] == SHADOW_CODE
     assert error["data"]["previous_id"] == july_id
     assert error["data"]["previous_date"] == "2026-07-01"
-    assert [row["id"] for row in client.get("/api/opening-balances", headers=HEADERS).json()] == snapshot["active"]
-    assert len(_opening_moves(db)) == snapshot["opening_moves"]
-    assert len(_stock_moves(db)) == snapshot["stock_moves"]
-    assert db.query(models.OperationLog).count() == snapshot["logs"]
-    assert Decimal(str(_bank_row(db, bank_id).balance_l4)) == snapshot["bank"]
-    assert Decimal(str(_inventory_row(db, product_id).quantity_l4)) == snapshot["qty"]
-    assert Decimal(str(_inventory_row(db, product_id).total_value_l4)) == snapshot["value"]
-    assert _ledger_net(db, "1002") == snapshot["net_1002"]
-    assert _ledger_net(db, "1405") == snapshot["net_1405"]
+    assert _opening_state(db) == snapshot
     assert db.get(OpeningBalance, old_id).is_reversed is True
 
-    # 确认后：冲红 7 月旧记录，新期初仍落在 7 月 1 日；金额只计一次
-    replaced = _post_opening(client, _july_payload(product_id, force=True))
+    # 确认后：冲红7月旧记录，新期初仍在7月1日；原验收200/600/800不改变。
+    replaced = _post_opening(client, reviewed_opening_payload(client, _july_payload(product_id, force=True), headers=HEADERS))
     assert replaced.status_code == 200, replaced.text
     new_id = replaced.json()["data"]["id"]
-    assert new_id != july_id
+    new_move = replaced.json()["data"]["journal_move_id"]
+    assert new_id != july_id and new_move != july_move
 
     active = client.get("/api/opening-balances", headers=HEADERS).json()
     assert len(active) == 1 and active[0]["id"] == new_id and active[0]["date"] == "2026-07-01"
@@ -302,6 +317,18 @@ def test_same_date_repeat_submission_replaces_once_without_double_counting(clien
     assert Decimal(str(_inventory_row(db, product_id).total_value_l4)) == Decimal("600.00")
     assert _ledger_net(db, "1002") == Decimal("200.00")
     assert _ledger_net(db, "1405") == Decimal("600.00")
+    assert _ledger_net(db, "3001") == Decimal("-800.00")
+    moves = _opening_moves(db)
+    assert len(moves) == 5 and len([m for m in moves if m.is_reversal]) == 2
+    assert [m.reversed_entry_id for m in moves if m.is_reversal and m.source_id == july_id] == [july_move]
+    assert db.get(AccountMove, july_move).date_l1 == db.get(AccountMove, new_move).date_l1 == date(2026, 7, 1)
+    assert len(_stock_moves(db)) == 5
+    final_state = _opening_state(db)
+    for force in (False, True):
+        replay = _post_opening(client, _july_payload(product_id, force=force))
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["data"]["id"] == new_id and replay.json()["data"]["journal_move_id"] == new_move
+        assert _opening_state(db) == final_state
 
     bs = client.get("/api/financial-reports/balance-sheet",
                     params={"date": "2026-07-01"}, headers=HEADERS)
@@ -316,6 +343,7 @@ def test_rebuild_blocked_when_old_opening_has_downstream_sale(client, db):
     bank_id, product_id = _setup_product_and_bank(client, "blocked-sale")
     old_id = _seed_january_opening(client, bank_id, product_id)
 
+    customer_id, _ = api_create_customer(client, HEADERS, name="期初重建测试客户")
     sale = client.post("/api/invoices/quick", json={
         "certification_status": "n_a",
         "is_red_invoice": False,
@@ -330,7 +358,7 @@ def test_rebuild_blocked_when_old_opening_has_downstream_sale(client, db):
         "buyer_name": "期初重建测试客户",
         "issue_date": "2026-02-10",
         "business_date": "2026-02-10",
-        "sale_order_action": "auto_create",
+        "sale_order_action": "auto_create", "partner_id": customer_id,
         "items": [{
             "product_id": product_id, "quantity": 2,
             "unit_price": "50.00", "tax_rate": "0",
@@ -374,24 +402,35 @@ def test_rebuild_blocked_when_old_opening_has_downstream_sale(client, db):
 
 def test_rebuild_blocked_when_period_closed_after_old_opening(client, db):
     bank_id, _ = _setup_product_and_bank(client, "closed-period")
-    old_id = _post_opening(client, _opening_payload(
-        "2026-01-01", bank="100.00", paid="100.00",
-    )).json()["data"]["id"]
+    original = _post_opening(client, _opening_payload("2026-01-01", bank="100.00", paid="100.00"))
+    assert original.status_code == 200, original.text
+    old_id = original.json()["data"]["id"]
+    old_move = original.json()["data"]["journal_move_id"]
     from finance_integration import get_existing_ledger_id
     ledger_id = get_existing_ledger_id(db, 1)
-    db.add(AccountPeriod(
-        ledger_id=ledger_id, name="2026-01",
-        date_start=date(2026, 1, 1), date_end=date(2026, 1, 31),
-        state="closed", cost_closed=True, profit_closed=True,
-    ))
-    db.commit()
-
-    error = _error_of(_post_opening(client, _opening_payload(
-        "2026-07-01", bank="200.00", paid="200.00", force=True,
-    )))
-    assert error["code"] == BLOCKED_CODE
-    assert error["data"]["closed_periods"] == ["2026-01"]
-    assert "已月结期间 2026-01" in error["message"]
+    # 真实正式月结，不由测试直接塞一个关闭状态绕过共同核对。
+    db.rollback()
+    closed = _post_close(client, period="2026-01")
+    assert closed.status_code == 200 and closed.json()["status"] == "ok", closed.text
+    db.expire_all()
+    period = db.query(AccountPeriod).filter_by(ledger_id=ledger_id, name="2026-01").one()
+    assert period.state == "closed" and period.profit_closed
+    from services.accounting_periods import is_period_closed
+    # 本场景只有期初银行，无成本结转；正式月结仍关闭整个1月。
+    assert is_period_closed(db, 1, date(2026, 1, 1))
+    assert not is_period_closed(db, 1, date(2026, 7, 1))
+    assert db.get(AccountMove, old_move).date_l1 == date(2026, 1, 1)
+    before = _opening_state(db)
+    # 新7月未关闭，命中的是旧原始事实日期的统一前置期间闸，不是新日期。
+    for force in (False, True):
+        error = _error_of(_post_opening(client, _opening_payload(
+            "2026-07-01", bank="200.00", paid="200.00", force=force,
+        )))
+        assert error["code"] == "PERIOD_CLOSED"
+        assert error["data"]["period"] == "2026-01"
+        assert error["data"]["command"] == "CreateOpeningBalance"
+        assert "2026-01" in error["message"] and "已月结" in error["message"]
+        assert _opening_state(db) == before
 
     active = client.get("/api/opening-balances", headers=HEADERS).json()
     assert len(active) == 1 and active[0]["id"] == old_id
@@ -448,7 +487,7 @@ def test_rebuild_check_failed_when_old_inventory_has_no_item_detail(client, db):
 
 
 def test_rebuild_rolls_back_when_stock_reversal_fails_midway(client, db):
-    """重建中途失败（第二个商品库存不足）必须整体回滚：第一个商品也不能被冲红。"""
+    """第二商品缓存缺损：实际原流与成本真源拒绝，整个重建不产生任何业务记录。"""
     bank_id, _ = api_create_bank_account(client, HEADERS)
     p1, _ = api_create_product(
         client, HEADERS, name="期初重建商品-回滚1", sku="SKU-467-RB1",
@@ -468,18 +507,26 @@ def test_rebuild_rolls_back_when_stock_reversal_fails_midway(client, db):
     assert created.status_code == 200, created.text
     old_id = created.json()["data"]["id"]
 
+    target = reviewed_opening_payload(client, _opening_payload(
+        "2026-07-01", bank="200.00", inventory="600.00", paid="800.00",
+        items=[{"product_id": p1, "quantity": 20, "unit_cost": "30.00"}],
+        force=True,
+    ), headers=HEADERS)
     inv2 = _inventory_row(db, p2)
     inv2.quantity_l4 = 5
     db.commit()
     db.expire_all()
 
-    response = _post_opening(client, _opening_payload(
-        "2026-07-01", bank="200.00", inventory="600.00", paid="800.00",
-        items=[{"product_id": p1, "quantity": 20, "unit_cost": "30.00"}],
-        force=True,
-    ))
-    error = _error_of(response)
-    assert error["code"] == "INVENTORY_INSUFFICIENT"
+    from tests.integration.test_ledger_identity import _physical_snapshot
+    db.rollback()
+    before = _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
+    response = _post_opening(client, target)
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "INVENTORY_COST_BASIS_INVALID"
+    assert error["data"]["details"] == f"商品 #{p2} 原库存流水与实际缓存数量/价值/均价不同或缺失，请先核对，不自动覆盖历史来源"
+    db.rollback()
+    assert _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens")) == before
 
     db.expire_all()
     active = client.get("/api/opening-balances", headers=HEADERS).json()

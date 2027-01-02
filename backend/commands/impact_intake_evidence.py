@@ -114,9 +114,9 @@ def _audit_effect(op, *, minimum=0):
 def _existing_creation(cmd, db, scope):
     from crud.intake import matching_numbers
     from schemas.invoice import normalize_invoice_no
-    from commands.intake_commands import _clean_text
+    from schemas.intake import clean_intake_text
 
-    number = _clean_text(cmd.changes.get("invoice_no"))
+    number = clean_intake_text(cmd.changes.get("invoice_no"))
     found = matching_numbers(db, scope.account_id, normalize_invoice_no(number)) if number else []
     return found[0] if len(found) == 1 else None
 

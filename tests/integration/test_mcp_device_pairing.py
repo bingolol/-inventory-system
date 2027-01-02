@@ -11,7 +11,7 @@ from mcp_server import account_context, tools
 from models import McpDeviceGrant, UserToken
 from services import mcp_access
 from test_support.auth import TEST_ADMIN_PASSWORD, TEST_ADMIN_USERNAME
-from tests.integration.test_ledger_identity import _headers, _new
+from tests.integration.test_ledger_identity import _headers, _new, _physical_snapshot
 
 
 @pytest.fixture
@@ -93,6 +93,21 @@ def test_read_pairing_is_once_scoped_and_refreshes_then_logout_revokes(client, d
     another = _new(client, "mcp-pair-not-authorized")
     owner = _login(client)
     pair = _pending(client, book, owner)
+    # Real HTTP public row/receipt on the selected ledger. The code and
+    # expiry belong to the pending create response, never the listing.
+    public = {key: pair[key] for key in ("pairing_id", "account_id", "ledger_uid",
+                                         "client_name", "access", "status")}
+    assert (public["account_id"], public["ledger_uid"], public["client_name"], public["access"]) == (
+        book["id"], book["ledger_uid"], "假账助手设备", "read")
+    assert set(pair) == set(public) | {"code", "expires_at"}
+    assert len(pair["pairing_id"]) == 32 and int(pair["pairing_id"], 16) > 0
+    assert isinstance(pair["code"], str) and len(pair["code"]) == 8 and pair["code"].isdigit()
+    assert isinstance(pair["expires_at"], str) and datetime.fromisoformat(pair["expires_at"])
+    pending_list = _at(client, book, owner, "GET", "/api/mcp-access")
+    foreign_list = _at(client, another, owner, "GET", "/api/mcp-access")
+    assert pending_list.status_code == foreign_list.status_code == 200
+    assert pending_list.json() == {"items": [public]}
+    assert foreign_list.json() == {"items": []}
     with pytest.raises(BusinessError) as absent:
         tools.get_connection_context({})
     assert absent.value.code == ErrorCode.AUTH_REQUIRED
@@ -109,6 +124,10 @@ def test_read_pairing_is_once_scoped_and_refreshes_then_logout_revokes(client, d
     approved = _approve(client, book, owner, pair)
     assert approved.status_code == 200, approved.text
     assert "code" not in approved.json() and approved.json()["access"] == "read"
+    expected_approved = {**public, "status": "approved", "launch_config": None}
+    assert approved.json() == expected_approved
+    actual_list = _at(client, book, owner, "GET", "/api/mcp-access")
+    assert actual_list.status_code == 200 and actual_list.json() == {"items": [expected_approved]}
     assert _approve(client, book, owner, pair).status_code == 422
     instance = _select(monkeypatch, pair)
     assert tools.list_products({})["products"] == []
@@ -160,6 +179,12 @@ def test_pairing_attempt_limit_and_governed_revocation(client, db, monkeypatch, 
     assert _approve(client, book, owner, abandoned).status_code == 422
     locked = db.get(McpDeviceGrant, abandoned["pairing_id"])
     assert locked.attempts == mcp_access.MAX_ATTEMPTS and locked.code_hash is None
+    ended = {key: abandoned[key] for key in ("pairing_id", "account_id", "ledger_uid",
+                                             "client_name", "access")}
+    ended["status"] = "expired"
+    expired_list = _at(client, book, owner, "GET", "/api/mcp-access")
+    assert expired_list.status_code == 200
+    assert expired_list.json() == {"items": [ended]}
 
     pair = _pending(client, book, owner, "read_write")
     active = _approve(client, book, owner, pair)
@@ -174,9 +199,71 @@ def test_pairing_attempt_limit_and_governed_revocation(client, db, monkeypatch, 
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["status"] == "revoked" and revoked.json()["local_secret_removed"]
     assert pair["pairing_id"] not in {key[1] for key in safe_fake_vault}
+    revoked_public = {key: pair[key] for key in ("pairing_id", "account_id", "ledger_uid",
+                                                 "client_name", "access")}
+    revoked_public["status"] = "revoked"
+    listed = _at(client, book, owner, "GET", "/api/mcp-access")
+    assert listed.status_code == 200
+    actual = listed.json()
+    assert set(actual) == {"items"} and len(actual["items"]) == 2
+    assert {row["pairing_id"]: row for row in actual["items"]} == {
+        ended["pairing_id"]: ended, revoked_public["pairing_id"]: revoked_public,
+    }
     with pytest.raises(BusinessError) as denied:
         tools.list_products({})
     assert denied.value.code == ErrorCode.AUTH_TOKEN_INVALID
+
+
+def test_list_public_grants_rejects_malformed_source_without_secret_disclosure(
+        client, db, monkeypatch, safe_fake_vault, caplog):
+    book = _new(client, "mcp-grants-public-contract")
+    different = _new(client, "mcp-grants-public-foreign")
+    owner = _login(client)
+    pair = _pending(client, book, owner)
+    public = {key: pair[key] for key in ("pairing_id", "account_id", "ledger_uid",
+                                         "client_name", "access", "status")}
+    actual = _at(client, book, owner, "GET", "/api/mcp-access")
+    assert actual.status_code == 200 and actual.json() == {"items": [public]}
+    foreign = _at(client, different, owner, "GET", "/api/mcp-access")
+    assert foreign.status_code == 200 and foreign.json() == {"items": []}
+    assert client.request("GET", "/api/mcp-access", bind_ledger=False,
+                          headers={**_headers(book), "Authorization": "Bearer invalid-fixture-token"}).status_code == 401
+
+    # Mutate only the returned source projection after real authorization and
+    # actual grant lookup; never insert fake credentials into the database.
+    actual_owner_grants = mcp_access.owner_grants
+    marker = "SYNTHETIC-MCP-SECRET-MUST-NOT-LEAK"
+    before = _physical_snapshot(db.get_bind())
+    damaged = [{k: v for k, v in public.items() if k != key} for key in public]
+    damaged += [{**public, key: value} for key, value in (
+        ("pairing_id", 7), ("account_id", "1"), ("ledger_uid", None),
+        ("client_name", []), ("access", True), ("status", "unexpected"),
+        ("code", marker), ("device_secret", marker), ("access_token", marker),
+        ("device_hash", marker), ("access_hash", marker), ("code_hash", marker),
+        ("launch_config", None),
+    )]
+    damaged.extend((
+        {**public, "status": "approved"},
+        {**public, "status": "approved", "launch_config": {"secret": marker}},
+    ))
+    caplog.clear()
+    for malformed in damaged:
+        def corrupted_source(session, scope):
+            assert actual_owner_grants(session, scope) == [public]
+            return [malformed]
+
+        with monkeypatch.context() as fault:
+            fault.setattr(mcp_access, "owner_grants", corrupted_source)
+            response = _at(client, book, owner, "GET", "/api/mcp-access")
+            assert response.status_code == 409, response.text
+            error = response.json()["error"]
+            assert error["code"] == ErrorCode.DATA_INTEGRITY_ERROR.value
+            assert error["data"]["reason_code"] == "mcp_public_grants_invalid"
+            assert marker not in response.text
+            assert marker not in caplog.text
+        actual = _at(client, book, owner, "GET", "/api/mcp-access")
+        assert actual.status_code == 200 and actual.json() == {"items": [public]}
+        assert _physical_snapshot(db.get_bind()) == before
 
 
 def test_member_regrant_cannot_reopen_previous_device_or_approved_card(client, db, monkeypatch, safe_fake_vault):

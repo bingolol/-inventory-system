@@ -13,7 +13,12 @@ from decimal import Decimal
 import pytest
 
 from account_codes import PRODUCTION_COST
+from commands.base import dispatch
+from commands.month_end import MonthEndClose, ReopenPeriod
+from errors import BusinessError, ErrorCode
+from test_support import command_session as command_fixtures
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
+from test_support.period_source import explicit_test_period_id
 from engine_period_close import PeriodCloseEngine
 from tests.factories import ensure_default_account
 
@@ -60,6 +65,9 @@ def net_balance(db, ledger_id, code, before=None):
     return total
 
 
+db = command_fixtures.signed_db
+
+
 @pytest.fixture
 def ledger(db):
     ensure_default_account(db, account_id=1)
@@ -74,10 +82,12 @@ class TestPeriodClose:
             ("6601", Decimal("400"), Decimal("0")),
         ], datetime(2026, 6, 10))
 
-        result = PeriodCloseEngine(db).execute(1, "2026-06")
+        result = PeriodCloseEngine(db).execute(1, "2026-06", account_period_id=explicit_test_period_id(db, 1, "2026-06"))
 
         assert result["status"] == "ok"
         assert result["net_profit"] == 600.0
+        closed = db.query(AccountMove).filter_by(ledger_id=ledger.id, source_type="period_close").one()
+        assert closed.account_period_id == explicit_test_period_id(db, 1, "2026-06")
         # 每个损益科目（含子科目口径）结平
         assert net_balance(db, ledger.id, "6001") == Decimal("0")
         assert net_balance(db, ledger.id, "6601") == Decimal("0")
@@ -89,10 +99,20 @@ class TestPeriodClose:
             ("6001", Decimal("0"), Decimal("500")),
         ], datetime(2026, 6, 10))
         engine = PeriodCloseEngine(db)
-        first = engine.execute(1, "2026-06")
+        first = engine.execute(1, "2026-06", account_period_id=explicit_test_period_id(db, 1, "2026-06"))
         assert first["status"] == "ok"
-        second = engine.execute(1, "2026-06")
-        assert second["status"] == "skipped"
+        source_period_id = explicit_test_period_id(db, 1, "2026-06")
+        before = db.query(AccountMove).count()
+        with pytest.raises(BusinessError) as closed:
+            engine.execute(1, "2026-06", account_period_id=source_period_id)
+        assert closed.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+        assert db.query(AccountMove).count() == before
+        db.commit()
+        second = dispatch(MonthEndClose(account_id=1, operator="user", period="2026-06"), db)
+        assert second["idempotent_replay"] is True
+        assert second["period_close"]["status"] == "skipped"
+        assert second["account_period_id"] == source_period_id
+        assert db.query(AccountMove).count() == before
 
     def test_force_rerun_does_not_double_book(self, db, ledger):
         post_manual_move(db, ledger.id, [
@@ -100,8 +120,18 @@ class TestPeriodClose:
             ("6601", Decimal("400"), Decimal("0")),
         ], datetime(2026, 6, 10))
         engine = PeriodCloseEngine(db)
-        engine.execute(1, "2026-06")
-        rerun = engine.execute(1, "2026-06", force=True)
+        engine.execute(1, "2026-06", account_period_id=explicit_test_period_id(db, 1, "2026-06"))
+        source_period_id = explicit_test_period_id(db, 1, "2026-06")
+        before = db.query(AccountMove).count()
+        with pytest.raises(BusinessError) as force_denied:
+            engine.execute(1, "2026-06", force=True, account_period_id=source_period_id)
+        assert force_denied.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+        assert db.query(AccountMove).count() == before
+        db.commit()
+        reopened = dispatch(ReopenPeriod(account_id=1, operator="user", period="2026-06",
+                                         reason="核对原结转后重结"), db)
+        assert reopened["account_period_id"] == source_period_id
+        rerun = engine.execute(1, "2026-06", account_period_id=source_period_id)
 
         assert rerun["status"] == "ok"
         assert rerun["net_profit"] == 600.0
@@ -113,7 +143,7 @@ class TestPeriodClose:
             ("6001", Decimal("0"), Decimal("800")),
             ("6601", Decimal("300"), Decimal("0")),
         ], datetime(2026, 12, 5))
-        result = PeriodCloseEngine(db).execute(1, "2026-12")
+        result = PeriodCloseEngine(db).execute(1, "2026-12", account_period_id=explicit_test_period_id(db, 1, "2026-12"))
 
         assert result["status"] == "ok"
         assert result["year_close"]["status"] == "ok"
@@ -121,6 +151,34 @@ class TestPeriodClose:
         # 年结后 4103 结平，4104 贷方净额 500
         assert net_balance(db, ledger.id, "4103") == Decimal("0")
         assert net_balance(db, ledger.id, "4104") == Decimal("-500")
+
+    def test_explicit_period_source_rejects_missing_wrong_and_closed(self, db, ledger):
+        from services.accounting_periods import ensure_open_period
+        from finance_integration import get_existing_ledger
+
+        post_manual_move(db, ledger.id, [
+            ("6001", Decimal("0"), Decimal("1000")),
+            ("6601", Decimal("400"), Decimal("0")),
+        ], datetime(2026, 6, 10))
+        ensure_default_account(db, account_id=2, name="另一合成账套", code="other-period")
+        foreign_ledger = get_existing_ledger(db, 2)
+        assert foreign_ledger.id != ledger.id
+        other_period = ensure_open_period(db, foreign_ledger.id, "2026-06")
+        wrong_month = ensure_open_period(db, ledger.id, "2026-07")
+        actual_id = explicit_test_period_id(db, 1, "2026-06")
+        before = db.query(AccountMove).count()
+        engine = PeriodCloseEngine(db)
+        for wrong_id in (None, other_period.id, wrong_month.id):
+            with pytest.raises(BusinessError) as denied:
+                engine.execute(1, "2026-06", account_period_id=wrong_id)
+            assert denied.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+            assert db.query(AccountMove).count() == before
+        assert engine.execute(1, "2026-06", account_period_id=actual_id)["net_profit"] == 600.0
+        after = db.query(AccountMove).count()
+        with pytest.raises(BusinessError) as closed:
+            engine.execute(1, "2026-06", account_period_id=actual_id)
+        assert closed.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+        assert db.query(AccountMove).count() == after
 
     def test_production_cost_not_in_pnl_close_lists(self):
         """静态断言：4001 不在月结损益结转清单（防误结转，ADR-0007 边界）。"""
@@ -134,7 +192,7 @@ class TestPeriodClose:
             ("6001", Decimal("0"), Decimal("300")),
         ], datetime(2026, 6, 10))
 
-        result = PeriodCloseEngine(db).execute(1, "2026-06")
+        result = PeriodCloseEngine(db).execute(1, "2026-06", account_period_id=explicit_test_period_id(db, 1, "2026-06"))
 
         assert result["status"] == "ok"
         assert result["net_profit"] == 300.0  # 4001 余额不计入当期损益

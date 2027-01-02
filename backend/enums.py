@@ -56,6 +56,13 @@ class TaxpayerType:
     SMALL_MICRO = "small_micro"
 
 
+class TaxpayerIdentityConfirmationStatus:
+    """Evidence confirmation of the taxpayer's historical identity, not bank reconciliation."""
+
+    UNCONFIRMED = "unconfirmed"
+    CONFIRMED = "confirmed"
+
+
 class UrbanTaxRateTier:
     """城建税档次（《城市维护建设税法》第四条）：只存档次，税率映射在 policy/surcharge_facts.py。"""
     CITY = "city"
@@ -223,6 +230,12 @@ class InvoiceStatus:
     INVOICED = "已开"
     NOT_INVOICED = "未开"
     NOT_NEEDED = "不需开"
+
+
+class AccountMoveState:
+    """总账凭证实际生命周期：过账前草稿，明细与余额完成后封存为已过账。"""
+    DRAFT = "draft"
+    POSTED = "posted"
 
 
 class IntakeStatus:
@@ -508,6 +521,52 @@ class RelatedDocumentKind:
     STOCK_REVERSAL = "stock_reversal"                # 历史退货冲回流水
 
 
+class ReportDifferenceScope:
+    """金额差异的比较范围；与报表取数来源模式是不同口径。"""
+    LEDGER = "ledger"
+    EXTERNAL = "external"
+
+
+class ReportVerification:
+    """报表来源链接的核验方式，不等同于来源单据类型。"""
+    CONFIRMED = "confirmed"
+    USER_STATED = "user_stated"
+    SYSTEM_QUERY = "system_query"
+    UNVERIFIED = "unverified"
+
+
+class IntakeBusinessStatus:
+    DRAFT = "draft"
+    PREVIEWED = "previewed"
+    EXECUTING = "executing"
+    EXECUTED = "executed"
+    FAILED = "failed"
+
+
+class ReportExplanationStatus:
+    DRAFT = "draft"
+    CONFIRMED = "confirmed"
+    ARCHIVED = "archived"
+
+
+class KnowledgeRuleStatus:
+    """知识规则版本的完整生命周期（与报表基准状态不同）。"""
+    DRAFT = "draft"
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"
+    RETIRED = "retired"
+
+
+class ReportBaselineStatus:
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"
+
+
+class PurchaseInvoiceDiscrepancyStatus:
+    PENDING = "pending"
+    RESOLVED = "resolved"
+
+
 class ReportSourceMode:
     """报表取数口径：决定 DualSource 用哪一侧，以及正文是否为嵌套读数。
 
@@ -646,9 +705,8 @@ PAYMENT_RELATED_ENTITY_TYPES = (
     EntityType.TAX_PAYABLE.value,     # 缴税
 )
 # 申报状态派生的适用税种子集：只有这三种有申报属期，iit 走代扣不走申报
-DECLARATION_TAX_TYPE_VALUES = (
-    PaymentTaxType.VAT, PaymentTaxType.SURCHARGE, PaymentTaxType.INCOME_TAX,
-)
+VAT_PERIOD_DECLARATION_TAX_TYPES = (PaymentTaxType.VAT, PaymentTaxType.SURCHARGE)
+DECLARATION_TAX_TYPE_VALUES = (*VAT_PERIOD_DECLARATION_TAX_TYPES, PaymentTaxType.INCOME_TAX)
 DECLARATION_TAX_TYPE_PATTERN = _enum_pattern(DECLARATION_TAX_TYPE_VALUES)
 PAYMENT_TAX_TYPE_LABELS = {
     PaymentTaxType.VAT: "增值税",
@@ -687,6 +745,7 @@ class KnowledgeTargetType:
     TRANSACTION_SCENE = "transaction_scene"
 
 
+KNOWLEDGE_RULE_STATUS_VALUES = _enum_values(KnowledgeRuleStatus)
 KNOWLEDGE_TARGET_TYPE_VALUES = _enum_values(KnowledgeTargetType)
 KNOWLEDGE_TARGET_TYPE_LABELS = {
     KnowledgeTargetType.REPORT_LINE: "报表行",
@@ -723,6 +782,8 @@ INVOICE_STATUS_VALUES = _enum_values(InvoiceStatus)
 FLOW_CATEGORY_VALUES = _enum_values(FlowCategory)
 TRANSACTION_TYPE_VALUES = _enum_values(TransactionType)
 TAXPAYER_TYPE_VALUES = _enum_values(TaxpayerType)
+TAXPAYER_IDENTITY_CONFIRMATION_STATUS_VALUES = _enum_values(TaxpayerIdentityConfirmationStatus)
+TAXPAYER_IDENTITY_CONFIRMATION_STATUS_PATTERN = _enum_pattern(TAXPAYER_IDENTITY_CONFIRMATION_STATUS_VALUES)
 URBAN_TAX_RATE_TIER_VALUES = _enum_values(UrbanTaxRateTier)
 ACCOUNT_KIND_PATTERN = _enum_pattern(ACCOUNT_KIND_VALUES)
 INCOME_TAX_METHOD_VALUES = _enum_values(IncomeTaxMethod)
@@ -855,6 +916,8 @@ RED_INVOICE_CHANGE_TYPES = tuple(
     value for value in INVOICE_CHANGE_TYPE_VALUES if value != InvoiceChangeType.NORMAL)
 # 退货与折让改变了已开票的数量或金额，必须给出实际发生日期
 CHANGE_TYPES_NEEDING_CHANGE_DATE = (InvoiceChangeType.RETURN, InvoiceChangeType.ALLOWANCE)
+# 整单错误更正允许普通历史红票或明确开票错误更正；不包括退货、折让。
+WHOLE_INVOICE_CORRECTION_CHANGE_TYPES = (InvoiceChangeType.NORMAL, InvoiceChangeType.CORRECTION)
 # 可申报增值税的身份；small_micro 是所得税优惠资格，不是增值税申报身份
 VAT_FILING_TAXPAYER_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
 # 建账身份子集：建账要落初始身份记录并决定 1%/13% 计税，而 small_micro 是
@@ -1305,6 +1368,10 @@ ENUM_LABELS = {
         TaxpayerType.GENERAL: "一般纳税人",
         TaxpayerType.SMALL_MICRO: "小型微利企业",
     },
+    "taxpayer_identity_confirmation_status": {
+        TaxpayerIdentityConfirmationStatus.UNCONFIRMED: "待确认",
+        TaxpayerIdentityConfirmationStatus.CONFIRMED: "已确认",
+    },
     "urban_tax_rate_tier": {
         UrbanTaxRateTier.CITY: "市区（7%）",
         UrbanTaxRateTier.COUNTY: "县城、镇（5%）",
@@ -1408,12 +1475,34 @@ INVENTORY_DISPOSITIONS_BY_DIRECTION = {
 }
 INVENTORY_DISPOSITION_LABELS={"gain":"盘盈转销","management":"管理责任/正常损耗",
     "compensation":"责任人或保险赔偿","abnormal":"非常损失"}
+# Purpose labels are contextual: "resale" means different things for sales and purchases.
+ENUM_LABELS["intake_sale_purpose"] = {
+    IntakeBusinessPurpose.RESALE: "销售商品", IntakeBusinessPurpose.SERVICE: "维修等服务",
+}
+ENUM_LABELS["intake_fixed_asset_purpose"] = {
+    IntakeBusinessPurpose.SELF_USE: "公司自用固定资产",
+}
+ENUM_LABELS["intake_expense_purpose"] = {IntakeBusinessPurpose.EXPENSE: "已经发生的费用"}
+ENUM_LABELS["intake_business_status"] = {
+    IntakeBusinessStatus.DRAFT: "已保存事实，尚未入账",
+    IntakeBusinessStatus.PREVIEWED: "预演已就绪，尚未入账",
+    IntakeBusinessStatus.EXECUTING: "正在执行入账，结果待核对",
+    IntakeBusinessStatus.FAILED: "处理失败，尚未入账",
+    IntakeBusinessStatus.EXECUTED: "已执行入账",
+}
+ENUM_LABELS["report_explanation_status"] = {
+    ReportExplanationStatus.DRAFT: "草稿",
+    ReportExplanationStatus.CONFIRMED: "已确认",
+    ReportExplanationStatus.ARCHIVED: "已归档",
+}
 ENUM_LABELS["inventory_disposition"]=INVENTORY_DISPOSITION_LABELS
 ENUM_LABELS["gain_account_code"]={entry[0]:entry[1] for entry in CHART_OF_ACCOUNTS if entry[0] in GAIN_ACCOUNT_CODES}
 ENUM_LABELS["gain_account_codes"]=ENUM_LABELS["gain_account_code"]
 
 # ── 枚举导出映射（供 /api/enums 使用）──
 ALL_ENUMS = {
+    "intake_business_status": _enum_values(IntakeBusinessStatus),
+    "report_explanation_status": _enum_values(ReportExplanationStatus),
     "expense_categories": EXPENSE_CATEGORIES,
     "expense_functional_categories": EXPENSE_FUNCTIONAL_CATEGORIES,
     "intake_excluded_expense_categories": INTAKE_EXCLUDED_EXPENSE_CATEGORIES,
@@ -1445,6 +1534,7 @@ ALL_ENUMS = {
     # 收款方式与付款方式同域（PaymentMethod）：422 合法值提示从这里取清单（Error-AP8）
     "receipt_method": PAYMENT_METHOD_VALUES,
     "invoice_direction": INVOICE_DIRECTION_VALUES,
+    "invoice_review_status": INVOICE_REVIEW_STATUS_VALUES,
     "invoice_type": INVOICE_TYPE_VALUES,
     "certification_status": CERTIFICATION_STATUS_VALUES,
     "invoice_status": INVOICE_STATUS_VALUES,
@@ -1452,6 +1542,7 @@ ALL_ENUMS = {
     "transaction_type": TRANSACTION_TYPE_VALUES,
     "personal_transaction_type": PERSONAL_TRANSACTION_TYPES,
     "taxpayer_type": TAXPAYER_TYPE_VALUES,
+    "taxpayer_identity_confirmation_status": TAXPAYER_IDENTITY_CONFIRMATION_STATUS_VALUES,
     # 建账身份子集：注册页下拉只给这两个（small_micro 是优惠资格，不是建账身份）
     "account_setup_taxpayer_type": ACCOUNT_SETUP_TAXPAYER_TYPES,
     "urban_tax_rate_tier": URBAN_TAX_RATE_TIER_VALUES,
@@ -1481,6 +1572,8 @@ ALL_ENUMS = {
     # 来源引用类型合法值（#210）：单据族由 EntityType 派生 + 报表族由 ReportSourceKind 派生，
     # 接口校验 pattern 与界面标签都取自这里，不在别处抄第二份清单（#212）。
     "source_ref_types": SOURCE_REF_TYPE_VALUES,
+    # 报表来源核验状态，前端只消费同一权威值集。
+    "report_verification": _enum_values(ReportVerification),
     # 资料收件下拉：按业务类型给出可选收付款方式（#184，前端不抄组合规则）
     "intake_settlement_by_business_kind": {
         kind: list(values) for kind, values in INTAKE_SETTLEMENT_BY_BUSINESS_KIND.items()},

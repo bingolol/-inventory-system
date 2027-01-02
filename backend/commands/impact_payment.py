@@ -2,7 +2,7 @@
 from datetime import datetime
 
 import models
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, journal_day as _day, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -35,31 +35,18 @@ def _source_refs(db, account_id, kind, identity, tax_type, tax_period, declarati
 
 
 def _roots(db, scope, payment_id):
-    from services.personal_advance_link import get_linked_advance
+    from services.cash_original_evidence import require_original_cash_evidence
     payment = db.get(models.Payment, payment_id)
     if payment is None or payment.account_id != scope.account_id or payment.amount_l1 <= 0:
         raise _invalid("原付款回执未核实")
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
-    moves = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id, source_type=EntityType.PAYMENT.value,
-            source_id=payment.id, is_reversal=False, state="posted").all()
-    if len(moves) != 1 or _day(moves[0].date_l1) != _day(payment.payment_date_l1):
-        raise _invalid("付款原凭证的来源、日期或状态不唯一")
-    roots = {"payment": RowRef("payments", payment.id), "voucher": RowRef("account_moves", moves[0].id)}
-    if payment.payment_method == "company":
-        tx = db.get(models.BankTransaction, payment.bank_transaction_id) if payment.bank_transaction_id else None
-        if (tx is None or tx.account_id != scope.account_id or tx.bank_account_id != payment.bank_account_id
-                or tx.source_type != EntityType.PAYMENT.value or tx.source_id != payment.id or tx.transaction_type != "outflow"
-                or tx.amount_l1 != payment.amount_l1 or _day(tx.transaction_date_l1) != _day(payment.payment_date_l1)):
-            raise _invalid("付款原银行流水与手持原单不一致")
+    move, tx, advance, _day_value = require_original_cash_evidence(
+        db, scope.account_id, payment, ledger_id=scope.gl_ledger_id)
+    roots = {"payment": RowRef("payments", payment.id), "voucher": RowRef("account_moves", move.id)}
+    if tx is not None:
         roots["bank_transaction"] = RowRef("bank_transactions", tx.id)
-    elif payment.payment_method == "private_advance":
-        advance = get_linked_advance(db, scope.account_id, payment.id)
-        if (advance is None or advance.amount_l2 != payment.amount_l1 or payment.bank_transaction_id is not None
-                or payment.bank_account_id is not None or _day(advance.advance_date_l1) != _day(payment.payment_date_l1)):
-            raise _invalid("付款关联个人垫付原事实不完整")
-        roots["advance"] = RowRef("personal_advances", advance.id)
     else:
-        raise _invalid("付款资金来源未核实")
+        roots["advance"] = RowRef("personal_advances", advance.id)
     return payment, roots
 
 
@@ -68,7 +55,7 @@ def _settlement_permits(db, scope, journal, keys):
 
 
 def _resolve(cmd, db, scope):
-    from commands.cash_commands import payment_journal_facts, prepare_payment
+    from services.payment_entry import payment_journal_facts, prepare_payment
     prior = cmd.replay_if_already_applied(db)
     if prior is not None:
         payment, roots = _roots(db, scope, prior["entity_id"])
@@ -126,7 +113,7 @@ def _resolve(cmd, db, scope):
                 row_refs=frozenset({ref}), relation_slots=(EntityType.PAYMENT.value,), fields=frozenset(status_fields), max_count=len(status_fields)),
                 WritePermit(f"payable_audit_{ref.table}_{ref.id}", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
                 relation_refs=frozenset({ref}), expected_attrs=(("entity_type", ref.table),), max_count=1)))
-    permits.extend(_bank_journal_permits(db, scope, day, financial_type=EntityType.PAYMENT, source_type=EntityType.PAYMENT.value,
+    permits.extend(journal_layout_permits(db, scope, day, financial_type=EntityType.PAYMENT, source_type=EntityType.PAYMENT.value,
                                          source_slot="payment", source_payload=journal))
     permits.extend(_settlement_permits(db, scope, journal, keys))
     return ImpactPlan(type(cmd).__name__, scope, ImpactKind.POSTING, frozenset({day}), tuple(permits), slots)
@@ -142,7 +129,7 @@ def _observe(db, records, scope):
                   "expenses", "purchase_orders", "expense_payment_allocations", "audit_logs", "account_partial_reconciles"}
     journal_records = tuple(r for r in records if r.get("table") not in own_tables
                      and not (r.get("table") == "account_move_lines" and r.get("operation") == "update"))
-    writes, failures = map(list, observe_bank_posting(db, journal_records, scope,
+    writes, failures = map(list, observe_journal_posting(db, journal_records, scope,
         source_models={"payment": (models.Payment, "payments")}, audit_targets={"payment": "payments"}))
     ids = [r["row_id"] for r in records if r.get("table") == "payments" and r.get("operation") == "insert"]
     if not ids and not records:

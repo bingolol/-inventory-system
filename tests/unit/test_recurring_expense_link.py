@@ -15,7 +15,7 @@
      清残留关联列；
   8. DB CheckConstraint 两分支直接插行验证（未落实两态不得带关联痕迹，
      已落实必须带费用单与分摊金额）；
-  9. gaps 新字段：voucher（id/name/date，非冲红按 id 升序第一条）、
+  9. gaps 新字段：voucher（id/name/date，同账唯一已过账的费用原凭证，非冲红）、
      amount（显式关联=该期分摊金额）、link_source（explicit/auto）、
      cancellable（只有 explicit 带）、pending 影响文案指向关联入口。
 """
@@ -27,7 +27,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 import models
-from enums import EntityType
+from enums import AccountMoveState, EntityType
 from commands.recurring_expense_commands import (
     link_plan_expense,
     list_plan_gaps,
@@ -36,7 +36,9 @@ from commands.recurring_expense_commands import (
     unlink_plan_period,
 )
 from errors import BusinessError
-from models_finance import AccountMove
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from services.general_ledger_identity import get_existing_ledger_id
+from test_support.auth import TEST_ADMIN_USERNAME
 from tests.factories import ensure_default_account
 
 # 计划覆盖 2025-12 ~ 2026-09 十个月，每期分摊 120，合计 1200
@@ -550,28 +552,85 @@ class TestUnlink:
 
 
 class TestGapVoucher:
-    def _add_move(self, db, *, name, move_date, source_id,
-                  is_reversal=False):
-        from models_finance import Ledger
-        ledger_row = db.query(Ledger).filter(Ledger.code == "test").one()
+    def _add_historical_move(self, db, *, name, move_date, source_id, move_type,
+                             is_reversal=False):
+        """Only the isolated unit-history fixture can express impossible ordering.
+
+        These synthetic rows are never used as proof of a successful posting.
+        """
+        ledger_id = get_existing_ledger_id(db, 1)
+        assert ledger_id is not None
         move = AccountMove(
-            ledger_id=ledger_row.id, name=name, move_type="general",
-            date_l1=move_date, state="posted",
+            ledger_id=ledger_id, name=name, move_type=move_type,
+            date_l1=move_date, state=AccountMoveState.POSTED,
             source_type=EntityType.EXPENSE.value, source_id=source_id,
             is_reversal=is_reversal)
         db.add(move)
         db.flush()
         return move
 
+    def _posted_expense(self, db, *, amount, expense_date):
+        from commands.base import dispatch
+        from commands.expense_commands import CreateExpense
+        from schemas.expense import ExpenseCreate
+
+        result = dispatch(CreateExpense(
+            account_id=1, operator=TEST_ADMIN_USERNAME,
+            expense=ExpenseCreate(
+                category="水电", functional_category="管理费用", amount=amount,
+                expense_date=expense_date, payment_method="company",
+                description="合成周期费用正式原单",
+                request_id=f"gap-voucher-expense-{expense_date.isoformat()}",
+            ),
+        ), db)
+        expense = db.get(models.Expense, result["entity_id"])
+        assert expense.account_id == 1 and expense.amount_l1 == amount
+        assert expense.expense_date_l1.date() == expense_date
+        assert expense.payment_status == "unpaid" and not expense.is_reversed
+        ledger_id = get_existing_ledger_id(db, 1)
+        assert ledger_id is not None
+        move = db.query(AccountMove).filter_by(
+            ledger_id=ledger_id, source_type=EntityType.EXPENSE.value,
+            source_id=expense.id, state=AccountMoveState.POSTED, is_reversal=False,
+        ).one()
+        assert move.move_type == EntityType.EXPENSE.value
+        assert move.date_l1 == expense_date and move.name
+        lines = db.query(AccountMoveLine, LedgerAccount).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == move.id, LedgerAccount.ledger_id == ledger_id).all()
+        assert len(lines) == 2
+        assert {account.code: line.debit_l2 - line.credit_l2 for line, account in lines} == {
+            "6601": amount, "2202": -amount,
+        }
+        return expense, move
+
+    def _posted_plan(self, db):
+        from commands.base import dispatch
+        from commands.recurring_plan_commands import CreateRecurringPlan
+
+        payload = {
+            "category": "水电", "functional_category": "管理费用",
+            "period_start": PERIODS[0], "period_end": PERIODS[-1],
+            "amount_kind": "estimated", "amount": Decimal("120"),
+            "fact_source": "合成已明确周期费用原始依据",
+            "request_id": "gap-voucher-plan",
+        }
+        return dispatch(CreateRecurringPlan(
+            account_id=1, operator=TEST_ADMIN_USERNAME, **payload,
+            payload_fingerprint=request_body_fingerprint(_body_bytes(payload)),
+        ), db)
+
     def test_voucher_lookup_returns_first_non_reversal(self, db, ledger):
-        """⑨voucher 取 source_type='expense' 非冲红按 id 升序第一条，返回 id/name/date。"""
+        """⑨历史冲红记录 ID 异常在前，仍只回显唯一正常费用原凭证。"""
         plan = _plan(db)
         expense = _expense(db)
         _link(db, expense.id, plan["id"])
-        reversal = self._add_move(db, name="冲红在前", move_date=date(2026, 11, 18),
-                                  source_id=expense.id, is_reversal=True)
-        normal = self._add_move(db, name="记-001", move_date=date(2026, 11, 17),
-                                source_id=expense.id)
+        reversal = self._add_historical_move(
+            db, name="冲红在前", move_date=date(2026, 11, 18),
+            source_id=expense.id, move_type=EntityType.EXPENSE.value, is_reversal=True)
+        normal = self._add_historical_move(
+            db, name="记-001", move_date=date(2026, 11, 17),
+            source_id=expense.id, move_type=EntityType.EXPENSE.value)
         db.commit()
 
         item = _gap_item(db, plan["id"])
@@ -580,6 +639,33 @@ class TestGapVoucher:
         assert item["voucher"]["name"] == "记-001"
         assert item["voucher"]["date"] == "2026-11-17"
         assert item["linked_by"] == "chen"
+        assert item["linked_at"] is not None
+        assert item["cancellable"] is True
+
+    def test_explicit_link_carries_real_posted_expense_voucher(self, signed_db):
+        """正式费用和计划命令产生原事实，跨期分摊后回显该真实原券。"""
+        from commands.base import dispatch
+        from commands.recurring_plan_commands import LinkRecurringPlanExpense
+
+        db = signed_db
+        plan = self._posted_plan(db)
+        expense, move = self._posted_expense(
+            db, amount=Decimal("1200.00"), expense_date=date(2026, 11, 17))
+        link_payload = {
+            "plan_id": plan["id"], "expense_id": expense.id,
+            "items": _items(), "request_id": REQ,
+        }
+        dispatch(LinkRecurringPlanExpense(
+            account_id=1, operator=TEST_ADMIN_USERNAME, **link_payload,
+            payload_fingerprint=request_body_fingerprint(_body_bytes(link_payload)),
+        ), db)
+
+        item = _gap_item(db, plan["id"])
+        assert item["state"] == "expense_linked"
+        assert item["expense_id"] == expense.id
+        assert item["link_source"] == "explicit" and item["amount"] == 120.0
+        assert item["voucher"] == {"id": move.id, "name": move.name, "date": "2026-11-17"}
+        assert item["linked_by"] == TEST_ADMIN_USERNAME
         assert item["linked_at"] is not None
         assert item["cancellable"] is True
 
@@ -593,19 +679,45 @@ class TestGapVoucher:
         item = _gap_item(db, plan["id"])
         assert item["voucher"] is None
 
-    def test_auto_link_carries_voucher_and_no_cancellable(self, db, ledger):
-        """⑨auto 命中带凭证、不带 cancellable；amount 用计划金额口径。"""
+    @pytest.mark.parametrize("link_source", ["explicit", "auto"])
+    def test_historical_general_voucher_is_not_expense_evidence(self, db, ledger, link_source):
+        """同账、同数值来源 ID 的历史 general 也不能冒充费用原凭证。"""
         plan = _plan(db)
         expense = _expense(db, amount=Decimal("120.00"),
                            expense_date=datetime(2026, 6, 5))
-        move = self._add_move(db, name="记-002", move_date=date(2026, 6, 5),
-                              source_id=expense.id)
+        if link_source == "explicit":
+            _link(db, expense.id, plan["id"], items=_items([PERIOD]))
+        historical = self._add_historical_move(
+            db, name="历史非费用凭证", move_date=date(2026, 6, 5),
+            source_id=expense.id, move_type="general")
         db.commit()
+
+        assert historical.ledger_id == get_existing_ledger_id(db, 1)
+        assert historical.source_id == expense.id and not historical.is_reversal
+        assert historical.state == AccountMoveState.POSTED
+        item = _gap_item(db, plan["id"])
+        assert item["state"] == "expense_linked" and item["expense_id"] == expense.id
+        assert item["link_source"] == link_source and item["amount"] == 120.0
+        assert item["voucher"] is None
+        if link_source == "explicit":
+            assert item["cancellable"] is True
+        else:
+            assert "cancellable" not in item
+
+    def test_auto_link_carries_voucher_and_no_cancellable(self, signed_db):
+        """⑨auto 命中带真实费用凭证、不带 cancellable；amount 用计划金额口径。"""
+        db = signed_db
+        plan = self._posted_plan(db)
+        expense, move = self._posted_expense(
+            db, amount=Decimal("120.00"), expense_date=date(2026, 6, 5))
 
         item = _gap_item(db, plan["id"])
         assert item["state"] == "expense_linked"
         assert item["link_source"] == "auto"
+        assert item["expense_id"] == expense.id
         assert item["voucher"]["id"] == move.id
+        assert item["voucher"]["name"] == move.name
+        assert item["voucher"]["date"] == "2026-06-05"
         assert "cancellable" not in item
         assert item["amount"] == 120.0, "auto 命中回显计划金额口径"
 

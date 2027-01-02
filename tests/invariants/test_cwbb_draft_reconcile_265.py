@@ -351,15 +351,37 @@ class TestDraftStructuralContract:
             yield c
         app.dependency_overrides.clear()
 
-    def test_obsolete_reconcile_param_does_not_change_response(self, client):
+    def test_reconcile_sidecar_is_optional_and_does_not_change_report(self, client, db):
+        from tests.integration.test_ledger_identity import _physical_snapshot
+
         url = "/api/financial-reports/cwbb-xqykjzz"
         params = {"report_type": "monthly", "date": "2026-06-30"}
+        db.rollback()
+        before = _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
         plain = client.get(url, params=params)
         assert plain.status_code == 200, plain.text
-        old = client.get(url, params={**params, "reconcile": "true"})
-        assert old.status_code == 200, old.text
-        assert old.json() == plain.json()
-        assert "_reconciliation" not in old.json()
+        assert "_reconciliation" not in plain.json()
+        disabled = client.get(url, params={**params, "reconcile": "false"})
+        assert disabled.status_code == 200, disabled.text
+        assert disabled.json() == plain.json()
+        checked = client.get(url, params={**params, "reconcile": "true"})
+        assert checked.status_code == 200, checked.text
+        result = checked.json()
+        sidecar = result.pop("_reconciliation")
+        assert result == plain.json()  # 全部原底稿字段、金额、预检和指纹完全相同。
+        assert set(sidecar) == {"balance_sheet", "income_statement", "cash_flow_statement"}
+        assert set(sidecar["balance_sheet"]) == {"start", "end"}
+        assert set(sidecar["income_statement"]) == {"period", "cumulative", "prior"}
+        assert set(sidecar["cash_flow_statement"]) == {"period", "cumulative", "prior"}
+        period = sidecar["income_statement"]["period"]
+        assert period["report_type"] == "income_statement"
+        assert period["independent_verified"] > 0
+        revenue = next(row for row in period["fields"] if row["key"] == "revenue")
+        assert revenue["identity"] == "independent" and revenue["matched"] is True
+        assert revenue["engine_value"] == revenue["sql_value"] == float(SALE_INCOME)
+        assert revenue["diff"] == 0.0
+        db.rollback()
+        assert _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens")) == before
 
 
 class TestProfitMismatchGate:

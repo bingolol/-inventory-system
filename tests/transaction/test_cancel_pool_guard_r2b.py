@@ -2,39 +2,59 @@
 import pytest
 from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from commands.base import dispatch
-from commands.orders import CancelOrder, CreateOrder, UpdateOrderItems
+from commands.orders import CancelOrder, CreateInvoice, UpdateOrderItems
 from errors import BusinessError, ErrorCode
-from models import Inventory, PurchaseOrder, StockMove
-from tests.factories import make_product, make_supplier
+from models import Inventory, PurchaseOrder, SaleOrder, StockMove, Supplier
+from tests.factories import make_customer, make_product, make_supplier
+
+
+def _invoice_lines(items):
+    assert all(Decimal(str(row["tax_rate_l1"])) == 0 for row in items)
+    return [{"product_id": row["product_id"], "quantity": row["quantity_l1"],
+             "unit_price": str(row["unit_price_l1"]), "tax_rate": "0"} for row in items]
 
 
 def _make_purchase(db, items, supplier_id):
-    """夹具建采购单：与发票驱动路径同参（auto_generated_from），无行税额。"""
-    return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="user",
-        items=items, supplier_id=supplier_id,
-        business_date=datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    supplier = db.query(Supplier).filter_by(id=supplier_id, account_id=1).one()
+    total = sum((Decimal(str(row["unit_price_l1"])) * row["quantity_l1"] for row in items), Decimal("0"))
+    day = datetime(2026, 6, 18, 10)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-pool-P-{uuid4().hex}",
+        direction="in", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total,
+        tax_amount=Decimal("0"), amount_with_tax=total,
+        counterparty_name=supplier.name, seller_name=supplier.name,
+        buyer_name="合成测试企业", partner_id=supplier.id,
+        issue_date=day, business_date=day, items=_invoice_lines(items),
+        purchase_order_action="auto_create", payment_method="company", purpose="resale",
     ), db)
+    return db.query(PurchaseOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id,
+        supplier_id=supplier_id).one()
 
 
 def _make_sale(db, items):
-    """夹具建销售单：消耗库存池（移动加权出库）。"""
-    return dispatch(CreateOrder(
-        order_type="sale", account_id=1, operator="user",
-        items=items, customer_id=None,
-        business_date=datetime(2026, 6, 20, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    customer = make_customer(db, 1)
+    total = sum((Decimal(str(row["unit_price_l1"])) * row["quantity_l1"] for row in items), Decimal("0"))
+    day = datetime(2026, 6, 20, 10)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-pool-S-{uuid4().hex}",
+        direction="out", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total,
+        tax_amount=Decimal("0"), amount_with_tax=total,
+        counterparty_name=customer.name, seller_name="合成测试企业",
+        buyer_name=customer.name, partner_id=customer.id,
+        issue_date=day, business_date=day, items=_invoice_lines(items),
+        sale_order_action="auto_create", payment_method=None,
     ), db)
+    return db.query(SaleOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id,
+        customer_id=customer.id).one()
 
 
 def _pool(db, product_id):
@@ -77,6 +97,20 @@ class TestCancelShapeReversalGuard:
                         "unit_price_l1": 10, "tax_rate_l1": 0}],
                 status="cancelled",
             ), db)
+        # 有实际原票和入账凭证的订单，非空明细修改先被更严格的草稿锁拒绝。
+        assert exc.value.code == ErrorCode.ORDER_NOT_EDITABLE, exc.value.data
+        db.rollback()
+        assert db.get(PurchaseOrder, purchase_a.id).status == "completed"
+        assert db.query(StockMove).filter_by(
+            source_type="purchase_order_reversal", source_id=purchase_a.id).count() == 0
+        pool = _pool(db, product.id)
+        assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 30.00)
+
+        # 正式单独取消仍必须通过原成本池守卫，保留旧缺陷的精确错误码。
+        with pytest.raises(BusinessError) as exc:
+            dispatch(CancelOrder(
+                order_type="purchase", account_id=1, operator="user", order_id=purchase_a.id,
+            ), db)
         assert exc.value.code == ErrorCode.PURCHASE_CANCEL_COST_POOL_INSUFFICIENT, \
             exc.value.data
 
@@ -111,8 +145,26 @@ class TestCancelShapeReversalGuard:
                         "unit_price_l1": 10, "tax_rate_l1": 0}],
                 status="cancelled",
             ), db)
+        # 已入账有票订单的非空明细先由正式草稿锁拒绝。
+        assert exc.value.code == ErrorCode.ORDER_NOT_EDITABLE, exc.value.data
+        db.rollback()
+        assert db.get(PurchaseOrder, purchase_a.id).status == "completed"
+        assert db.query(StockMove).filter_by(
+            source_type="purchase_order_reversal", source_id=purchase_a.id).count() == 0
+        pool = _pool(db, product.id)
+        assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 50.00)
+
+        # 空明细是保留的整单作废入口；同时夹带字段修改必须明确拒绝。
+        with pytest.raises(BusinessError) as exc:
+            dispatch(UpdateOrderItems(
+                order_type="purchase", account_id=1, operator="user",
+                order_id=purchase_a.id, items=[], status="cancelled", notes="同时修改备注",
+            ), db)
         assert exc.value.code == ErrorCode.ORDER_INVALID_STATE
         db.rollback()
+        assert db.get(PurchaseOrder, purchase_a.id).status == "completed"
+        assert db.query(StockMove).filter_by(
+            source_type="purchase_order_reversal", source_id=purchase_a.id).count() == 0
         pool = _pool(db, product.id)
         assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 50.00)
         order = dispatch(CancelOrder(

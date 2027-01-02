@@ -3,12 +3,10 @@ The Chinese turns are agent-selected scenarios, not speech or Codex evaluation.
 """
 import asyncio
 import json
-import sys
 from contextlib import asynccontextmanager
 from decimal import Decimal
-from pathlib import Path
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 import models
 from helpers import get_account_id
@@ -24,18 +22,11 @@ ENTRY = "recognize_bank_transaction"
 
 @asynccontextmanager
 async def bank_session(db, folder):
-    boot = (
-        "import asyncio, sys; sys.path.insert(0, 'backend'); import workspace; "
-        "workspace.get_db_path = lambda: sys.argv[1]; "
-        "from mcp_server import server; asyncio.run(server.main())"
-    )
-    path = db.get_bind().url.database
-    assert Path(path).name.startswith("test_integration_")
-    params = StdioServerParameters(
-        command=sys.executable, args=["-B", "-c", boot, path],
-        cwd=str(Path(__file__).resolve().parents[2]),
-        env={"INVENTORY_WORKSPACE": str(folder), "PYTHONUTF8": "1"},
-    )
+    from test_support.auth import test_auth_headers
+    from test_support.mcp_stdio import isolated_mcp_parameters
+
+    auth = test_auth_headers(account_id=get_account_id(), db=db)
+    params = isolated_mcp_parameters(db, auth, folder)
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
@@ -45,9 +36,16 @@ async def bank_session(db, folder):
                 return json.loads(reply.content[0].text)
 
             context = await call("get_connection_context")
-            bound = await call("set_current_account", account_id=get_account_id(),
-                               instance_id=context["identity"]["instance_id"])
-            assert "error" not in bound
+            assert context["current_account"] is None, context
+            assert (await call("list_bank_transactions"))["error"]["code"] == "ACCOUNT_SELECTION_REQUIRED"
+            book = next(row for row in context["accounts"] if row["id"] == get_account_id())
+            selection = dict(account_id=book["id"], instance_id=context["identity"]["instance_id"])
+            wrong = "0" * 32 if book["ledger_uid"] != "0" * 32 else "1" * 32
+            denied = await call("set_current_account", **selection, ledger_uid=wrong)
+            assert denied["error"]["code"] == "LEDGER_IDENTITY_MISMATCH", denied
+            assert (await call("get_connection_context"))["current_account"] is None
+            bound = await call("set_current_account", **selection, ledger_uid=book["ledger_uid"])
+            assert bound["current_account"]["ledger_uid"] == book["ledger_uid"], bound
             yield call
 
 
@@ -96,7 +94,7 @@ async def seed_two(call, bank, db):
 
 def test_existing_outflow_uses_only_the_confirmed_reference(client, db, tmp_path):
     bank = _bank_id(client)
-    _fund_bank(client, "100")
+    _fund_bank(client, "100", bank)
     other = _bank_id(client)
 
     async def scenario():
@@ -150,7 +148,7 @@ def test_existing_outflow_uses_only_the_confirmed_reference(client, db, tmp_path
 
 def test_preview_wrong_direction_must_match_formal_rejection(client, db, tmp_path):
     bank = _bank_id(client)
-    _fund_bank(client, "100")
+    _fund_bank(client, "100", bank)
 
     async def scenario():
         async with bank_session(db, tmp_path) as call:

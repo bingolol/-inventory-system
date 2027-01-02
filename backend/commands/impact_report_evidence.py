@@ -1,4 +1,5 @@
 """Actual report/evidence inserts only; no posting, first-class source references."""
+from services.report_write_facts import prepare_evidence_candidate, prepare_review_candidate, prepare_report_version
 from collections import Counter
 from hashlib import sha256
 from commands.impact_contract import (ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,ObservedWrite,
@@ -30,7 +31,6 @@ def _audit(entity,slot,operation='create'):
 
 
 def _bytes_resolve(cmd,db,scope):
-    from commands.report_evidence_commands import prepare_evidence_candidate
     data=prepare_evidence_candidate(cmd,db)
     cmd._report_candidate=data
     ref=RowRef(V,data['version_id'])
@@ -62,7 +62,6 @@ def _bytes_result(cmd,db,result,scope):
 
 
 def _review_resolve(cmd,db,scope):
-    from commands.report_evidence_commands import prepare_review_candidate
     data=prepare_review_candidate(cmd,db)
     cmd._report_review=data
     evidence=RowRef(E,data['evidence_id']);version=RowRef(V,data['version_id'])
@@ -100,7 +99,6 @@ def _link_spec(item,statement,line_code):
 
 
 def _version_resolve(cmd,db,scope):
-    from commands.report_version_commands import prepare_report_version
     facts=prepare_report_version(cmd,db)
     cmd._report_version=facts
     attrs=tuple((k,facts[k]) for k in VERSION_ATTRS)

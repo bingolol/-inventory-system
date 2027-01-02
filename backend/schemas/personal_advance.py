@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, ConfigDict, model_validator
+from pydantic import BaseModel, Field, ConfigDict, computed_field, model_validator
 from typing import Optional
 from datetime import datetime, date
 from decimal import Decimal
@@ -119,6 +119,13 @@ class PersonalAdvanceRepaymentOut(BaseModel):
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
+    @computed_field
+    @property
+    def warnings(self) -> list[str]:
+        """Nonblocking advisory; absence does not attest to payee identity."""
+        from services.repayment_facts import repayment_recipient_warnings
+        return repayment_recipient_warnings(self.advance_id, self.is_reversed)
+
 
 class RepaymentAllocationInput(BaseModel):
     """分配到一张垫付单的明细行"""
@@ -144,6 +151,7 @@ class RepaymentAllocationOut(BaseModel):
     is_reversed: bool = False
     reversed_at: Optional[datetime] = None
     created_at: datetime
+    warnings: list[str] = Field(default_factory=list, description="原偿还收款归属的非阻断提示，不是身份认证")
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
@@ -158,6 +166,15 @@ class UnallocatedRepaymentCreate(BaseModel):
     description: str = Field(default="", max_length=500)
 
     model_config = ConfigDict(extra="forbid")
+
+
+class PersonalAdvanceTotalsOut(BaseModel):
+    """五个真实汇总字段的现有 JSON number 读侧形状；不参与金额计算。"""
+    total_amount: float
+    paid_amount: float
+    remaining_amount: float
+    pending_repayment_amount: float
+    remaining_after_pending: float
 
 
 class PersonalAdvanceSummary(BaseModel):

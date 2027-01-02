@@ -42,7 +42,7 @@ def _headers(resp):
 class TestBootstrap:
     """空库第一次启动：网页可创建首个管理员；建完后入口关闭。"""
 
-    def test_bootstrap_status_and_first_admin(self, client, db):
+    def test_bootstrap_status_and_first_admin(self, client, db, empty_workspace):
         status = client.get("/api/auth/bootstrap-status")
         assert status.status_code == 200
         assert status.json() == {

@@ -10,34 +10,31 @@
 OrderIntake 的「必须由发票驱动」防线不动：本命令显式传 allow_no_invoice=True，
 与发票路径互斥；直接 CreateOrder / POST /api/sales 仍被拒。
 """
+from services.no_invoice_sales import (
+    _normalize_idempotency_key, _require_initial_payment_status, validate_no_invoice_sale,
+)
+from services.no_invoice_identity import _request_fingerprint
 
-import hashlib
-import json
 import logging
 
 from utils.dataclass_compat import dataclass
-from decimal import Decimal
-from typing import Any, List, Optional
+from typing import Any
 
 import models
 from commands import idempotency
 from commands.base import Command, CommandHandler, register
 from commands.contract import AuditRecord, CommandContract, IdempotencyDecl,ValidationCheck
 from crud.base import log_op
-from crud.products import get_product
-from enums import NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, OrderSourceKind, TaxpayerType
+from enums import OrderSourceKind
 from errors import BusinessError, ErrorCode
 from uow import commit_audit_side_record
 from lineage import reads
 from operation_result import EntityType, OperationResult, OperationType
+from services.order_receipt_projection import sale_receipt_payload
 from services.no_invoice_receipt_status import (
-    current_order_state, make_original_receipt, original_request_history, read_original_receipt,
+    original_request_history,
 )
-from policy.taxpayer_context import context_for_date
-from policy.vat_facts import resolve_small_scale_vat_policy
 from schemas.order import NoInvoiceSaleCreate
-from utils import Q2
-from utils.price import MONEY_QUANT, ROUND_HALF_UP, line_amount_from, split_amounts
 
 from ._lifecycle import OrderLifecycle
 from ._impact import NO_INVOICE_SALE_IMPACT
@@ -49,27 +46,8 @@ _REQUEST_HISTORY = "record_request"
 _REQUEST_SOURCE = "no_invoice_sale_request_v1"
 
 
-def request_date_text(value) -> str:
-    """幂等摘要沿用旧版时间戳形状，历史同键请求才能继续回读。"""
-    return f"{value.isoformat()}T00:00:00"
 
 
-def _request_fingerprint(data: NoInvoiceSaleCreate) -> str:
-    """保留用户确认的原请求事实摘要，不用之后可变的收款状态推测原请求。"""
-    facts = {
-        "customer_id": data.customer_id,
-        "business_date": request_date_text(data.business_date),
-        "payment_status": data.payment_status,
-        "items": sorted(
-            (row.product_id, row.quantity, format(row.gross_unit_price.normalize(), "f"))
-            for row in data.items
-        ),
-        "tax_rate": format(data.tax_rate.normalize(), "f") if data.tax_rate is not None else None,
-        "evidence": (data.evidence or "").strip() or None,
-        "notes": data.notes,
-    }
-    canonical = json.dumps(facts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _record_original_request(cmd, _db, result):
@@ -105,39 +83,8 @@ def _require_matching_request(db: Any, cmd, existing: models.SaleOrder) -> None:
     )
 
 
-def _require_initial_payment_status(data: NoInvoiceSaleCreate) -> None:
-    """销售创建没有收款事实，已收/部分收只能逐笔核销后由收款记录派生。"""
-    if data.payment_status in NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES:
-        return
-    raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={
-            "field": "payment_status",
-            "allowed_values": list(NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES),
-            "details": "无票销售创建只登记应收，不能直接标记已收款或部分收款；收款状态由关联的实际收款决定。",
-        },
-        ai_instruction=(
-            "STOP_RETRYING. 先查本账本原单和收款，沿用已核实的客户、销售日、到账日、金额和账户；"
-            "只集中问仍不明确的事实，不猜账户。同一业务勿换幂等键重录。"
-            "已有销售单只用 create_receipt 关联原单尚未登记的实收，不另开单。"
-            "新单已核实客户，且一笔全额到本账本一个公司账户时，优先用 "
-            "create_no_invoice_sale_with_receipt（sale.payment_status=unpaid，指定 bank_account_id）"
-            "先预演；只看或暂缓就停，否则发一张应用确认卡，不另问口头确认。"
-            "部分、分次或多账户到账不套全额工具；新单先预演应收，确认后只开一单，再逐笔关联实际收款。"
-        ),
-    )
 
 
-def _normalize_idempotency_key(raw: Optional[str]) -> str:
-    """必填校验留在本域（文案按无票销售写）；空串归一化走幂等模块。"""
-    key = idempotency.normalize_key(raw)
-    if not key:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "无票销售必须提供 idempotency_key（幂等键），用于重试去重"},
-            ai_instruction="STOP_RETRYING. 同一笔无票销售重试时必须沿用同一个 idempotency_key。",
-        )
-    return key
 
 
 def _find_existing(db: Any, account_id: int, idempotency_key: str):
@@ -145,109 +92,18 @@ def _find_existing(db: Any, account_id: int, idempotency_key: str):
     return idempotency.find_by_key(db, models.SaleOrder, account_id, idempotency_key)
 
 
-def _require_customer(db: Any, account_id: int, customer_id: Optional[int]):
-    """客户可空（散客）；填了就必须属于当前账本。"""
-    if customer_id is None:
-        return None
-    customer = db.query(models.Customer).filter(
-        models.Customer.id == customer_id,
-        models.Customer.account_id == account_id,
-    ).first()
-    if customer is None:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"客户不存在或不属于当前账本：customer_id={customer_id}"},
-        )
-    return customer
 
 
-def needs_explicit_sale_rate(db, account, business_date):
-    """无票销售按交易日身份决定是否由用户指定税率。"""
-    return context_for_date(db, account, business_date).taxpayer_type == TaxpayerType.GENERAL
 
 
-def _resolve_tax_rate(db: Any, account: models.Account, business_date,
-                      explicit_rate: Optional[Decimal]) -> Decimal:
-    # 身份与政策取档都按 date 比较。
-    ref_date = business_date.date() if hasattr(business_date, "date") else business_date
-    if not needs_explicit_sale_rate(db, account, ref_date):
-        # 小规模纳税人含税销售额 ÷ (1 + 征收率)；减按征收的优惠按业务日期取档。
-        policy = resolve_small_scale_vat_policy(ref_date)
-        return policy.reduced_rate
-    if explicit_rate is None:
-        raise BusinessError(
-            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "tax_rate", "field_label": "无票销售适用税率"},
-            ai_instruction=("STOP_RETRYING. 一般纳税人无票销售没有默认征收率，"
-                            "必须按商品适用税率显式传 tax_rate。"),
-        )
-    return explicit_rate
 
 
-def prepare_sale_lines(db, account_id, business_date, rows, explicit_rate):
-    """按原销售日期解析身份和适用税率。"""
-    account = db.get(models.Account, account_id)
-    if account is None:
-        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-    rate = _resolve_tax_rate(db, account, business_date, explicit_rate)
-    return _build_items(db, account_id, rows, rate)
 
 
-def _build_items(db: Any, account_id: int, rows, tax_rate: Decimal):
-    """把「含税成交单价」拆成不含税单价与销项税额。
-
-    返回 (items, total_tax)：销项税按行拆分后累加，与整单税额同一口径；
-    不含税单价保留 6 位，intake 再按 数量 × 单价 取整到分。
-    """
-    items: List[dict] = []
-    total_tax = Decimal("0")
-    for row in rows:
-        product = get_product(db, account_id, row.product_id)
-        if product is None:
-            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
-                                data={"product_id": row.product_id})
-        gross = line_amount_from(row.quantity, row.gross_unit_price)
-        net, tax = split_amounts(gross, tax_rate)
-        total_tax += tax
-        # 行净额直接取拆分结果，避免大数量乘回六位单价产生尾差。
-        net_unit_price = (net / Decimal(row.quantity)).quantize(
-            MONEY_QUANT, rounding=ROUND_HALF_UP)
-        items.append({
-            "product_id": row.product_id,
-            "quantity_l1": row.quantity,
-            "unit_price_l1": net_unit_price,
-            "gross_unit_price_l1": row.gross_unit_price,
-            "net_amount": net,
-            "tax_rate_l1": tax_rate,
-        })
-    return items, total_tax.quantize(Q2, rounding=ROUND_HALF_UP)
 
 
-def _order_payload(db, order: models.SaleOrder, *, replay: bool) -> dict:
-    kind = EntityType.SALE_ORDER.value
-    original = read_original_receipt(db, order, kind) if replay else make_original_receipt(order, kind)
-    return {
-        "sale_id": order.id,
-        "order_no": order.order_no,
-        "source_type": order.source_type,
-        "customer_id": order.customer_id,
-        "total_price": order.total_price_l1,
-        "tax_amount": order.tax_amount_l1,
-        "payment_status": order.payment_status,
-        "idempotent_replay": replay,
-        "original_receipt": original,
-        "current": current_order_state(db, order, kind),
-    }
 
 
-def validate_no_invoice_sale(cmd,db):
-    data=cmd.data
-    _normalize_idempotency_key(data.idempotency_key)
-    _require_initial_payment_status(data)
-    _require_customer(db,cmd.account_id,data.customer_id)
-    items,tax=prepare_sale_lines(db,cmd.account_id,data.business_date,data.items,data.tax_rate)
-    OrderLifecycle._sale_intake.validate_lines(db,cmd.account_id,items)
-    return items,tax
 
 
 @dataclass(kw_only=True)
@@ -299,7 +155,7 @@ def _idempotent_replay(db: Any, cmd, idempotency_key: str):
         summary=f"无票销售单 {existing.order_no} 已存在（幂等键命中），沿用首次结果",
         ai_hint=("检测到相同 idempotency_key 的无票销售单；本次为重复提交，"
                  "旧记录缺原回执则先核对；current 是原单当前状态，可能已冲红。未新增订单、库存或凭证。"),
-        data=_order_payload(db, existing, replay=True),
+        data=sale_receipt_payload(db, existing, replay=True),
         changes={"idempotent_replay": True}, success=True).to_dict()
 
 
@@ -343,7 +199,7 @@ class CreateNoInvoiceSaleHandler(CommandHandler):
                      f"其中销项税 {order.tax_amount_l1}"),
             ai_hint=("无票销售按实际成交含税金额价税分离：不含税收入进主营业务收入、"
                      "销项税按身份进应交增值税；不生成发票，申报时该笔销售额需按未开票收入申报。"),
-            data=_order_payload(db, order, replay=False),
+            data=sale_receipt_payload(db, order, replay=False),
             changes={"total_price": f"+{order.total_price_l1}"}, success=True).to_dict()
 
 

@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import models
 from account_codes import ACCOUNTS_PAYABLE, TAX_LATE_FEE_EXPENSE
-from commands.impact_bank import _day, observe_bank_posting
+from commands.impact_journal import journal_day as _day, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -163,7 +163,7 @@ def _observe(db,records,scope):
     own={TABLE,"document_sequences","expenses","purchase_orders","audit_logs"}
     common=tuple(r for r in records if r.get("table") not in own and (actual or (
         r.get("table")!="account_partial_reconciles" and not (r.get("table")=="account_move_lines" and r.get("operation")=="update"))))
-    writes,failures=observe_bank_posting(db,common,scope,source_models={SOURCE:(models.PersonalAdvance,TABLE)},
+    writes,failures=observe_journal_posting(db,common,scope,source_models={SOURCE:(models.PersonalAdvance,TABLE)},
         audit_targets={SOURCE:TABLE},partner_models={"supplier":(models.Supplier,"suppliers"),
             "expense":(models.Expense,"expenses"),"fixed_asset":(models.FixedAsset,"fixed_assets")})
     writes,failures=list(writes),list(failures)

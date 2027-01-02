@@ -177,9 +177,10 @@ def translate(db: Session, account_id: int, data) -> dict:
             current = mapped.get('current')
             expected = mapped.get('expected')
             column_code = DEFAULT_COLUMN[statement]
+        # The result label is a separate piece of external evidence, not an
+        # amount source. Keep the supplied/derived expected amount (or unknown)
+        # even when the pasted result text claims equality.
         result_word = _result_word(line)
-        if result_word in POSITIVE_RESULTS and current is not None:
-            expected = current
         if current is None:
             unmatched.append({'index': index, 'raw': line.strip(),
                               'reason': '没有可比较的当前值'})

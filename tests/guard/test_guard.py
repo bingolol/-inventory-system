@@ -462,14 +462,17 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def cogs(product):\n    return getattr(product, "sale_price_l3")\n'),
             ("backend/reports/demo.py",
              'FIELD = "Product.purchase_price_l3"\n'),
+            # 旧兼容导出模块不拥有主数据写声明，不继承真实所有者的特许。
+            ("backend/commands/product_commands.py",
+             'def cogs(product):\n    return product.purchase_price_l3\n'),
         ],
         [
             # 无 L3 后缀的主数据普通字段
             ("backend/reports/demo.py",
              'def name(product):\n    return product.purchase_price\n'),
-            # 写侧模块由 @writes 声明派生特许
-            ("backend/commands/product_commands.py",
-             'def cogs(product):\n    return product.purchase_price_l3\n'),
+            # 主数据写侧的实际声明所有者；不是报表成本的计算入口。
+            ("backend/commands/product_master_commands.py",
+             'def master_default_price(product):\n    return product.purchase_price_l3\n'),
             # 展示层 @reads 声明派生特许（真实模块已补声明）
             ("backend/routers/products.py",
              'def show(product):\n    return product.purchase_price_l3\n'),
@@ -541,6 +544,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 同一猜测写成关键字实参：`create(..., flow_category="operating")`
             ("backend/commands/finance_commands.py",
              'def make(db, tx):\n    return create_flow(db, flow_category="operating")\n'),
+            # 曾误放行的原形在统一键集中必须红：未知 write 的硬编码操作者
+            # 不能冒充已经核实的身份；元单位本身不是猜业务值。
+            ("backend/services/demo.py",
+             "def log_row(db, row):\n    return write(db, operator=\"user\", unit=\"元\")\n"),
             # 同一猜测写成函数默认参数：调用方省略即静默落进猜值
             ("backend/commands/finance_commands.py",
              'def make(db, flow_category: str = "operating"):\n    return flow_category\n'),
@@ -641,9 +648,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def post(item):\n    tracked = item.get("track_inventory")\n    if tracked is None:\n'
              '        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={})\n'
              '    if tracked:\n        return cost_of(item)\n    return Decimal("0")\n'),
-            # 无 `_lN` 后缀的调用参数给字面量：不是真相源字段，不在射程
+            # Explicit actor comes from actual authenticated context, not a guessed
+            # ordinary model-column value. Display units remain legal.
             ("backend/services/demo.py",
-             "def log_row(db, row):\n    return write(db, operator=\"user\", unit=\"元\")\n"),
+             "def log_row(db, row, authenticated_actor):\n    return write(db, operator=authenticated_actor, unit=\"元\")\n"),
             # 读侧档正例（#268 要求 5）：真·空值默认照旧放行——None/""/[] 不是金额值
             ("backend/services/demo.py",
              'def note_of(bs):\n    return bs.get("note", "")\n'),
@@ -1790,7 +1798,7 @@ def test_g54_is_wired_into_scoped_rules():
     # 写路径必须在射程内
     assert "backend/commands" in dirs
     assert "backend/policy" in dirs
-    assert "backend" in dirs  # 单文件（engine_*/finance_orchestrator）
+    assert "backend" in dirs  # 单文件（engine_*）
     # 读路径不该在射程内（models 列默认属 #250）
     assert "backend/rules" not in dirs
     assert "backend/routers" not in dirs
@@ -1888,54 +1896,68 @@ def test_g54_guarded_rejection_accepts_return_rejection():
 
 
 def test_g40_sanction_registry_is_resolvable_and_self_expiring(monkeypatch):
-    """豁免登记必须查得回源文件、理由齐全、条目只减不增（#244）。
-
-    把防线改坏的三种方式各给一条用例（变异验证）：
-    1. 条目理由留空 → 红；
-    2. 条目指向源文件里不存在的形状（欠账已修完）→ 红，要求删条目；
-    3. 条目数涨过棘轮上限 → 红。
-    另加一条键集差异登记：两套键集一旦统一，登记必须删。
-    """
+    """键集已统一；生产欠账登记仍必须查得回、自过期。"""
     assert not rules.g40_sanction_problems(REPO_ROOT), (
         "G-40 豁免登记不变量红灯（豁免不得静默注销）：\n"
         + "\n".join(rules.g40_sanction_problems(REPO_ROOT)))
-    registered = rules._G40_DEFAULT_SANCTIONS
 
-    # 1) 无理由即红。两层防线各钉一次：构造时拦（SanctionEntry.__post_init__），
-    #    以及不变量判据自己再查一遍（防有人绕开构造塞条目）。
+
+def test_g40_retired_default_does_not_restore_any_production_sanction():
+    """生产的已修缺陷不能再获豁免；唯一登记清零后棘轮不随意增长。"""
+    assert not rules._G40_DEFAULT_SANCTIONS
+    assert rules._G40_SANCTION_RATCHET_MAX == 0
+    assert not rules._g40_sanction_pairs()
+    rel = "backend/crud/base.py"
+    source = 'def create_account(db, *, taxpayer_type="small_scale"):\n    pass\n'
+    hits = list(rules._detect_g40(rel, ast.parse(source)))
+    assert len(hits) == 1
+    assert hits[0].reason == "business_literal_default_parameter"
+
+
+def test_g40_sanction_registry_mutations_after_retirement(monkeypatch, tmp_path):
+    """无生产欠账后仍逐条实证查得回、完整理由、棘轮、过期四项，不能靠旧生产登记造夹具。"""
+    rel = "backend/crud/synthetic_default.py"
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True)
+    path.write_text('def create_account(db, *, taxpayer_type="small_scale"):\n    pass\n',
+                    encoding="utf-8")
+    entry = rules.SanctionEntry(rel, "taxpayer_type", "default_parameter", "#244",
+                               "合成变异测试的明确欠账", rules._S2_9, "2026-12-31")
+    before_expiry = date(2026, 12, 30)
+    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", (entry,))
+    # 真实生产棘轮已经归零。孤立的合成登记即使查得回也不能越过零上限。
+    monkeypatch.setattr(rules, "_G40_KEY_SET_GAP", ())
+    problems = rules.g40_sanction_problems(tmp_path, today=before_expiry)
+    assert len(problems) == 1 and "超过棘轮上限" in problems[0], problems
+    # 仅在合成探针用一条既有登记的夹具，证明原判据各分支仍可真正触发。
+    monkeypatch.setattr(rules, "_G40_SANCTION_RATCHET_MAX", 1)
+    assert not rules.g40_sanction_problems(tmp_path, today=before_expiry)
+
     with pytest.raises(ValueError, match="缺理由"):
-        rules.SanctionEntry("backend/engine_journal.py", "payment_method", "dict_default",
+        rules.SanctionEntry(rel, "taxpayer_type", "default_parameter",
                             "#241", "   ", rules._S2_9, "2026-12-31")
-    blank = SimpleNamespace(path=rules._G40_DEFAULT_SANCTIONS[0].path,
-                            key=rules._G40_DEFAULT_SANCTIONS[0].key, shape="dict_default",
+    blank = SimpleNamespace(path=entry.path, key=entry.key, shape=entry.shape,
                             ticket="#241", reason="", doc_ref="", expires="")
     monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", (blank,))
-    problems = rules.g40_sanction_problems(REPO_ROOT)
+    problems = rules.g40_sanction_problems(tmp_path, today=before_expiry)
     assert problems and "reason/doc_ref/expires 必须齐全" in problems[0], problems
 
-    # 2) 指向不存在的形状即红（欠账修完却留着条目）
-    vanished = replace(registered[0],
-                       path="backend/engine_journal.py", key="payment_method",
-                       shape="default_parameter")
+    vanished = replace(entry, key="payment_method")
     monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", (vanished,))
-    problems = rules.g40_sanction_problems(REPO_ROOT)
+    problems = rules.g40_sanction_problems(tmp_path, today=before_expiry)
     assert problems and "已查不到" in problems[0], problems
 
-    # 3) 条目数超过棘轮上限即红
-    grown = registered * 2
-    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", grown)
-    problems = rules.g40_sanction_problems(REPO_ROOT)
+    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", (entry, entry))
+    problems = rules.g40_sanction_problems(tmp_path, today=before_expiry)
     assert problems and "超过棘轮上限" in problems[0], problems
 
-    # 4) 到期即红：把「今天」推到所有登记条目之后，每条都必须报到期（死分支要有真用例）
-    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", registered)
-    expired_day = max(date.fromisoformat(e.expires) for e in registered) + timedelta(days=1)
-    problems = rules.g40_sanction_problems(REPO_ROOT, today=expired_day)
-    assert len(problems) >= len(registered), problems
-    assert all("到期" in p for p in problems), problems
+    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", (entry,))
+    expired_day = date.fromisoformat(entry.expires) + timedelta(days=1)
+    problems = rules.g40_sanction_problems(tmp_path, today=expired_day)
+    assert len(problems) == 1 and "到期" in problems[0], problems
 
 
-def test_audit_business_value_defaults_script_counts_and_lists():
+def test_audit_business_value_defaults_script_counts_and_lists(monkeypatch):
     """取数入口脚本落仓（#244）：三项计数可重跑、默认零写操作、正对照必须列出注入的猜值。
 
     正对照注入一个 `source.get('payment_method', 'company')`，脚本必须列出并判成业务值；
@@ -1958,9 +1980,12 @@ def test_audit_business_value_defaults_script_counts_and_lists():
                 "    return {'taxpayer_type': source.get('taxpayer_type', 'small_scale')}\n")
     negative = ("def build(source):\n"
                 "    return {'taxpayer_type': source.get('taxpayer_type', None)}\n")
-    # 用豁免表内仍存在的位置做样例，三档计数才都是活的：taxpayer_type 在 crud/base.py
-    # 是唯一在册的豁免位（命中性由豁免表决定，业务值判定由默认值决定，两件事分开算）
-    rel = 'backend/crud/base.py'
+    # 真实欠账已经烧尽：同一形状正式不再命中任何豁免位。
+    rel = 'backend/crud/synthetic_default.py'
+    assert module.three_counts(module.sites_from_source(rel, positive))['hit_call_sites'] == 0
+    # 仅使用合成登记投影验证三档计数，不能恢复生产豁免。
+    monkeypatch.setattr(rules, "_g40_sanction_pairs",
+                        lambda: frozenset({(rel, "taxpayer_type")}))
 
     pos_sites = module.sites_from_source(rel, positive)
     neg_sites = module.sites_from_source(rel, negative)
@@ -1978,14 +2003,149 @@ def test_audit_business_value_defaults_script_counts_and_lists():
     assert neg_counts['business_value_call_sites'] == 0, neg_counts
 
 
+def _historic_g40_key_gap():
+    return rules.SanctionEntry("*", "*", "key_set_divergence", "#244",
+        "历史窄键入口差异，已收回统一判据", rules._S2_9, "2026-12-31")
+
+
 def test_g40_key_set_gap_registry_expires_when_key_sets_unify(monkeypatch):
-    """键集口径差异登记（#244）：两套键集统一后该登记必须删，不许继续沉默。"""
+    """真正统一由各入口实际判据证明；重新登记已收敛缺口必须红。"""
+    assert not rules._G40_KEY_SET_GAP
     assert not rules.g40_sanction_problems(REPO_ROOT)
+    assert "state" in rules._g40_business_keys()
+    assert "state" not in rules._g40_model_truth_roots()[0]
+    # Restore the *old narrow set* in a mutation: it must no longer affect
+    # keyword/default selection, while the existing Boolean tier stays intact.
     bool_roots = rules._g40_model_truth_roots()[1]
-    monkeypatch.setattr(rules, "_g40_model_truth_roots",
-                        lambda: (rules._g40_business_keys(), bool_roots))
-    problems = rules.g40_sanction_problems(REPO_ROOT)
-    assert problems and "键集口径已统一" in problems[0], problems
+    monkeypatch.setattr(rules, "_g40_model_truth_roots", lambda: (frozenset(), bool_roots))
+    source = ("def f(state='posted'):\n"
+              "    return create(state='posted', value=data.get('state', 'posted'))\n")
+    hits = _scan_rule("G-40", "backend/services/demo.py", source)
+    assert {v.reason for v in hits} == {"business_literal_default_parameter",
+        "business_literal_keyword_argument", "dict_default_business_value"}
+    monkeypatch.setattr(rules, "_G40_KEY_SET_GAP", (_historic_g40_key_gap(),))
+    problems = rules.g40_sanction_problems(REPO_ROOT, today=date(2026, 12, 30))
+    assert len(problems) == 1 and "键集口径已统一" in problems[0], problems
+
+
+def test_g40_key_set_gap_still_reports_expiry_and_true_convergence(monkeypatch):
+    """保留原历史2026-12-31到期与收敛失效反证，不延续真实许可。"""
+    assert not rules._G40_KEY_SET_GAP
+    entry = _historic_g40_key_gap()
+    monkeypatch.setattr(rules, "_G40_KEY_SET_GAP", (entry,))
+    expiry = date.fromisoformat(entry.expires)
+    before = rules.g40_sanction_problems(REPO_ROOT, today=expiry - timedelta(days=1))
+    assert len(before) == 1 and "键集口径已统一" in before[0], before
+    after = rules.g40_sanction_problems(REPO_ROOT, today=expiry + timedelta(days=1))
+    assert any("键集口径差异" in problem and "到期" in problem for problem in after)
+    assert any("键集口径已统一" in problem for problem in after)
+
+
+_G40_REAL_QUERY_IMPORTS = "from sqlalchemy.orm import Session\nfrom models_finance import AccountMove\n"
+
+
+@pytest.mark.parametrize("source", [
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    return db.query(AccountMove).filter_by(state='posted').all()\n",
+    "from sqlalchemy.orm import Session as DBSession\nfrom models_finance import AccountMove as Voucher\n"
+    "def f(db: DBSession):\n    return db.query(Voucher.id).filter_by(state='posted').first()\n",
+    "import database\nimport models\n"
+    "def f():\n    with database.SessionLocal() as db:\n        return db.query(models.AccountMove.id).filter_by(state='posted').first()\n",
+    "from database import SecureSession\nfrom models import Invoice\n"
+    "def f(db: SecureSession):\n    return db.query(Invoice.id).filter_by(direction='in').all()\n",
+])
+def test_g40_verified_orm_filter_is_selection_not_business_value(source):
+    rel = "backend/services/demo.py"
+    sites = list(rules._g40_literal_sites(ast.parse(source)))
+    assert len(sites) == 1 and sites[0][-1] == "verified_orm_filter", sites
+    assert not _scan_rule("G-40", rel, source)
+
+
+@pytest.mark.parametrize("source", [
+    # Ordinary constructor and actual write defaults are never query filters.
+    _G40_REAL_QUERY_IMPORTS + "def f():\n    return AccountMove(state='posted')\n",
+    "def f(state='posted', /):\n    return state\n",
+    "def f(*, status='draft'):\n    return status\n",
+    "def f(fake):\n    return fake.filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db):\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    "from fake import Session\nfrom models_finance import AccountMove\n"
+    "def f(db: Session):\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    "from sqlalchemy.orm import Session\nfrom fake import AccountMove\n"
+    "def f(db: Session):\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    return db.query(AccountMove).filter_by(direction='in')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    return db.query(AccountMove.fake_column).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "from models import Invoice\n"
+    "def f(db: Session):\n    return db.query(AccountMove, Invoice).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session = Fake()):\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    db = Fake()\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    AccountMove = Fake\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    db.query = fake_query\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    setattr(db, 'query', fake_query)\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    "from fake import Session\nfrom models_finance import AccountMove\n"
+    "def f(db: Session):\n    from sqlalchemy.orm import Session\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    "import fake as models\nfrom sqlalchemy.orm import Session\n"
+    "def f(db: Session):\n    return db.query(models.AccountMove).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    return db.query(AccountMove).filter_by(state='posted', **unknown)\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    alias = db\n    alias.query = fake_query\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    _G40_REAL_QUERY_IMPORTS + "def f(db: Session):\n    def poison():\n        nonlocal db\n        db = Fake()\n    poison()\n    return db.query(AccountMove).filter_by(state='posted')\n",
+    "from sqlalchemy.orm import Session\nfrom fake import AccountMove\n"
+    "class C:\n    from models_finance import AccountMove\n    def f(self, db: Session):\n        return db.query(AccountMove).filter_by(state='posted')\n",
+])
+def test_g40_forged_or_unproved_query_and_real_defaults_still_reject(source):
+    rel = "backend/services/demo.py"
+    hits = _scan_rule("G-40", rel, source)
+    assert len(hits) == 1, [v.render() for v in hits]
+    assert hits[0].reason in {"business_literal_keyword_argument", "business_literal_default_parameter"}
+    assert all(site[-1] != "verified_orm_filter" for site in rules._g40_literal_sites(ast.parse(source)))
+
+
+def test_g40_orm_query_cannot_hide_nested_business_default():
+    source = _G40_REAL_QUERY_IMPORTS + (
+        "def f(db: Session):\n    return db.query(AccountMove).filter_by(state=data.get('state', 'posted'))\n")
+    hits = _scan_rule("G-40", "backend/services/demo.py", source)
+    assert len(hits) == 1 and hits[0].reason == "dict_default_business_value"
+
+
+def test_g40_query_model_columns_match_actual_sqlalchemy_mappers():
+    """Actual mapped identities/columns, not a same-name fake or a hand list."""
+    from sqlalchemy import inspect
+    from sqlalchemy.orm import Session
+    from models_finance import AccountMove
+    from lineage import mapped_columns
+    from tests.guard.g40_query_roles import model_columns
+    exports, columns = model_columns(REPO_ROOT / "backend")
+    assert exports["models.AccountMove"] == "models_finance.AccountMove"
+    runtime = mapped_columns()
+    assert {canonical.rpartition(".")[2] for canonical in columns} == set(runtime)
+    assert rules._g40_business_keys() == frozenset({"account_code"} | {
+        rules._G40_TRUTH_SUFFIX.sub("", name) for actual in runtime.values() for name in actual})
+    for canonical, names in columns.items():
+        module, _, model = canonical.rpartition(".")
+        actual = getattr(importlib.import_module(module), model)
+        mapper = inspect(actual)
+        assert mapper.class_ is actual
+        assert names == frozenset(attr.key for attr in mapper.column_attrs), canonical
+    with Session() as session:
+        query = session.query(AccountMove.id).filter_by(state="posted")
+        compiled = query.statement.compile()
+        assert "WHERE account_moves.state" in str(compiled)
+        assert list(compiled.params.values()) == ["posted"]
+        assert query.column_descriptions[0]["entity"] is AccountMove
+
+
+def test_g40_audit_query_roles_match_guard():
+    """Audit can show both candidates, but only the unproved one fails G-40."""
+    spec = importlib.util.spec_from_file_location("audit_bvd_query_role",
+        REPO_ROOT / "scripts" / "audit_business_value_defaults.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rel = "backend/services/demo.py"
+    source = _G40_REAL_QUERY_IMPORTS + (
+        "def proved(db: Session):\n    return db.query(AccountMove).filter_by(state='posted')\n"
+        "def unproved(db):\n    return db.query(AccountMove).filter_by(state='posted')\n")
+    sites = module.sites_from_source(rel, source)
+    assert [row['role'] for row in sites] == ["verified_orm_filter", "unproved_session_receiver"]
+    hits = _scan_rule("G-40", rel, source)
+    assert [(v.line, v.reason) for v in hits] == [(sites[1]['line'], "business_literal_keyword_argument")]
 
 
 def test_g40_violations_discriminate_the_triggered_branch():

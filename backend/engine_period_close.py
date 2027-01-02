@@ -8,7 +8,7 @@
   5. post_journal(account_id, "period_close", {lines, date, source_model, source_id}, force)
   6. source_id = period_hash(period, "period_close")
   7. 12月额外 year_close: 4103→4104，source_id = period_hash(period, "year_close")
-  8. force=False 幂等（source_id），force=True 覆盖
+  8. 正式月结回读幂等，重算只能走正式反月结/明确原券命令
 
 破坏性升级（不兼容老数据）:
   - 损益结转按"每个非零余额科目分别结转"原则，确保每个子科目都被结平
@@ -21,6 +21,7 @@
     6403 税金及附加   → 子科目 640302/640303/640304/...
     不存在跳级编码（如 64031 这种 5 位科目）。
 """
+from domain.period_close_accounts import PERIOD_INCOME_CODES, PERIOD_EXPENSE_CODES
 
 import logging
 from datetime import datetime
@@ -31,12 +32,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc
 
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
-from finance_integration import post_journal, reverse_journal
+from finance_integration import post_journal
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import next_month_start, parse_period, period_hash
-from services.accounting_periods import effective_close_moves, mark_period_closed
-from account_codes import ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE
+from services.accounting_periods import effective_close_moves, get_period_row, mark_period_closed
+from services.period_voucher_source import require_period_row, invalid
+from account_codes import PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR
 from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
@@ -44,8 +46,8 @@ logger = logging.getLogger("inventory")
 
 class PeriodCloseEngine:
 
-    INCOME_CODES = [MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME]
-    EXPENSE_CODES = [MAIN_BUSINESS_COST, TAXES_AND_SURCHARGES_EXPENSE, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE, INCOME_TAX_EXPENSE]
+    INCOME_CODES = PERIOD_INCOME_CODES
+    EXPENSE_CODES = PERIOD_EXPENSE_CODES
 
     def __init__(self, db: Session):
         self.db = db
@@ -78,47 +80,44 @@ class PeriodCloseEngine:
         ).group_by(LedgerAccount.code).all()
         return [(row[0], _d(row[1]), _d(row[2])) for row in rows]
 
-    def execute(self, account_id: int, period: str, force: bool = False) -> Dict:
-        period_start, close_dt = parse_period(period)
+    def execute(self, account_id: int, period: str, force: bool = False, *,
+                account_period_id: int | None = None) -> Dict:
+        period_start, _ = parse_period(period)
         from finance_integration import get_existing_ledger
         ledger = get_existing_ledger(self.db, account_id)
 
         if not ledger:
             return {"status": "error", "msg": "总账未初始化"}
 
-        # ── 第 1 步：幂等检查（已被反月结冲红的结转凭证不算仍生效）──
-        if not force:
-            existing = effective_close_moves(
-                self.db, ledger.id, period_start.date(),
-                next_month_start(period_start.date()),
-            )
-            if existing:
-                return {"status": "skipped", "period": period,
-                        "msg": "已结转过，使用 force=True 重跑"}
-
-        # ── 第 2 步：force 模式下先冲红旧凭证（必须在读余额之前）──
-        # 冲红后收入/费用余额恢复为原始值 + 新增调整（如附加税），
-        # 然后读取的余额才是正确的待结转金额。
+        # Legacy internal execution is not an authority for opening or reopening
+        # a period. Formal callers must supply its exact already-open identity.
+        source_period = require_period_row(self.db, ledger.id, account_period_id, period)
+        if get_period_row(self.db, ledger.id, period) is not source_period:
+            raise invalid("明确期间ID不属于唯一实际会计期间")
         if force:
-            # 12月需要先冲红 year_close，否则 4103 余额不正确
-            if period_start.month == 12:
-                reverse_journal(self.db, account_id, EntityType.YEAR_CLOSE.value,
-                                period_hash(period, EntityType.YEAR_CLOSE.value),
-                                reversal_date=close_dt, force=True)
-            reverse_journal(self.db, account_id, EntityType.PERIOD_CLOSE.value,
-                            period_hash(period, EntityType.PERIOD_CLOSE.value),
-                            reversal_date=close_dt, force=True)
+            raise invalid("强制重结须经正式反月结或明确原券的正式重算命令")
+        if source_period.state != "open" or source_period.cost_closed or source_period.profit_closed:
+            raise invalid("直接结转须真实开放期间，已关期请通过正式月结回读或反结")
+
+        # ── 第 1 步：幂等检查（已被反月结冲红的结转凭证不算仍生效）──
+        existing = effective_close_moves(
+            self.db, ledger.id, period_start.date(),
+            next_month_start(period_start.date()),
+        )
+        if existing:
+            raise invalid("开放期间仍有有效结转原券，请经正式反月结核对")
 
         plan=self.prepare_profit(ledger,period)
         if plan['effects']:
             effect=plan['effects'][0]
-            post_journal(self.db,account_id,effect['source_type'],effect['source'],force=effect['force'])
+            post_journal(self.db,account_id,effect['source_type'],
+                         {**effect['source'], 'account_period_id': source_period.id},force=effect['force'])
 
         # ── 第 6 步：12月额外 year_close ──
         year_close_result = None
         if period_start.month == 12:
             year_close_result = self._execute_year_close(
-                ledger, account_id, period, close_dt, force
+                ledger, account_id, period, source_period.id
             )
 
         # ── 第 7 步：写入期间关闭状态 ──
@@ -188,19 +187,18 @@ class PeriodCloseEngine:
                 'net_profit':float(net_profit),'voucher_posted':bool(lines),'effects':effects}
 
     def _execute_year_close(self, ledger: Ledger, account_id: int,
-                            period: str, close_dt: datetime,
-                            force: bool) -> Dict:
+                            period: str, account_period_id: int) -> Dict:
         plan=self.prepare_year(ledger,period)
         if plan['effects']:
             effect=plan['effects'][0]
-            post_journal(self.db,account_id,effect['source_type'],effect['source'],force=effect['force'])
+            post_journal(self.db,account_id,effect['source_type'],
+                         {**effect['source'], 'account_period_id': account_period_id},force=effect['force'])
         return {key:value for key,value in plan.items() if key!='effects'}
 
     def prepare_year(self,ledger,period:str)->dict:
         """Same December profit transfer, after actual profit child has posted."""
         _start,close_dt=parse_period(period)
-        # 注意：year_close 的冲红已在 execute() Step 2 中完成（force 模式下）
-        # 此处只需读取 4103 余额并过账新的 year_close
+        # 原年结只能由正式反月结冲红。此处读取实际 4103 余额准备新年结
         period_start, _ = parse_period(period)
 
         # 4103 无子科目，但用 list_subaccount_balances 保持口径一致

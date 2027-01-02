@@ -1,1 +1,0 @@
-import{e as n}from"./index-mZGG-2Bh.js";const o=t=>n.get("/bank-accounts",t),e=(t,c)=>n.post("/bank-accounts",t,c),s=(t,c,a)=>n.put(`/bank-accounts/${t}`,c,a),u=(t,c)=>n.delete(`/bank-accounts/${t}`,c),p={getBankAccounts:o,createBankAccount:e,updateBankAccount:s,deleteBankAccount:u};export{p as b};

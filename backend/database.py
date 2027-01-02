@@ -1,8 +1,10 @@
 import contextvars
+from contextlib import contextmanager
 import re
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, Session, DeclarativeBase
 from sqlalchemy.sql.dml import Update, Delete, Insert
+from sqlalchemy.sql.selectable import TableClause
 from errors import BusinessError, ErrorCode
 from ledger_identity import current_ledger_write_binding
 import signed_ledger_view
@@ -13,6 +15,60 @@ from workspace import get_db_path as _get_db_path
 # ── 全局状态 ──
 _request_write_perm = contextvars.ContextVar('_request_write_perm', default=False)
 _maintenance_mode = False
+
+
+# These are protocol/control records, not accounting business writes.  A
+# grant is local to one context AND the exact checked-out connection.
+_CONTROL_WRITES = {
+    "pending_confirms": (Insert, Update, Delete),
+    "pending_command_confirms": (Insert, Update, Delete),
+    "auth_audit_logs": (Insert,),
+}
+_control_writes = contextvars.ContextVar("_control_writes", default=())
+
+
+@contextmanager
+def control_table_write(connection, table_name: str):
+    """Internal, single-table authority; never a general write/maintenance grant."""
+    if table_name not in _CONTROL_WRITES:
+        raise BusinessError(code=ErrorCode.SECURITY_VIOLATION)
+    active = _control_writes.get()
+    if any(conn is connection and table != table_name for conn, table in active):
+        raise BusinessError(code=ErrorCode.SECURITY_VIOLATION)
+    token = _control_writes.set((*active, (connection, table_name)))
+    try:
+        yield
+    finally:
+        _control_writes.reset(token)
+
+
+def _control_table(connection):
+    return next((table for conn, table in reversed(_control_writes.get())
+                 if conn is connection), None)
+
+
+def _control_dml_allowed(statement, table_name):
+    table = getattr(statement, "table", None)
+    return (isinstance(statement, _CONTROL_WRITES[table_name])
+            and isinstance(table, TableClause) and table.name == table_name
+            and table.schema == "main")
+
+
+def _guard_control_cursor(conn, _cursor, statement, _parameters, context, _executemany):
+    """Require actual compiled DML target; raw/CTE/DDL cannot impersonate it."""
+    table_name = _control_table(conn)
+    if table_name is None:
+        return
+    compiled = getattr(getattr(context, "compiled", None), "statement", None)
+    if _control_dml_allowed(compiled, table_name):
+        return
+    # Protocol stores use SELECT and one explicit transaction-start only.
+    # No raw DML, PRAGMA, CTE, attach, or schema changes on this connection.
+    words = statement.strip().split()
+    if words and (words[0].lower() == "select" or statement.strip().lower() == "begin immediate"):
+        return
+    raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
+                        data={"message": "控制表授权不能执行其他数据或结构写入"})
 
 
 def _is_write_permitted() -> bool:
@@ -32,12 +88,25 @@ _DDL_KEYWORDS = {"drop", "alter", "create", "truncate"}
 _DML_KEYWORDS = {"insert", "update", "delete", "replace"}
 
 
+# SQLite accepts leading SQL comments and empty statements. All guards must
+# classify the same first real keyword, including on the physical execution path.
+_SQL_PREFIX = re.compile(r"\A(?:\s|;|--[^\r\n]*(?:\r?\n|$)|/\*.*?\*/)*", re.DOTALL)
+
+
+def _first_sql_word(statement: str) -> str:
+    match = re.match(r"[a-z_]+", _SQL_PREFIX.sub("", statement, count=1).lower())
+    return match.group() if match else ""
+
+
 def _guard_text_dml(stmt_str: str, first_word: str):
     """非 ORM 写操作拦截（覆盖 text() CTE 绕过）"""
     if not _is_write_permitted():
         if first_word in _DML_KEYWORDS:
             raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
                                 data={"message": "禁止直接写数据库，请调用合规 API"})
+        if first_word == "with" and _WITH_DML.search(stmt_str):
+            raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
+                                data={"message": "禁止直接写数据库（CTE 内 DML 被拦截）"})
         for kw in _DML_KEYWORDS:
             if re.search(rf'\b{kw}\b', stmt_str):
                 # 放行 SELECT ... FOR UPDATE（行锁，非 DML）
@@ -47,17 +116,34 @@ def _guard_text_dml(stmt_str: str, first_word: str):
                                     data={"message": "禁止直接写数据库（CTE 内 DML 被拦截）"})
 
 
-def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
-    if _maintenance_mode:
-        return
-
-    stmt_str = str(clauseelement).lower()
-    first_word = stmt_str.strip().split()[0] if stmt_str.strip() else ""
-
-    # DDL 红线（首单词检测，防表名含关键字误杀）
+def _guard_raw_sql(statement: str):
+    stmt_str = statement.lower()
+    first_word = _first_sql_word(stmt_str)
     if first_word in _DDL_KEYWORDS:
         raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
                             data={"message": "禁止执行结构变更(DDL)"})
+    _guard_text_dml(stmt_str, first_word)
+
+
+def _guard_driver_cursor(conn, _cursor, statement, _parameters, context, _executemany):
+    """exec_driver_sql bypasses before_execute; apply the same SQL guard here."""
+    if context.compiled is not None or _control_table(conn) is not None or _maintenance_mode:
+        # Compiled statements already passed before_execute; control writes
+        # already passed the narrower control cursor guard, which runs first.
+        return
+    _guard_raw_sql(statement)
+
+
+def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
+    table_name = _control_table(conn)
+    if table_name is not None:
+        if _control_dml_allowed(clauseelement, table_name):
+            return
+        if isinstance(clauseelement, (Update, Delete, Insert)):
+            raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
+                                data={"message": "控制表授权不适用于其他写入"})
+    if _maintenance_mode:
+        return
 
     # ORM-level DML
     if isinstance(clauseelement, (Update, Delete, Insert)):
@@ -67,7 +153,7 @@ def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
         return
 
     # Raw SQL DML（text()、TextClause 等全靠字符串检测）
-    _guard_text_dml(stmt_str, first_word)
+    _guard_raw_sql(str(clauseelement))
 
 
 # SQLite 写锁等待上限（秒）。桌面版主进程与 MCP 独立进程共用同一个工作区库，
@@ -81,10 +167,9 @@ _WITH_DML = re.compile(r"\b(?:insert|update|delete|replace)\b", re.IGNORECASE)
 
 
 def _is_scoped_dml(statement, context):
-    sql = statement.lstrip()
-    method = sql.split(maxsplit=1)[0].lower() if sql else ""
+    method = _first_sql_word(statement)
     return (context.isinsert or context.isupdate or context.isdelete
-            or method in _DML_KEYWORDS or (method == "with" and _WITH_DML.search(sql)))
+            or method in _DML_KEYWORDS or (method == "with" and _WITH_DML.search(statement)))
 
 
 def _guard_impact_connection(conn, _cursor, statement, _parameters, context, _executemany):
@@ -149,10 +234,7 @@ def _guard_ledger_read(conn, cursor, statement, _parameters, context, _executema
     authority = current_ledger_authority()
     if authority is None:
         return
-    words = statement.lstrip().split(maxsplit=1)
-    if not words:
-        return
-    method = words[0].lower()
+    method = _first_sql_word(statement)
     if method not in {"select", "with"} or context.isinsert or context.isupdate or context.isdelete:
         return
     if method == "with" and _WITH_DML.search(statement):
@@ -170,6 +252,12 @@ def _guard_ledger_read(conn, cursor, statement, _parameters, context, _executema
         conn.info[cache] = (root, authority)
 
 
+def attach_impact_observers(engine):
+    """Bind physical write evidence to every engine, including isolated test engines."""
+    event.listen(engine, "before_cursor_execute", _guard_impact_connection)
+    event.listen(engine, "after_cursor_execute", _observe_executed_dml)
+
+
 def _make_engine(db_url: str, *, runtime_authority=None):
     e = create_engine(db_url, connect_args={
         "check_same_thread": False,
@@ -183,10 +271,11 @@ def _make_engine(db_url: str, *, runtime_authority=None):
         bind_sqlite_writer(connection, e.url.database, runtime_authority)
 
     event.listen(e, 'before_execute', _guard_execute)
-    event.listen(e, 'before_cursor_execute', _guard_impact_connection)
+    event.listen(e, 'before_cursor_execute', _guard_control_cursor)
+    event.listen(e, 'before_cursor_execute', _guard_driver_cursor)
+    attach_impact_observers(e)
     event.listen(e, 'before_cursor_execute', _guard_ledger_read)
     event.listen(e, 'before_cursor_execute', _guard_ledger_write)
-    event.listen(e, 'after_cursor_execute', _observe_executed_dml)
     return e
 
 

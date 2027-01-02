@@ -5,8 +5,8 @@ Receipt / Inventory），不只断言状态文本：
 
 1. 销项发票 quick + auto_create：销售单、出库流水、COGS 凭证各只发生一次；
    同一发票号重复提交返回 409 重复号，库存/流水/凭证不重复。
-2. link_existing：已有发票驱动的销售单，再录一张销项发票关联到它 →
-   只新增发票关联，不新增 StockMove、不重复 COGS、不重复应收。
+2. link_existing：已有足额发票驱动的原单，不允许第二张足额蓝票超额关联；
+   不新增发票、不新增 StockMove、不重复 COGS、不重复应收。
 3. 多次收款：价税合计 1010 分 300 + 710 两次收款 → partial→paid，
    应收余额归零，累计净收款口径等于价税合计。
 4. 部分销售退货（/api/sales/{id}/return）：库存回补、COGS 冲回、应收减少，
@@ -208,7 +208,7 @@ class TestAutoCreateInvoicePostsOnce:
 
 
 class TestLinkExistingInvoiceDoesNotRepost:
-    """场景 2：link_existing 只建立票单关联，不重做出库/成本/应收。"""
+    """场景 2：足额原单禁止再关联同额蓝票，不重做出库/成本/应收。"""
 
     def test_link_existing_second_invoice_only_links(self, client, db):
         product_id = _tracked_product(client)
@@ -227,22 +227,25 @@ class TestLinkExistingInvoiceDoesNotRepost:
         assert len(_vouchers(db, "sale_order", order_id)) == 1
         assert _receivable(client, customer_id) == Decimal("100.00")
 
+        from tests.integration.test_red_invoice_lines import _business_rows
+        before = _business_rows(db)
         linked = _quick_sale(
             client, product_id=product_id, customer_name=customer_name,
             quantity=1, unit_price="100.00", gross="100.00",
             sale_order_action="link_existing", related_order_id=order_id,
         )
-        assert linked.status_code == 200, linked.text
-        assert linked.json()["data"]["related_order_id"] == order_id
-        assert linked.json()["data"]["related_order_type"] == "sale_order"
+        assert linked.status_code == 422, linked.text
+        assert linked.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert "累计蓝票价税合计" in linked.json()["error"]["data"]["details"]
+        assert _business_rows(db) == before
 
         db.expire_all()
-        # 两张销项票都挂在同一销售单上（票面关联生效）
+        # 原足额销项票及实际关联必须保留。
         invoices = db.query(models.Invoice).filter(
             models.Invoice.related_order_type == "sale_order",
             models.Invoice.related_order_id == order_id,
         ).all()
-        assert len(invoices) == 2, invoices
+        assert len(invoices) == 1, invoices
         # 关联票不再触发出库/成本/应收
         assert db.query(models.StockMove).filter(
             models.StockMove.source_type == "sale_order").count() == 1

@@ -24,7 +24,7 @@ def _assigned_dicts(tree):
 
 
 def test_all_posted_and_legacy_voucher_types_have_distinct_chinese_labels():
-    engine = _assigned_dicts(ast.parse((ROOT / "backend" / "engine_journal.py").read_text(
+    engine = _assigned_dicts(ast.parse((ROOT / "backend" / "services" / "journal_layout.py").read_text(
         encoding="utf-8"
     )))
     current = {

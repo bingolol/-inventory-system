@@ -13,6 +13,7 @@ import models
 import schemas
 
 from accounting_engine import _d
+from services.repayment_facts import repayment_unallocated_total
 from utils import Q2, get_or_404
 from utils.price import ROUND_HALF_UP
 from utils.sequencer import next_advance_no
@@ -69,36 +70,6 @@ def list_repayments_by_advance(db: Session, account_id: int, advance_id: int):
         models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
         models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
     ).order_by(models.PersonalAdvanceRepayment.repayment_date_l1.asc()).all()
-
-
-def active_allocated_for_advance(db: Session, account_id: int, advance_id: int) -> Decimal:
-    """该垫付单从分配明细累计到的活跃已分配金额（paid_amount_l4 的派生真相源）"""
-    value = db.query(
-        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvanceRepaymentAllocation.amount_l1), 0)
-    ).filter(
-        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
-        models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
-        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
-    ).scalar()
-    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
-
-
-def repayment_allocated_total(db: Session, account_id: int, repayment_id: int) -> Decimal:
-    """该偿还记录已分配到各垫付单的活跃金额合计"""
-    value = db.query(
-        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvanceRepaymentAllocation.amount_l1), 0)
-    ).filter(
-        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
-        models.PersonalAdvanceRepaymentAllocation.repayment_id == repayment_id,
-        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
-    ).scalar()
-    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
-
-
-def repayment_unallocated_total(db: Session, repayment) -> Decimal:
-    """单笔偿还的剩余待分配额 = 偿还金额 − 活跃分配合计（差额只显式存在，不调平）"""
-    allocated = repayment_allocated_total(db, repayment.account_id, repayment.id)
-    return (_d(repayment.amount_l1) - allocated).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def list_allocations_by_repayment(db: Session, account_id: int, repayment_id: int):

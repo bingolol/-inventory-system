@@ -2,6 +2,8 @@
 
 所有业务入口通过此模块调用会计引擎，而不是直接调用 JournalEngine。
 """
+from services.general_ledger_identity import require_complete_ledger_id
+from services.voucher_derivation import find_reversible_original_move
 from decimal import Decimal
 from datetime import date
 from typing import Optional
@@ -26,6 +28,10 @@ from engine_journal import JournalEngine
 from errors import BusinessError, ErrorCode
 from lineage import writes, reads
 from rules import enforce_rules
+from services.general_ledger_identity import (
+    _bound_general_ledger, get_existing_ledger as get_existing_ledger,
+    get_existing_ledger_id as get_existing_ledger_id,
+)
 
 
 EXPENSE_ACCOUNT_CODE_MAP = {
@@ -73,20 +79,8 @@ def resolve_payment_debit_account(payment_type: str, *, has_allocations: bool = 
     return PAYMENT_TYPE_DEBIT_ACCOUNT_MAP.get(payment_type, PAYMENT_DEBIT_ACCOUNT_DEFAULT)
 
 
-def _bound_general_ledger(db: Session, account: Account):
-    """正式总账只按永久身份查。旧代码只能拦下未核对的历史，不提供归属证明。"""
-    if not account.gl_ownership_verified:
-        raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
-    ledger = db.query(Ledger).filter(Ledger.account_uid == account.ledger_uid).one_or_none()
-    if ledger is None and db.query(Ledger.id).filter(Ledger.code == account.code).first() is not None:
-        raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
-    return ledger
 
 
-def get_existing_ledger(db: Session, account_id: int) -> Ledger | None:
-    """各读路径使用的对象形式，不落库、不按别名认领旧总账。"""
-    account = get_account(db, account_id)
-    return _bound_general_ledger(db, account) if account is not None else None
 
 
 @reads(Account.taxpayer_type_l3)
@@ -138,46 +132,23 @@ def initialize_bootstrap_ledger(db: Session, account_id: int) -> int:
 
 
 def get_or_create_ledger_id(db: Session, account_id: int) -> int:
-    """Legacy function name, normal requests now strictly require the existing complete GL.
-
-    No query or ordinary first posting establishes unknown ownership or silently
-    creates missing chart rows. Only explicit initialization/offline maintenance can do so.
-    """
-    account = get_account(db, account_id)
-    if account is None:
-        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={"account_id":account_id})
-    ledger = _bound_general_ledger(db, account)
-    existing = {row.code for row in db.query(LedgerAccount.code).filter_by(ledger_id=ledger.id)} if ledger else set()
-    required = {code for code, _, _ in CHART_OF_ACCOUNTS}
-    if ledger is None or not required <= existing:
-        # Existing controlled developer/maintenance fixture boundary only; the
-        # authenticated HTTP/MCP normal runtime can never reach it by input.
+    """Formal posting requires an existing complete GL; only controlled maintenance can initialize."""
+    try:
+        return require_complete_ledger_id(db, account_id)
+    except BusinessError as error:
+        if error.code != ErrorCode.LEDGER_NOT_INITIALIZED:
+            raise
         from database import _maintenance_mode
-        if _maintenance_mode:
-            return _initialize_empty_ledger_chart(db, account)
-        raise BusinessError(code=ErrorCode.LEDGER_NOT_INITIALIZED,
-                            data={"account_name":account.name,"account_id":account.id,
-                                  "details":"原总账或标准科目缺失；必须通过明确合法初始化/离线修复，不在业务或查询中自动创建"})
-    return ledger.id
+        if not _maintenance_mode:
+            raise
+        account = get_account(db, account_id)
+        return _initialize_empty_ledger_chart(db, account)
+
 
 
 get_ledger_id = get_or_create_ledger_id  # 向下兼容
 
 
-def get_existing_ledger_id(db: Session, account_id: int) -> Optional[int]:
-    """只读获取 ledger_id；账簿尚未初始化时返回 None。
-
-    GET 接口不能落库：调用 get_or_create_ledger_id 会在读取时建账，
-    被 SecureSession 写入守卫拦成 403。
-    """
-    account = get_account(db, account_id)
-    if not account:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"账本不存在: account_id={account_id}"},
-        )
-    ledger = _bound_general_ledger(db, account)
-    return ledger.id if ledger is not None else None
 
 
 @writes(AccountMove.date_l1)
@@ -194,7 +165,8 @@ def post_journal(
 ) -> AccountMove:
     """过账（带重复过账防御）
 
-    若相同 source_model + source_id 且非冲红的凭证已存在，直接返回旧凭证。
+    若相同 source_model + source_id 且非冲红的凭证已存在，普通业务直接返回旧凭证；
+    税申报/期间来源须核实明确版本或期间身份，不能把同属期的其他原券当成原次。
     force=True 时跳过此防御，用于冲红后重建凭证（如订单明细更新、状态恢复）。
     会计错误转为 BusinessError 保证事务回滚。
     """
@@ -202,13 +174,22 @@ def post_journal(
     si = source.get("source_id")
     if sm and si is not None and not force:
         ledger_id = get_or_create_ledger_id(db, account_id)
-        existing = db.query(AccountMove).filter(
+        originals = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
             AccountMove.source_type == sm,
             AccountMove.source_id == si,
             AccountMove.is_reversal == False,
-        ).first()
+        )
+        existing = originals.first()
         if existing:
+            from services.period_voucher_source import PERIOD_POST_SOURCES
+            from services.tax_voucher_source import TAX_VOUCHER_SOURCES
+            protected = PERIOD_POST_SOURCES | TAX_VOUCHER_SOURCES.keys()
+            if (sm in protected or move_type in protected or existing.move_type in protected
+                    or any(value is not None for value in (
+                        source.get("tax_declaration_id"), source.get("account_period_id"),
+                        existing.tax_declaration_id, existing.account_period_id))):
+                return _require_protected_journal_replay(db, ledger_id, move_type, source, originals)
             return existing
 
     ledger_id = get_or_create_ledger_id(db, account_id)
@@ -223,35 +204,51 @@ def post_journal(
         )
 
 
-def find_reversible_original_move(
-    db: Session, ledger_id: int, source_type: str, source_id: int, *,
-    force: bool = False,
-) -> Optional[AccountMove]:
-    """找出当前可被冲红的正向原凭证；已冲红/无可冲凭证返回 None。
+def _require_protected_journal_replay(db, ledger_id, move_type, source, originals):
+    """Validate original-source identity only; no new posting or tax recalculation."""
+    from datetime import datetime
+    from enums import AccountMoveState
+    from services.period_voucher_source import require_period_voucher_source
+    from services.tax_voucher_source import require_tax_voucher_source
 
-    force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
-    说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
-    """
-    posted = db.query(AccountMove).filter(
-        AccountMove.state == "posted",
-        AccountMove.ledger_id == ledger_id,
-        AccountMove.source_type == source_type,
-        AccountMove.source_id == source_id,
-    )
-    existing_reversal = posted.filter(
-        AccountMove.is_reversal == True,
-    ).order_by(AccountMove.id.desc()).first()
-    if existing_reversal and not force:
-        return None
+    def invalid(details):
+        return BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": details})
 
-    orig_query = posted.filter(AccountMove.is_reversal == False)
-    if force:
-        original = orig_query.order_by(AccountMove.id.desc()).first()
-        if original is not None and existing_reversal is not None \
-                and existing_reversal.id > original.id:
-            return None
-        return original
-    return orig_query.first()
+    kind, identity = source.get("source_model"), source.get("source_id")
+    declaration_id, period_id = source.get("tax_declaration_id"), source.get("account_period_id")
+    day = source.get("date")
+    if (kind != move_type or type(identity) is not int or identity <= 0
+            or (declaration_id is None) == (period_id is None)
+            or source.get("is_reversal", False) is not False
+            or source.get("original_move_id") is not None or source.get("reversed_entry_id") is not None):
+        raise invalid("税务/期间原次回执必须明确同一正向来源及唯一申报版本或会计期间")
+    if isinstance(day, datetime):
+        day = day.date()
+    elif isinstance(day, str):
+        try:
+            day = datetime.strptime(day, "%Y-%m-%d").date()
+        except ValueError:
+            raise invalid("税务/期间原次回执的实际日期未明确") from None
+    if not isinstance(day, date):
+        raise invalid("税务/期间原次回执的实际日期未明确")
+    if declaration_id is not None:
+        require_tax_voucher_source(db, ledger_id, kind, identity, declaration_id, day)
+    else:
+        require_period_voucher_source(db, ledger_id, kind, identity, period_id, day)
+
+    # Several declaration versions share a period hash. A force-based
+    # period reopen can also create multiple positive vouchers with the same
+    # identity; without an exact original attempt it is unsafe to guess one.
+    matches = originals.filter_by(
+        tax_declaration_id=declaration_id, account_period_id=period_id,
+    ).all()
+    if (len(matches) != 1 or matches[0].move_type != kind
+            or matches[0].state != AccountMoveState.POSTED
+            or matches[0].date_l1 != day or matches[0].reversed_entry_id is not None):
+        raise invalid("税务/期间原凭证的明确来源、日期或唯一已过账原件不一致，保持待核")
+    return matches[0]
+
+
 
 
 def reverse_journal(

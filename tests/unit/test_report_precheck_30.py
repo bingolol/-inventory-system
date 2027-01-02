@@ -790,6 +790,41 @@ class TestExportGate:
         assert live_blockers or warning_blockers, (
             f"阻断项必须来自实时校验或警告，实际 {gate['blockers']}")
 
+    def test_pending_waiver_reopens_on_changed_unknown_evidence(self, db, ledger):
+        """同一核对身份≠同一事实。历史版本缺表从无上年版本变成另一待核原因。"""
+        first = refresh_precheck(db, 1, anchor=ANCHOR)
+        original = next(item for item in first['checks'] if item['check_code'] == 'opening_balance_check')
+        warning = db.get(ReportWarning, original['warning_id'])
+        assert original['level'] == 'pending'
+        report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
+            warning_id=warning.id, expected_revision=0,
+            expected_fingerprint=report_contract.warning_decision_fingerprint(warning),
+            decision='waive', reason='上一年度未保存报表且无历史业务'), 'test')
+        assert export_gate(db, 1, current_report(db, 1, 'quarterly', '2026-09-30'))['ready'] is True
+
+        # 仅布置历史遗留不完整快照；之后的预检仍走真实现行报表/实际版本查询。
+        prior = current_report(db, 1, 'annual', '2025-12-31')
+        prior['balance_sheet'] = []
+        _save_version(db, prior)
+        changed = build_precheck(db, 1, anchor=ANCHOR)
+        actual = next(item for item in changed['checks'] if item['check_code'] == 'opening_balance_check')
+        assert actual['warning_id'] == warning.id and actual['level'] == 'pending'
+        assert actual['message'] != original['message']
+        assert actual['current_value'] is actual['expected_value'] is None
+        before = export_gate(db, 1, current_report(db, 1, 'quarterly', '2026-09-30'))
+        assert before['ready'] is False
+        assert _warning_blockers(before, warning.id)[0]['level'] == 'pending'
+        assert warning.status == 'waived' and warning.source_text == original['message']
+        refresh_precheck(db, 1, anchor=ANCHOR)
+        db.refresh(warning)
+        assert warning.status == 'open' and warning.source_text == actual['message']
+        after = export_gate(db, 1, current_report(db, 1, 'quarterly', '2026-09-30'))
+        assert after['ready'] is False and _warning_blockers(after, warning.id)
+        decisions = db.query(TodoDecision).filter_by(
+            account_id=1, task_key=report_contract.warning_task_key(warning.id)).all()
+        assert len(decisions) == 1
+        assert decisions[0].payload['reason'] == '上一年度未保存报表且无历史业务'
+
     def test_resolved_pending_warning_without_live_must_fix_passes(self, db, ledger):
         """resolve 的是纯待确认项（实时级别非 must_fix）时，带理由即可放行。"""
         _seed_three_quarters(db)

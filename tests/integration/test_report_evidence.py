@@ -4,6 +4,7 @@ from helpers import make_headers, get_account_id
 from tests.factories import create_version, headers, review_body, upload
 from tests.fixtures.invoice_text_pdf import make_pdf
 from tests.fixtures.report_xls_template import build_template
+from tests.fixtures.report_export_preconditions import save_prior_year_for_export
 import hashlib
 import os
 from pathlib import Path
@@ -121,10 +122,15 @@ def test_quarter_assets_and_income_tax_metrics_keep_units_periods_and_unknowns_d
 
 
 def test_exported_file_is_linked_to_fixed_version_and_old_version_cannot_mix_new_book_values(client):
+    save_prior_year_for_export(client, headers())
     version = create_version(client)
     template = build_template()
     preview = client.post(f"/api/report-versions/{version['id']}/export/preview", files={'template': ('税务模板.xls', template)}, headers=headers())
     assert preview.status_code == 200, preview.text
+    wire = preview.json()
+    assert wire['version_id'] == version['id'] and wire['report']['account_id'] == get_account_id()
+    assert wire['ready'] is True and wire['report']['precheck']['issues'] == []
+    assert len(wire['fingerprint']) == 64
     result = client.post(f"/api/report-versions/{version['id']}/export", data={'expected_fingerprint': preview.json()['fingerprint']},
         files={'template': ('税务模板.xls', template)}, headers=headers())
     assert result.status_code == 200, result.text[:100]
@@ -146,9 +152,21 @@ def test_exported_file_is_linked_to_fixed_version_and_old_version_cannot_mix_new
     assert stale.json()['error']['code'] == 'REPORT_VERSION_STALE'
 
 
-def test_assistant_and_software_share_evidence_reviews_and_version_export(client):
-    from mcp_server import tools
+def test_assistant_and_software_share_evidence_reviews_and_version_export(client, db, monkeypatch):
+    from collections import defaultdict
+    from instance_identity import get_runtime_identity
+    from mcp_server import account_context, tools
+    from routers import auth
+    from test_support.auth import ensure_test_admin, login_test_mcp_host
+    monkeypatch.setenv("INVENTORY_MCP_ACCESS_TOKEN", "")
+    monkeypatch.setattr(auth, "_login_attempts", defaultdict(list))
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+    monkeypatch.setattr(account_context, "_current_lifecycle_revision", None)
+    save_prior_year_for_export(client, headers())
     version = create_version(client)
+    ensure_test_admin(db, account_id=get_account_id())
+    login_test_mcp_host(client, get_runtime_identity()["instance_id"])
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     original = Path(os.environ['INVENTORY_WORKSPACE']) / '虚构报表原件.pdf'
@@ -301,6 +319,7 @@ def test_status_chain_and_archive_record_are_derived_without_changing_submission
 
 
 def test_export_and_declaration_without_receipt_stays_unconfirmed(client):
+    save_prior_year_for_export(client, headers())
     version = create_version(client)
     template = build_template()
     preview = client.post(f"/api/report-versions/{version['id']}/export/preview",
@@ -347,3 +366,120 @@ def test_posted_status_shows_tax_voucher_number_from_unreversed_move(client):
     assert status['posted_moves'][0]['tax_type'] == 'income_tax'
     assert status['posted_moves'][0]['period'] == '2026-Q3'
     assert status['status_chain'][4]['detail']['voucher_numbers']
+
+def test_fixed_preview_preserves_real_blocked_issue_and_ledger_scope(client, db):
+    import database
+    def snapshot():
+        db.rollback()
+        return tuple((t.name, tuple(tuple(r) for r in db.execute(t.select().order_by(*t.primary_key.columns))))
+                     for t in database.Base.metadata.sorted_tables)
+    asset = client.post('/api/fixed-assets', json={
+        "depreciation_method":"年限平均法", "accumulated_depreciation":0, "status":"在用",
+        "asset_code":"PREVIEW-MISSING-DEPRECIATION", "name":"虚构模板预检设备",
+        "original_value":"1200", "salvage_rate":"0", "useful_life":12, "start_date":"2026-06-01",
+        "payment_method":"private_advance", "advancer_name":"虚构垫付人", "tax_rate":"0"}, headers=headers())
+    assert asset.status_code == 200, asset.text
+    version = create_version(client)
+    other = client.post('/api/accounts', json={"type":"company","taxpayer_type":"small_scale",
+        "urban_tax_rate_tier":"city","name":"虚构模板隔离账","code":"PREVIEW-OTHER"},headers=headers())
+    assert other.status_code == 200, other.text
+    path = f"/api/report-versions/{version['id']}/export/preview"
+    template = build_template()
+    before = snapshot()
+    db.rollback()
+    preview = client.post(path, files={'template': ('模板.xls',template)},headers=headers())
+    assert preview.status_code == 200, preview.text
+    wire = preview.json()
+    assert wire['version_id'] == version['id'] and wire['report']['account_id'] == get_account_id()
+    assert wire['ready'] is False and len(wire['fingerprint']) == 64
+    issue = next(row for row in wire['report']['precheck']['issues'] if row['code']=='missing_depreciation')
+    assert issue['sources']['asset_id'] == asset.json()['id']
+    assert issue['message'] == '缺少折旧流水：2026-07、2026-08、2026-09；请审阅资产并通过正式计提入口处理'
+    assert snapshot() == before
+    db.rollback()
+    wrong = client.post(path, files={'template': ('模板.xls',template)},headers=headers(other.json()['id']))
+    assert wrong.status_code == 404, wrong.text
+    assert snapshot() == before
+
+
+def test_version_detail_full_consumer_wire_from_actual_sources(client, db):
+    """One formal source chain exercising the mounted detail's conditional consumers."""
+    save_prior_year_for_export(client, headers())
+    version = create_version(client)
+    path = f"/api/report-versions/{version['id']}"
+    template = build_template()
+    def detail():
+        response = client.get(path, headers=headers())
+        assert response.status_code == 200, response.text
+        value = response.json()
+        assert value['id'] == version['id'] and value['account_id'] == get_account_id()
+        return value
+    def ok(response):
+        assert response.status_code == 200, response.text
+        return response.json()
+    empty = detail()
+    assert empty['evidence'] == [] and empty['status_chain'][0]['state'] == 'not_exported'
+    preview = ok(client.post(path+'/export/preview', files={'template':('模板.xls',template)},headers=headers()))
+    exported = client.post(path+'/export', files={'template':('模板.xls',template)},data={'expected_fingerprint':preview['fingerprint']},headers=headers())
+    assert exported.status_code == 200, exported.text[:100]
+    historical,_ = upload(client, version)
+    assert historical['candidates'] and historical['review'] is None
+    body = review_body(version, historical, values=[{'statement':'income_statement','line_no':14,'column':'period_amount',
+        'amount':'12.34','unit':'元','source':'原件第一页管理费用'}],
+        asset_quarters=[{'quarter':1,'opening_amount':'100','closing_amount':'100','unit':'元','source':'原件一季'}],
+        tax_metrics={'accrual_cumulative':'30','prepaid_cumulative':'20','due_current':'10','paid_current':'10','unit':'元','source':'所得税原件'})
+    first=ok(client.post('/api/report-versions/evidence/review',json=body,headers=headers()))
+    assert first['revision'] == 1
+    body['expected_revision']=1
+    body['values'][0]['amount']='23.45'
+    second=ok(client.post('/api/report-versions/evidence/review',json=body,headers=headers()))
+    assert second['revision'] == 2
+    ok(client.post('/api/report-versions/declaration',json={'version_id':version['id'],'submission_kind':'financial_report',
+        'submitted_on':'2026-10-23','note':'虚构用户声明已报送'},headers=headers()))
+    receipt,_=upload(client,version,kind='submission_receipt',content=make_pdf(['虚构报送回执']))
+    ok(client.post('/api/report-versions/evidence/review',json=review_body(version,receipt,receipt_no='SYNTHETIC-RECEIPT',
+        occurred_on='2026-10-23',outcome='success',submission_kind='financial_report'),headers=headers()))
+    proof,_=upload(client,version,kind='payment_receipt',content=make_pdf(['虚构缴款回执']))
+    ok(client.post('/api/report-versions/evidence/review',json=review_body(version,proof,receipt_no='SYNTHETIC-PAYMENT',
+        occurred_on='2026-10-24',outcome='success',tax_kind='income_tax',amount='10.00',amount_unit='元'),headers=headers()))
+    ok(client.post(path+'/archive',json={'storage_location':'虚构归档盘/版本','archived_on':'2026-10-25',
+        'verification_result':'mismatch','note':'虚构归档缺页'},headers=headers()))
+    populated=detail()
+    assert populated['confirmed_income_tax_paid']=='10.00'
+    assert populated['history_comparisons'][0]['rows'][0]['external_amount']=='23.45'
+    assert populated['metric_comparisons'][0]['assets']['missing_quarters']==[2,3]
+    assert [row['state'] for row in populated['status_chain']]==['exported','confirmed','confirmed','confirmed','pending','archived_with_difference']
+    ok(client.post('/api/expenses',json={'functional_category':'管理费用','category':'房租','amount':'12.34',
+        'expense_date':'2026-07-10','payment_method':'company','payment_status':'unpaid'},headers=headers()))
+    stale=detail()
+    assert stale['stale'] and stale['differences']
+    other=ok(client.post('/api/accounts',json={'type':'company','taxpayer_type':'small_scale','urban_tax_rate_tier':'city',
+        'name':'虚构版本完整隔离','code':'VERSION-FULL-CONSUMER-OTHER'},headers=headers()))
+    assert client.get(path,headers=headers(other['id'])).status_code==404
+    # The same finite consumer paths drive the mounted frontend drift tests.
+    # Use Pydantic strict wire types, not coercion or a duplicate payload builder.
+    import json
+    from pydantic import TypeAdapter
+    from schemas.report_evidence import ReviewReportEvidence
+    root = Path(__file__).resolve().parents[2]
+    manifest = json.loads((root / 'frontend/tests/unit/fixtures/reportVersionDetailConsumerPaths.json').read_text(encoding='utf-8'))
+    samples = {'empty':empty,'populated':populated,'stale':stale}
+    adapters = {key: TypeAdapter(typ) for key,typ in {
+        'str':str,'int':int,'bool':bool,'array':list,'object':dict,
+        'nullable_str':str|None,'nullable_object':dict|None,
+    }.items()}
+    for name, field_path, typ in manifest:
+        val = samples[name]
+        for field in field_path:
+            val = val[field]
+        adapters[typ].validate_python(val, strict=True)
+    # Historical review payload is the established input schema's JSON form,
+    # plus only the actual derived identity warning. No invented defaults.
+    for item in populated['evidence']:
+        for revision in item['reviews']:
+            facts = dict(revision['payload'])
+            facts.pop('identity_warning')
+            parsed = ReviewReportEvidence.model_validate({
+                'version_id':version['id'],'evidence_id':item['id'],
+                'expected_revision':revision['revision']-1,**facts})
+            assert parsed.model_dump(mode='json',exclude={'version_id','evidence_id','expected_revision'}) == facts

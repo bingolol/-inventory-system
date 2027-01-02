@@ -45,8 +45,8 @@ body { font-family: -apple-system, "Microsoft YaHei", sans-serif; margin: 0; bac
 <div class="header">
     <h1>数据来源链图</h1>
     <div class="stats">
-        <span>字段: 169 写 / 91 读</span>
-        <span>声明: 295 @writes + 232 @reads</span>
+        <span>字段: 171 写 / 102 读</span>
+        <span>声明: 292 @writes + 282 @reads</span>
         <span class="error">违规: 0 ERROR</span>
         <span class="warning">2 WARNING</span>
     </div>
@@ -68,6 +68,7 @@ graph LR
     Account_taxpayer_type_l3["Account.taxpayer_type_l3"]:::tierL3
     Account_total_assets_l3["Account.total_assets_l3"]:::tierL3
     Account_urban_tax_rate_tier_l3["Account.urban_tax_rate_tier_l3"]:::tierL3
+    Account_vat_filing_cycle_l3["Account.vat_filing_cycle_l3"]:::tierL3
     end
 
     subgraph AccountMove ["AccountMove"]
@@ -234,6 +235,10 @@ graph LR
     OpeningBalance_tax_payable_l1["OpeningBalance.tax_payable_l1"]:::tierL1
     end
 
+    subgraph OpeningBalanceBankAllocation ["OpeningBalanceBankAllocation"]
+    OpeningBalanceBankAllocation_amount_l1["OpeningBalanceBankAllocation.amount_l1"]:::tierL1
+    end
+
     subgraph Payment ["Payment"]
     Payment_amount_l1["Payment.amount_l1"]:::tierL1
     Payment_client_request_id_l1["Payment.client_request_id_l1"]:::tierL1
@@ -379,12 +384,12 @@ graph LR
     func_AllocateRepaymentHandler_handle("AllocateRepaymentHandler"):::func
     func_BankEngine_record_transaction("record_transaction"):::func
     func_BankReconcileEngine__create_unmatched_items("_create_unmatched_items"):::func
-    func_BankReconcileEngine__cross_month_rollover("_cross_month_rollover"):::func
     func_BankReconcileEngine__read_book_balance("_read_book_balance"):::func
     func_BankReconcileEngine__recalc_balances("_recalc_balances"):::func
     func_BankReconcileEngine_create_reconciliation("create_reconciliation"):::func
     func_BankReconcileEngine_force_match("force_match"):::func
     func_BankReconcileEngine_run_matching("run_matching"):::func
+    func_BindOpeningBankAllocationsHandler_handle("BindOpeningBankAllocationsHandler"):::func
     func_CancelOrderHandler_handle("CancelOrderHandler"):::func
     func_CertifyInvoiceHandler_handle("CertifyInvoiceHandler"):::func
     func_ClassifyBankTransactionHandler_handle("ClassifyBankTransactionHandler"):::func
@@ -411,11 +416,14 @@ graph LR
     func_DeclareIncomeTaxHandler_handle("DeclareIncomeTaxHandler"):::func
     func_DeclareSurchargeHandler_handle("DeclareSurchargeHandler"):::func
     func_DeclareVATHandler_handle("DeclareVATHandler"):::func
+    func_DeleteProductHandler_handle("DeleteProductHandler"):::func
     func_FinanceEngine__account_config("_account_config"):::func
     func_FinanceEngine__vat_rate("_vat_rate"):::func
     func_FinanceEngine_require_known_line_tax_allocation("require_known_line_tax_allocation"):::func
     func_FixedAssetEngine__date_rule_ok("_date_rule_ok"):::func
+    func_FixedAssetEngine__existing_disposal_receipts("_existing_disposal_receipts"):::func
     func_FixedAssetEngine_calculate_monthly("calculate_monthly"):::func
+    func_FixedAssetEngine_current_depreciation_basis("current_depreciation_basis"):::func
     func_FixedAssetEngine_record_depreciation("record_depreciation"):::func
     func_FixedAssetEngine_record_disposal("record_disposal"):::func
     func_ImportBankStatementHandler_handle("ImportBankStatementHandler"):::func
@@ -426,10 +434,11 @@ graph LR
     func_IntangibleAssetEngine_record_disposal("record_disposal"):::func
     func_InventoryEngine__record_outbound("_record_outbound"):::func
     func_InventoryEngine_adjust_value("adjust_value"):::func
+    func_InventoryEngine_current_cost_basis("current_cost_basis"):::func
     func_InventoryEngine_inbound("inbound"):::func
     func_InventoryEngine_outbound("outbound"):::func
     func_InventoryEngine_reverse("reverse"):::func
-    func_JournalEngine__build_reverse_entry("_build_reverse_entry"):::func
+    func_JournalLayoutBuilder__build_reverse_entry("_build_reverse_entry"):::func
     func_LedgerEngine_update_balance("update_balance"):::func
     func_OrderIntake_create_order("create_order"):::func
     func_OrderLifecycle_cancel_or_delete_purchase_order("cancel_or_delete_purchase_order"):::func
@@ -444,35 +453,42 @@ graph LR
     func_RegisterTaxPaymentHandler_handle("RegisterTaxPaymentHandler"):::func
     func_RepayPersonalAdvanceHandler_handle("RepayPersonalAdvanceHandler"):::func
     func_ReturnOrderHandler_handle("ReturnOrderHandler"):::func
-    func_ReverseDepreciationHandler_handle("ReverseDepreciationHandler"):::func
     func_ReverseInvoiceHandler_handle("ReverseInvoiceHandler"):::func
     func_ReversePersonalAdvanceRepaymentHandler_handle("ReversePersonalAdvanceRepaymentHandler"):::func
     func_ReverseProjectCostTransferHandler_handle("ReverseProjectCostTransferHandler"):::func
     func_ReverseRepaymentAllocationHandler_handle("ReverseRepaymentAllocationHandler"):::func
     func_TaxAccrualEngine_execute("execute"):::func
+    func_TaxAccrualEngine_prepare_vat("prepare_vat"):::func
     func_TransferProjectCostHandler_handle("TransferProjectCostHandler"):::func
     func_TransferProjectCostHandler_select("select"):::func
-    func_UpdateAssetWithInvoiceHandler_handle("UpdateAssetWithInvoiceHandler"):::func
     func_UpdateFixedAssetHandler_handle("UpdateFixedAssetHandler"):::func
     func_UpdateInvoiceHandler_handle("UpdateInvoiceHandler"):::func
     func_UpdateOrderFieldsHandler_handle("UpdateOrderFieldsHandler"):::func
     func_UpdateOrderItemsHandler_handle("UpdateOrderItemsHandler"):::func
     func_UpdatePersonalTransactionHandler_handle("UpdatePersonalTransactionHandler"):::func
     func_UpdateProductHandler_handle("UpdateProductHandler"):::func
+    func__actual_cache("_actual_cache"):::func
+    func__build_ob_out("_build_ob_out"):::func
+    func__business_check("_business_check"):::func
+    func__initialize_empty_ledger_chart("_initialize_empty_ledger_chart"):::func
     func__ledger_independent_profit("_ledger_independent_profit"):::func
-    func__project_collectable_advances("_project_collectable_advances"):::func
+    func__read_create("_read_create"):::func
     func__register_purchase_invoice_discrepancy("_register_purchase_invoice_discrepancy"):::func
     func__replace_invoice_items("_replace_invoice_items"):::func
     func__resolve_tax_payment("_resolve_tax_payment"):::func
     func__tax_debit_lines("_tax_debit_lines"):::func
     func__to_out("_to_out"):::func
+    func__validate_bank_master_delete("_validate_bank_master_delete"):::func
     func_adjust_inventory("adjust_inventory"):::func
     func_aggregate_vat_invoices("aggregate_vat_invoices"):::func
+    func_assert_reconciliation_source_current("assert_reconciliation_source_current"):::func
+    func_book_rows("book_rows"):::func
     func_build_profile("build_profile"):::func
     func_classify_bank_transaction("classify_bank_transaction"):::func
     func_classify_cash_flow_transaction("classify_cash_flow_transaction"):::func
     func_classify_confirmed_bank_transaction("classify_confirmed_bank_transaction"):::func
     func_classify_confirmed_cash_flow("classify_confirmed_cash_flow"):::func
+    func_collectable_advances("collectable_advances"):::func
     func_compute_bank_balances("compute_bank_balances"):::func
     func_compute_cumulative_profit("compute_cumulative_profit"):::func
     func_confirm_identity_record("confirm_identity_record"):::func
@@ -493,11 +509,12 @@ graph LR
     func_export_inventory("export_inventory"):::func
     func_export_products("export_products"):::func
     func_export_products_batch("export_products_batch"):::func
+    func_fee_suggestion("fee_suggestion"):::func
+    func_freeze_inputs("freeze_inputs"):::func
     func_generate_asset_depreciation_detail("generate_asset_depreciation_detail"):::func
     func_generate_income_tax_prepayment("generate_income_tax_prepayment"):::func
     func_get_alerts("get_alerts"):::func
     func_get_bank_statement("get_bank_statement"):::func
-    func_get_or_create_ledger_id("get_or_create_ledger_id"):::func
     func_get_overview("get_overview"):::func
     func_get_product("get_product"):::func
     func_get_purchase_report("get_purchase_report"):::func
@@ -505,6 +522,7 @@ graph LR
     func_get_sale_report("get_sale_report"):::func
     func_get_stock_alerts("get_stock_alerts"):::func
     func_get_trend("get_trend"):::func
+    func_independent_reconciliation("independent_reconciliation"):::func
     func_link_plan_expense("link_plan_expense"):::func
     func_list_cash_flow_transactions("list_cash_flow_transactions"):::func
     func_list_fixed_assets("list_fixed_assets"):::func
@@ -513,7 +531,12 @@ graph LR
     func_list_products("list_products"):::func
     func_load_declared_values_for("load_declared_values_for"):::func
     func_mirror_reversal_allocations("mirror_reversal_allocations"):::func
+    func_observe_journal_posting("observe_journal_posting"):::func
     func_post_journal("post_journal"):::func
+    func_prepare_linked_purchase_advance("prepare_linked_purchase_advance"):::func
+    func_preview_opening_balance("preview_opening_balance"):::func
+    func_preview_opening_bank_binding("preview_opening_bank_binding"):::func
+    func_read_affected_l4_snapshot("read_affected_l4_snapshot"):::func
     func_read_balance_sheet("read_balance_sheet"):::func
     func_read_cash_flow("read_cash_flow"):::func
     func_read_cash_flow_statement("read_cash_flow_statement"):::func
@@ -521,7 +544,10 @@ graph LR
     func_record_initial_history("record_initial_history"):::func
     func_record_linked_advance("record_linked_advance"):::func
     func_record_type_change("record_type_change"):::func
+    func_require_purchase_advance_source("require_purchase_advance_source"):::func
     func_resolve_identity_record("resolve_identity_record"):::func
+    func_resolve_original_purchase_accounts("resolve_original_purchase_accounts"):::func
+    func_resolve_purchase_return_layout("resolve_purchase_return_layout"):::func
     func_reverse_single_payment("reverse_single_payment"):::func
     func_reverse_single_receipt("reverse_single_receipt"):::func
     func_update_account_profile("update_account_profile"):::func
@@ -529,6 +555,8 @@ graph LR
     func_update_purchase_items("update_purchase_items"):::func
     func_update_sale_items("update_sale_items"):::func
     func_vat_deduction_enabled("vat_deduction_enabled"):::func
+    func_vat_filing_cycle_for_type("vat_filing_cycle_for_type"):::func
+    func_verify_actual_reconciliation_values("verify_actual_reconciliation_values"):::func
     end
 
     %% 写入边：func --> field
@@ -555,6 +583,7 @@ graph LR
     func_create_account --> Account_total_assets_l3
     func_create_account --> Account_employee_count_l3
     func_create_account --> Account_urban_tax_rate_tier_l3
+    func_create_account --> Account_vat_filing_cycle_l3
     func_create_account --> Account_taxpayer_type_l3
     func_create_fixed_asset --> FixedAsset_start_date_l1
     func_create_fixed_asset --> FixedAsset_original_value_l1
@@ -567,7 +596,7 @@ graph LR
     func_LedgerEngine_update_balance --> LedgerAccountBalance_credit_total_l4
     func_LedgerEngine_update_balance --> LedgerAccountBalance_debit_total_l4
     func_LedgerEngine_update_balance --> LedgerAccountBalance_balance_l4
-    func_get_or_create_ledger_id --> Ledger_taxpayer_type_l3
+    func__initialize_empty_ledger_chart --> Ledger_taxpayer_type_l3
     func_post_journal --> AccountMoveLine_amount_residual_l2
     func_post_journal --> AccountMoveLine_credit_l2
     func_post_journal --> AccountMoveLine_debit_l2
@@ -663,9 +692,6 @@ graph LR
     func_UpdateOrderItemsHandler_handle --> SaleItem_unit_price_l1
     func_UpdateOrderItemsHandler_handle --> SaleItem_quantity_l1
     func_UpdateOrderFieldsHandler_handle --> PurchaseOrder_inventory_account_code_l3
-    func_record_linked_advance --> PersonalAdvance_paid_amount_l4
-    func_record_linked_advance --> PersonalAdvance_advance_date_l1
-    func_record_linked_advance --> PersonalAdvance_amount_l2
     func_CreateInvoiceHandler_handle --> InvoiceItem_amount_with_tax_l1
     func_CreateInvoiceHandler_handle --> InvoiceItem_tax_amount_l1
     func_CreateInvoiceHandler_handle --> InvoiceItem_total_price_l1
@@ -710,11 +736,9 @@ graph LR
     func_CreateInvoiceWithFixedAssetHandler_handle --> Invoice_certification_date_l3
     func_CreateInvoiceWithFixedAssetHandler_handle --> Invoice_certification_status_l3
     func_ReverseInvoiceHandler_handle --> Invoice_booked_date_l1
-    func_UpdateAssetWithInvoiceHandler_handle --> FixedAsset_start_date_l1
-    func_UpdateAssetWithInvoiceHandler_handle --> FixedAsset_original_value_l1
-    func_UpdateAssetWithInvoiceHandler_handle --> FixedAsset_depreciation_method_l3
-    func_UpdateAssetWithInvoiceHandler_handle --> FixedAsset_useful_life_l3
-    func_UpdateAssetWithInvoiceHandler_handle --> FixedAsset_salvage_rate_l3
+    func_record_linked_advance --> PersonalAdvance_paid_amount_l4
+    func_record_linked_advance --> PersonalAdvance_advance_date_l1
+    func_record_linked_advance --> PersonalAdvance_amount_l2
     func_reverse_single_receipt --> Receipt_receipt_date_l1
     func_reverse_single_receipt --> Receipt_amount_l1
     func_reverse_single_payment --> Payment_withholding_tax_amount_l1
@@ -736,7 +760,10 @@ graph LR
     func_CreateOpeningBalanceHandler_handle --> OpeningBalance_bank_balance_l1
     func_CreateOpeningBalanceHandler_handle --> OpeningBalance_cash_balance_l1
     func_CreateOpeningBalanceHandler_handle --> OpeningBalance_date_l1
+    func_CreateOpeningBalanceHandler_handle --> OpeningBalanceBankAllocation_amount_l1
     func_CreateOpeningBalanceHandler_handle --> BankAccount_balance_l4
+    func_BindOpeningBankAllocationsHandler_handle --> OpeningBalanceBankAllocation_amount_l1
+    func_BindOpeningBankAllocationsHandler_handle --> BankAccount_balance_l4
     func_CreateCashFlowTransactionHandler_handle --> CashFlowTransaction_transaction_date_l1
     func_CreateCashFlowTransactionHandler_handle --> CashFlowTransaction_flow_category_l2
     func_CreateCashFlowTransactionHandler_handle --> CashFlowTransaction_amount_l1
@@ -779,12 +806,13 @@ graph LR
     func_ReverseRepaymentAllocationHandler_handle --> PersonalAdvance_paid_amount_l4
     func_CreateBankAccountHandler_handle --> BankAccount_balance_l4
     func_ClassifyBankTransactionHandler_handle --> BankTransactionClassification_cash_flow_item_code_l1
-    func_ReverseDepreciationHandler_handle --> FixedAsset_accumulated_depreciation_l4
-    func_UpdateFixedAssetHandler_handle --> FixedAsset_start_date_l1
     func_UpdateFixedAssetHandler_handle --> FixedAsset_depreciation_method_l3
     func_UpdateFixedAssetHandler_handle --> FixedAsset_useful_life_l3
     func_UpdateFixedAssetHandler_handle --> FixedAsset_salvage_rate_l3
-    func_UpdateFixedAssetHandler_handle --> FixedAsset_original_value_l1
+    func_update_account_profile --> Account_total_assets_l3
+    func_update_account_profile --> Account_employee_count_l3
+    func_update_account_profile --> Account_urban_tax_rate_tier_l3
+    func_update_account_profile --> Account_vat_filing_cycle_l3
     func_create_plan --> RecurringExpensePlan_amount_l1
     func_link_plan_expense --> RecurringExpensePlanPeriod_amount_l1
     func_CreateProjectCostEntryHandler_handle --> ProjectCostEntry_amount_l1
@@ -824,19 +852,18 @@ graph LR
     func_CorrectTaxPaymentRegistrationHandler_handle --> TaxPaymentRegistration_personal_payment_date_l1
     func_CorrectTaxPaymentRegistrationHandler_handle --> TaxPaymentRegistration_tax_office_query_date_l1
     func_CorrectTaxPaymentRegistrationHandler_handle --> TaxPaymentRegistration_declared_amount_l1
-    func_update_account_profile --> Account_total_assets_l3
-    func_update_account_profile --> Account_employee_count_l3
-    func_update_account_profile --> Account_urban_tax_rate_tier_l3
 
     %% 读取边：field --> func
     BankTransaction_amount_l1 --> func_BankEngine_record_transaction
+    BankStatementLine_amount_l1 --> func_fee_suggestion
+    BankTransaction_transaction_date_l1 --> func_book_rows
+    BankTransaction_transaction_date_l1 --> func_freeze_inputs
+    BankTransaction_amount_l1 --> func_freeze_inputs
     BankStatementLine_transaction_date_l1 --> func_BankReconcileEngine_run_matching
     BankStatementLine_amount_l1 --> func_BankReconcileEngine_run_matching
     BankStatement_closing_balance_l1 --> func_BankReconcileEngine_run_matching
     BankStatementLine_transaction_date_l1 --> func_BankReconcileEngine__create_unmatched_items
     BankStatementLine_amount_l1 --> func_BankReconcileEngine__create_unmatched_items
-    BankStatementLine_transaction_date_l1 --> func_BankReconcileEngine__cross_month_rollover
-    BankStatementLine_amount_l1 --> func_BankReconcileEngine__cross_month_rollover
     BankReconciliation_statement_balance_l1 --> func_BankReconcileEngine__recalc_balances
     ReconciliationItem_amount_l2 --> func_BankReconcileEngine__recalc_balances
     AccountMoveLine_debit_l2 --> func_BankReconcileEngine__recalc_balances
@@ -844,6 +871,7 @@ graph LR
     BankStatementLine_amount_l1 --> func_BankReconcileEngine_force_match
     AccountMoveLine_debit_l2 --> func_BankReconcileEngine__read_book_balance
     AccountMoveLine_credit_l2 --> func_BankReconcileEngine__read_book_balance
+    OpeningBalanceBankAllocation_amount_l1 --> func_BankReconcileEngine__read_book_balance
     TaxpayerTypeHistory_taxpayer_type_l3 --> func_resolve_identity_record
     StockMove_quantity_l1 --> func_list_inventory
     Product_min_stock_l3 --> func_list_inventory
@@ -870,6 +898,7 @@ graph LR
     OpeningBalance_cash_balance_l1 --> func_read_cash_flow
     CashFlowTransaction_amount_l1 --> func_read_cash_flow
     BankTransaction_amount_l1 --> func_read_cash_flow
+    Account_vat_filing_cycle_l3 --> func_vat_filing_cycle_for_type
     Account_taxpayer_type_l3 --> func_vat_deduction_enabled
     Account_total_assets_l3 --> func_build_profile
     Account_employee_count_l3 --> func_build_profile
@@ -915,11 +944,11 @@ graph LR
     PurchaseOrder_total_price_l1 --> func_get_trend
     AccountMoveLine_credit_l2 --> func_LedgerEngine_update_balance
     AccountMoveLine_debit_l2 --> func_LedgerEngine_update_balance
-    AccountMoveLine_amount_residual_l2 --> func_JournalEngine__build_reverse_entry
-    AccountMoveLine_credit_l2 --> func_JournalEngine__build_reverse_entry
-    AccountMoveLine_debit_l2 --> func_JournalEngine__build_reverse_entry
-    AccountMove_amount_total_l2 --> func_JournalEngine__build_reverse_entry
-    Account_taxpayer_type_l3 --> func_get_or_create_ledger_id
+    AccountMoveLine_amount_residual_l2 --> func_JournalLayoutBuilder__build_reverse_entry
+    AccountMoveLine_credit_l2 --> func_JournalLayoutBuilder__build_reverse_entry
+    AccountMoveLine_debit_l2 --> func_JournalLayoutBuilder__build_reverse_entry
+    AccountMove_amount_total_l2 --> func_JournalLayoutBuilder__build_reverse_entry
+    Account_taxpayer_type_l3 --> func__initialize_empty_ledger_chart
     TaxpayerTypeHistory_taxpayer_type_l3 --> func_FinanceEngine__vat_rate
     TaxpayerTypeHistory_taxpayer_type_l3 --> func_FinanceEngine__account_config
     PurchaseItem_amount_with_tax_l1 --> func_FinanceEngine_require_known_line_tax_allocation
@@ -929,6 +958,13 @@ graph LR
     FixedAsset_salvage_rate_l3 --> func_FixedAssetEngine_calculate_monthly
     FixedAssetDepreciation_amount_l2 --> func_FixedAssetEngine_record_depreciation
     FixedAsset_start_date_l1 --> func_FixedAssetEngine__date_rule_ok
+    BankTransaction_transaction_date_l1 --> func_FixedAssetEngine__existing_disposal_receipts
+    BankTransaction_amount_l1 --> func_FixedAssetEngine__existing_disposal_receipts
+    AccountMoveLine_credit_l2 --> func_FixedAssetEngine__existing_disposal_receipts
+    AccountMoveLine_debit_l2 --> func_FixedAssetEngine__existing_disposal_receipts
+    FixedAssetDepreciation_accumulated_after_l2 --> func_FixedAssetEngine_current_depreciation_basis
+    FixedAssetDepreciation_accumulated_before_l2 --> func_FixedAssetEngine_current_depreciation_basis
+    FixedAssetDepreciation_amount_l2 --> func_FixedAssetEngine_current_depreciation_basis
     FixedAssetDepreciation_amount_l2 --> func_FixedAssetEngine_record_disposal
     AccountMoveLine_credit_l2 --> func_compute_cumulative_profit
     AccountMoveLine_debit_l2 --> func_compute_cumulative_profit
@@ -951,6 +987,8 @@ graph LR
     Product_track_inventory_l3 --> func_InventoryEngine_outbound
     StockMove_total_cost_l2 --> func_InventoryEngine__record_outbound
     StockMove_quantity_l1 --> func_InventoryEngine__record_outbound
+    StockMove_total_cost_l2 --> func_InventoryEngine_current_cost_basis
+    StockMove_quantity_l1 --> func_InventoryEngine_current_cost_basis
     StockMove_total_cost_l2 --> func_InventoryEngine_reverse
     StockMove_unit_cost_l2 --> func_InventoryEngine_reverse
     StockMove_quantity_l1 --> func_InventoryEngine_reverse
@@ -958,6 +996,14 @@ graph LR
     AccountPartialReconcile_amount_l2 --> func_ReceivableEngine_unreconcile_records
     AccountPartialReconcile_amount_l2 --> func_ReceivableEngine_get_aging_report
     TaxpayerTypeHistory_taxpayer_type_l3 --> func_TaxAccrualEngine_execute
+    TaxpayerTypeHistory_taxpayer_type_l3 --> func_TaxAccrualEngine_prepare_vat
+    BankTransaction_balance_after_l4 --> func_read_affected_l4_snapshot
+    BankAccount_balance_l4 --> func_read_affected_l4_snapshot
+    Inventory_total_value_l4 --> func_read_affected_l4_snapshot
+    Inventory_quantity_l4 --> func_read_affected_l4_snapshot
+    LedgerAccountBalance_credit_total_l4 --> func_observe_journal_posting
+    LedgerAccountBalance_debit_total_l4 --> func_observe_journal_posting
+    LedgerAccountBalance_balance_l4 --> func_observe_journal_posting
     Product_track_inventory_l3 --> func_OrderLifecycle_create_sale_order
     Account_taxpayer_type_l3 --> func_OrderLifecycle_create_purchase_order
     Product_track_inventory_l3 --> func_OrderLifecycle_create_purchase_order
@@ -974,23 +1020,41 @@ graph LR
     Product_track_inventory_l3 --> func_UpdateOrderItemsHandler_handle
     Product_track_inventory_l3 --> func_UpdateOrderFieldsHandler_handle
     Product_track_inventory_l3 --> func_ConfirmSuspendedOrderHandler_handle
-    Expense_expense_date_l1 --> func_create_linked_expense_advance
-    Expense_amount_l1 --> func_create_linked_expense_advance
-    Payment_payment_date_l1 --> func_create_linked_advance
-    Payment_amount_l1 --> func_create_linked_advance
-    PurchaseOrder_purchase_date_l1 --> func_create_linked_purchase_advance
-    PurchaseOrder_total_price_l1 --> func_create_linked_purchase_advance
+    PersonalAdvance_paid_amount_l4 --> func__read_create
     Invoice_change_date_l1 --> func_ReverseInvoiceHandler_handle
     Invoice_issue_date_l1 --> func_ReverseInvoiceHandler_handle
     Product_track_inventory_l3 --> func_ReverseInvoiceHandler_handle
     TaxpayerTypeHistory_taxpayer_type_l3 --> func_ReverseInvoiceHandler_handle
     Product_track_inventory_l3 --> func_CreateNoInvoicePurchaseHandler_handle
+    Expense_expense_date_l1 --> func_create_linked_expense_advance
+    Expense_amount_l1 --> func_create_linked_expense_advance
+    Payment_payment_date_l1 --> func_create_linked_advance
+    Payment_amount_l1 --> func_create_linked_advance
+    PurchaseOrder_purchase_date_l1 --> func_prepare_linked_purchase_advance
+    PurchaseOrder_total_price_l1 --> func_prepare_linked_purchase_advance
+    PurchaseOrder_purchase_date_l1 --> func_create_linked_purchase_advance
+    PurchaseOrder_total_price_l1 --> func_create_linked_purchase_advance
+    PersonalAdvance_amount_l2 --> func_require_purchase_advance_source
+    PurchaseOrder_purchase_date_l1 --> func_require_purchase_advance_source
+    PurchaseOrder_total_price_l1 --> func_require_purchase_advance_source
     Receipt_receipt_date_l1 --> func_reverse_single_receipt
     Receipt_amount_l1 --> func_reverse_single_receipt
     Payment_withholding_tax_amount_l1 --> func_reverse_single_payment
     Payment_payment_date_l1 --> func_reverse_single_payment
     Payment_amount_l1 --> func_reverse_single_payment
+    BankAccount_balance_l4 --> func_preview_opening_bank_binding
+    Inventory_total_value_l4 --> func_DeleteProductHandler_handle
+    Inventory_quantity_l4 --> func_DeleteProductHandler_handle
     Product_track_inventory_l3 --> func_AdjustInventoryHandler_handle
+    BankReconciliation_adjusted_statement_l4 --> func_verify_actual_reconciliation_values
+    BankReconciliation_adjusted_book_l4 --> func_verify_actual_reconciliation_values
+    BankReconciliation_book_balance_l4 --> func_verify_actual_reconciliation_values
+    BankStatementLine_amount_l1 --> func_compute_bank_balances
+    BankStatement_closing_balance_l1 --> func_compute_bank_balances
+    BankStatement_opening_balance_l1 --> func_compute_bank_balances
+    BankTransaction_transaction_date_l1 --> func_compute_bank_balances
+    BankTransaction_amount_l1 --> func_compute_bank_balances
+    BankReconciliation_book_balance_l4 --> func_assert_reconciliation_source_current
     BankReconciliation_adjusted_statement_l4 --> func_ReconcileBankHandler_handle
     BankReconciliation_adjusted_book_l4 --> func_ReconcileBankHandler_handle
     BankReconciliation_book_balance_l4 --> func_ReconcileBankHandler_handle
@@ -998,12 +1062,8 @@ graph LR
     SurchargeDeclaration_local_education_surcharge_l1 --> func__resolve_tax_payment
     SurchargeDeclaration_education_surcharge_l1 --> func__resolve_tax_payment
     SurchargeDeclaration_urban_construction_tax_l1 --> func__resolve_tax_payment
-    BankStatementLine_amount_l1 --> func_compute_bank_balances
-    BankStatement_closing_balance_l1 --> func_compute_bank_balances
-    BankStatement_opening_balance_l1 --> func_compute_bank_balances
-    BankTransaction_transaction_date_l1 --> func_compute_bank_balances
-    BankTransaction_amount_l1 --> func_compute_bank_balances
-    FixedAssetDepreciation_amount_l2 --> func_ReverseDepreciationHandler_handle
+    PersonalAdvance_paid_amount_l4 --> func__actual_cache
+    BankAccount_balance_l4 --> func__validate_bank_master_delete
     RecurringExpensePlan_amount_l1 --> func_list_plan_gaps
     StockMove_total_cost_l2 --> func_CreateProjectIssueHandler_handle
     PersonalAdvance_amount_l2 --> func_CreateProjectCostEntryHandler_handle
@@ -1018,6 +1078,17 @@ graph LR
     CashFlowTransaction_cash_flow_item_code_l2 --> func_classify_cash_flow_transaction
     CashFlowTransaction_cash_flow_item_code_l2 --> func_classify_confirmed_cash_flow
     BankTransaction_cash_flow_item_code_l2 --> func_classify_confirmed_bank_transaction
+    BankAccount_balance_l4 --> func__business_check
+    Inventory_total_value_l4 --> func__business_check
+    Inventory_average_cost_l4 --> func__business_check
+    Inventory_quantity_l4 --> func__business_check
+    PersonalAdvance_advance_date_l1 --> func_collectable_advances
+    PersonalAdvance_amount_l2 --> func_collectable_advances
+    PersonalAdvance_amount_l1 --> func_collectable_advances
+    PurchaseOrder_inventory_account_code_l3 --> func_resolve_original_purchase_accounts
+    StockMove_quantity_l1 --> func_resolve_purchase_return_layout
+    Product_track_inventory_l3 --> func_resolve_purchase_return_layout
+    PurchaseOrder_inventory_account_code_l3 --> func_resolve_purchase_return_layout
     BankStatementLine_transaction_date_l1 --> func_get_bank_statement
     BankStatementLine_amount_l1 --> func_get_bank_statement
     BankStatement_closing_balance_l1 --> func_get_bank_statement
@@ -1027,6 +1098,10 @@ graph LR
     BankReconciliation_adjusted_book_l4 --> func_get_reconciliation
     BankReconciliation_book_balance_l4 --> func_get_reconciliation
     BankReconciliation_statement_balance_l1 --> func_get_reconciliation
+    BankAccount_balance_l4 --> func_independent_reconciliation
+    Inventory_total_value_l4 --> func_independent_reconciliation
+    Inventory_average_cost_l4 --> func_independent_reconciliation
+    Inventory_quantity_l4 --> func_independent_reconciliation
     Inventory_quantity_l4 --> func_export_products
     Product_sale_price_l3 --> func_export_products
     Product_purchase_price_l3 --> func_export_products
@@ -1046,12 +1121,13 @@ graph LR
     Inventory_total_value_l4 --> func_adjust_inventory
     Inventory_average_cost_l4 --> func_adjust_inventory
     Inventory_quantity_l4 --> func_adjust_inventory
+    BankAccount_balance_l4 --> func__build_ob_out
+    BankAccount_balance_l4 --> func_preview_opening_balance
     Inventory_quantity_l4 --> func_list_products
     Product_sale_price_l3 --> func_list_products
     Product_purchase_price_l3 --> func_list_products
     Inventory_quantity_l4 --> func_create_product
     Inventory_quantity_l4 --> func_get_product
-    ProjectCostEntry_amount_l1 --> func__project_collectable_advances
 
     %% 派生关系：L2 source -.-> L4 derived
     BankTransaction_amount_l1 -.-> BankAccount_balance_l4
@@ -1063,6 +1139,7 @@ graph LR
     ReconciliationItem_amount_l2 -.-> BankReconciliation_adjusted_book_l4
     AccountMoveLine_debit_l2 -.-> BankReconciliation_book_balance_l4
     AccountMoveLine_credit_l2 -.-> BankReconciliation_book_balance_l4
+    OpeningBalanceBankAllocation_amount_l1 -.-> BankReconciliation_book_balance_l4
     AccountMoveLine_credit_l2 -.-> LedgerAccountBalance_credit_total_l4
     AccountMoveLine_debit_l2 -.-> LedgerAccountBalance_debit_total_l4
     AccountMoveLine_debit_l2 -.-> LedgerAccountBalance_balance_l4
@@ -1080,7 +1157,6 @@ graph LR
     gap_Account_taxpayer_id_l1["Account.taxpayer_id_l1\n退出-非真相源"]:::gapExitNotTruth
     gap_Account_taxpayer_name_l1["Account.taxpayer_name_l1\n退出-非真相源"]:::gapExitNotTruth
     gap_Account_income_tax_method_l3["Account.income_tax_method_l3\n退出-非真相源"]:::gapExitNotTruth
-    gap_Account_vat_filing_cycle_l3["Account.vat_filing_cycle_l3\n退出-非真相源"]:::gapExitNotTruth
     gap_Invoice_change_type_l1["Invoice.change_type_l1\n退出-非真相源"]:::gapExitNotTruth
     gap_Invoice_review_status_l1["Invoice.review_status_l1\n退出-非真相源"]:::gapExitNotTruth
     gap_Invoice_review_reason_l1["Invoice.review_reason_l1\n退出-非真相源"]:::gapExitNotTruth
@@ -1229,7 +1305,7 @@ const lineageData = {
           "source": "policy"
         },
         {
-          "func": "get_or_create_ledger_id",
+          "func": "_initialize_empty_ledger_chart",
           "tier": "L3",
           "source": "policy"
         },
@@ -1307,6 +1383,36 @@ const lineageData = {
       "readers": []
     },
     {
+      "id": "Account.vat_filing_cycle_l3",
+      "model": "Account",
+      "field": "vat_filing_cycle_l3",
+      "tier": "L3",
+      "is_violation": false,
+      "writers": [
+        {
+          "func": "create_account",
+          "tier": "L3",
+          "source": "policy",
+          "is_derived": false,
+          "from_fields": []
+        },
+        {
+          "func": "update_account_profile",
+          "tier": "L3",
+          "source": "policy",
+          "is_derived": false,
+          "from_fields": []
+        }
+      ],
+      "readers": [
+        {
+          "func": "vat_filing_cycle_for_type",
+          "tier": "L3",
+          "source": "policy"
+        }
+      ]
+    },
+    {
       "id": "AccountMove.amount_total_l2",
       "model": "AccountMove",
       "field": "amount_total_l2",
@@ -1323,7 +1429,7 @@ const lineageData = {
       ],
       "readers": [
         {
-          "func": "JournalEngine._build_reverse_entry",
+          "func": "JournalLayoutBuilder._build_reverse_entry",
           "tier": "L2",
           "source": "engine"
         }
@@ -1363,7 +1469,7 @@ const lineageData = {
       ],
       "readers": [
         {
-          "func": "JournalEngine._build_reverse_entry",
+          "func": "JournalLayoutBuilder._build_reverse_entry",
           "tier": "L2",
           "source": "engine"
         }
@@ -1421,7 +1527,12 @@ const lineageData = {
           "source": "engine"
         },
         {
-          "func": "JournalEngine._build_reverse_entry",
+          "func": "JournalLayoutBuilder._build_reverse_entry",
+          "tier": "L2",
+          "source": "engine"
+        },
+        {
+          "func": "FixedAssetEngine._existing_disposal_receipts",
           "tier": "L2",
           "source": "engine"
         },
@@ -1489,7 +1600,12 @@ const lineageData = {
           "source": "engine"
         },
         {
-          "func": "JournalEngine._build_reverse_entry",
+          "func": "JournalLayoutBuilder._build_reverse_entry",
+          "tier": "L2",
+          "source": "engine"
+        },
+        {
+          "func": "FixedAssetEngine._existing_disposal_receipts",
           "tier": "L2",
           "source": "engine"
         },
@@ -1557,6 +1673,13 @@ const lineageData = {
           "from_fields": []
         },
         {
+          "func": "BindOpeningBankAllocationsHandler.handle",
+          "tier": "L4",
+          "source": "derived",
+          "is_derived": false,
+          "from_fields": []
+        },
+        {
           "func": "CreateBankAccountHandler.handle",
           "tier": "L4",
           "source": "derived",
@@ -1564,7 +1687,43 @@ const lineageData = {
           "from_fields": []
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "read_affected_l4_snapshot",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "preview_opening_bank_binding",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "_validate_bank_master_delete",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "_business_check",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "independent_reconciliation",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "_build_ob_out",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "preview_opening_balance",
+          "tier": "L4",
+          "source": "derived"
+        }
+      ]
     },
     {
       "id": "BankReconciliation.adjusted_book_l4",
@@ -1586,6 +1745,11 @@ const lineageData = {
         }
       ],
       "readers": [
+        {
+          "func": "verify_actual_reconciliation_values",
+          "tier": "L4",
+          "source": "derived"
+        },
         {
           "func": "ReconcileBankHandler.handle",
           "tier": "L4",
@@ -1618,6 +1782,11 @@ const lineageData = {
       ],
       "readers": [
         {
+          "func": "verify_actual_reconciliation_values",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
           "func": "ReconcileBankHandler.handle",
           "tier": "L4",
           "source": "derived"
@@ -1643,11 +1812,22 @@ const lineageData = {
           "is_derived": true,
           "from_fields": [
             "AccountMoveLine.debit_l2",
-            "AccountMoveLine.credit_l2"
+            "AccountMoveLine.credit_l2",
+            "OpeningBalanceBankAllocation.amount_l1"
           ]
         }
       ],
       "readers": [
+        {
+          "func": "verify_actual_reconciliation_values",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "assert_reconciliation_source_current",
+          "tier": "L4",
+          "source": "derived"
+        },
         {
           "func": "ReconcileBankHandler.handle",
           "tier": "L4",
@@ -1778,17 +1958,17 @@ const lineageData = {
       ],
       "readers": [
         {
+          "func": "fee_suggestion",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
           "func": "BankReconcileEngine.run_matching",
           "tier": "L1",
           "source": "external"
         },
         {
           "func": "BankReconcileEngine._create_unmatched_items",
-          "tier": "L1",
-          "source": "external"
-        },
-        {
-          "func": "BankReconcileEngine._cross_month_rollover",
           "tier": "L1",
           "source": "external"
         },
@@ -1836,11 +2016,6 @@ const lineageData = {
           "source": "external"
         },
         {
-          "func": "BankReconcileEngine._cross_month_rollover",
-          "tier": "L1",
-          "source": "external"
-        },
-        {
           "func": "get_bank_statement",
           "tier": "L1",
           "source": "external"
@@ -1874,6 +2049,11 @@ const lineageData = {
           "source": "engine"
         },
         {
+          "func": "freeze_inputs",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
           "func": "read_income_statement",
           "tier": "L1",
           "source": "external"
@@ -1885,6 +2065,11 @@ const lineageData = {
         },
         {
           "func": "read_cash_flow",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
+          "func": "FixedAssetEngine._existing_disposal_receipts",
           "tier": "L1",
           "source": "external"
         },
@@ -1912,7 +2097,13 @@ const lineageData = {
           ]
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "read_affected_l4_snapshot",
+          "tier": "L4",
+          "source": "derived"
+        }
+      ]
     },
     {
       "id": "BankTransaction.cash_flow_item_code_l2",
@@ -1992,6 +2183,21 @@ const lineageData = {
         }
       ],
       "readers": [
+        {
+          "func": "book_rows",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
+          "func": "freeze_inputs",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
+          "func": "FixedAssetEngine._existing_disposal_receipts",
+          "tier": "L1",
+          "source": "external"
+        },
         {
           "func": "compute_bank_balances",
           "tier": "L1",
@@ -2204,15 +2410,6 @@ const lineageData = {
           "from_fields": [
             "FixedAssetDepreciation.amount_l2"
           ]
-        },
-        {
-          "func": "ReverseDepreciationHandler.handle",
-          "tier": "L4",
-          "source": "derived",
-          "is_derived": true,
-          "from_fields": [
-            "FixedAssetDepreciation.amount_l2"
-          ]
         }
       ],
       "readers": [
@@ -2244,13 +2441,6 @@ const lineageData = {
         },
         {
           "func": "CreateInvoiceWithFixedAssetHandler.handle",
-          "tier": "L3",
-          "source": "policy",
-          "is_derived": false,
-          "from_fields": []
-        },
-        {
-          "func": "UpdateAssetWithInvoiceHandler.handle",
           "tier": "L3",
           "source": "policy",
           "is_derived": false,
@@ -2292,20 +2482,6 @@ const lineageData = {
           "source": "external",
           "is_derived": false,
           "from_fields": []
-        },
-        {
-          "func": "UpdateAssetWithInvoiceHandler.handle",
-          "tier": "L1",
-          "source": "external",
-          "is_derived": false,
-          "from_fields": []
-        },
-        {
-          "func": "UpdateFixedAssetHandler.handle",
-          "tier": "L1",
-          "source": "external",
-          "is_derived": false,
-          "from_fields": []
         }
       ],
       "readers": [
@@ -2337,13 +2513,6 @@ const lineageData = {
         },
         {
           "func": "CreateInvoiceWithFixedAssetHandler.handle",
-          "tier": "L3",
-          "source": "policy",
-          "is_derived": false,
-          "from_fields": []
-        },
-        {
-          "func": "UpdateAssetWithInvoiceHandler.handle",
           "tier": "L3",
           "source": "policy",
           "is_derived": false,
@@ -2390,20 +2559,6 @@ const lineageData = {
           "source": "external",
           "is_derived": false,
           "from_fields": []
-        },
-        {
-          "func": "UpdateAssetWithInvoiceHandler.handle",
-          "tier": "L1",
-          "source": "external",
-          "is_derived": false,
-          "from_fields": []
-        },
-        {
-          "func": "UpdateFixedAssetHandler.handle",
-          "tier": "L1",
-          "source": "external",
-          "is_derived": false,
-          "from_fields": []
         }
       ],
       "readers": [
@@ -2435,13 +2590,6 @@ const lineageData = {
         },
         {
           "func": "CreateInvoiceWithFixedAssetHandler.handle",
-          "tier": "L3",
-          "source": "policy",
-          "is_derived": false,
-          "from_fields": []
-        },
-        {
-          "func": "UpdateAssetWithInvoiceHandler.handle",
           "tier": "L3",
           "source": "policy",
           "is_derived": false,
@@ -2488,6 +2636,11 @@ const lineageData = {
           "func": "generate_asset_depreciation_detail",
           "tier": "L2",
           "source": "engine"
+        },
+        {
+          "func": "FixedAssetEngine.current_depreciation_basis",
+          "tier": "L2",
+          "source": "engine"
         }
       ]
     },
@@ -2506,7 +2659,13 @@ const lineageData = {
           "from_fields": []
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "FixedAssetEngine.current_depreciation_basis",
+          "tier": "L2",
+          "source": "engine"
+        }
+      ]
     },
     {
       "id": "FixedAssetDepreciation.amount_l2",
@@ -2530,17 +2689,12 @@ const lineageData = {
           "source": "engine"
         },
         {
+          "func": "FixedAssetEngine.current_depreciation_basis",
+          "tier": "L2",
+          "source": "engine"
+        },
+        {
           "func": "FixedAssetEngine.record_disposal",
-          "tier": "L2",
-          "source": "engine"
-        },
-        {
-          "func": "ReverseDepreciationHandler.handle",
-          "tier": "L2",
-          "source": "engine"
-        },
-        {
-          "func": "ReverseDepreciationHandler.handle",
           "tier": "L2",
           "source": "engine"
         }
@@ -2979,6 +3133,16 @@ const lineageData = {
       ],
       "readers": [
         {
+          "func": "_business_check",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "independent_reconciliation",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
           "func": "list_inventory",
           "tier": "L4",
           "source": "derived"
@@ -3031,6 +3195,26 @@ const lineageData = {
         }
       ],
       "readers": [
+        {
+          "func": "read_affected_l4_snapshot",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "DeleteProductHandler.handle",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "_business_check",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "independent_reconciliation",
+          "tier": "L4",
+          "source": "derived"
+        },
         {
           "func": "export_products",
           "tier": "L4",
@@ -3108,6 +3292,26 @@ const lineageData = {
         }
       ],
       "readers": [
+        {
+          "func": "read_affected_l4_snapshot",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "DeleteProductHandler.handle",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "_business_check",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "independent_reconciliation",
+          "tier": "L4",
+          "source": "derived"
+        },
         {
           "func": "export_inventory",
           "tier": "L4",
@@ -3622,7 +3826,7 @@ const lineageData = {
       "is_violation": false,
       "writers": [
         {
-          "func": "get_or_create_ledger_id",
+          "func": "_initialize_empty_ledger_chart",
           "tier": "L3",
           "source": "policy",
           "is_derived": false,
@@ -3649,7 +3853,13 @@ const lineageData = {
           ]
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "observe_journal_posting",
+          "tier": "L4",
+          "source": "derived"
+        }
+      ]
     },
     {
       "id": "LedgerAccountBalance.credit_total_l4",
@@ -3668,7 +3878,13 @@ const lineageData = {
           ]
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "observe_journal_posting",
+          "tier": "L4",
+          "source": "derived"
+        }
+      ]
     },
     {
       "id": "LedgerAccountBalance.debit_total_l4",
@@ -3687,7 +3903,13 @@ const lineageData = {
           ]
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "observe_journal_posting",
+          "tier": "L4",
+          "source": "derived"
+        }
+      ]
     },
     {
       "id": "OpeningBalance.accounts_payable_l1",
@@ -3950,6 +4172,36 @@ const lineageData = {
       "readers": []
     },
     {
+      "id": "OpeningBalanceBankAllocation.amount_l1",
+      "model": "OpeningBalanceBankAllocation",
+      "field": "amount_l1",
+      "tier": "L1",
+      "is_violation": false,
+      "writers": [
+        {
+          "func": "CreateOpeningBalanceHandler.handle",
+          "tier": "L1",
+          "source": "external",
+          "is_derived": false,
+          "from_fields": []
+        },
+        {
+          "func": "BindOpeningBankAllocationsHandler.handle",
+          "tier": "L1",
+          "source": "external",
+          "is_derived": false,
+          "from_fields": []
+        }
+      ],
+      "readers": [
+        {
+          "func": "BankReconcileEngine._read_book_balance",
+          "tier": "L1",
+          "source": "engine"
+        }
+      ]
+    },
+    {
       "id": "Payment.amount_l1",
       "model": "Payment",
       "field": "amount_l1",
@@ -4088,7 +4340,13 @@ const lineageData = {
           "from_fields": []
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "collectable_advances",
+          "tier": "L1",
+          "source": "external"
+        }
+      ]
     },
     {
       "id": "PersonalAdvance.amount_l1",
@@ -4108,6 +4366,11 @@ const lineageData = {
       "readers": [
         {
           "func": "CreateProjectCostEntryHandler.handle",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
+          "func": "collectable_advances",
           "tier": "L1",
           "source": "external"
         }
@@ -4130,7 +4393,17 @@ const lineageData = {
       ],
       "readers": [
         {
+          "func": "require_purchase_advance_source",
+          "tier": "L2",
+          "source": "computed"
+        },
+        {
           "func": "CreateProjectCostEntryHandler.handle",
+          "tier": "L2",
+          "source": "computed"
+        },
+        {
+          "func": "collectable_advances",
           "tier": "L2",
           "source": "computed"
         }
@@ -4193,7 +4466,18 @@ const lineageData = {
           "from_fields": []
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "_read_create",
+          "tier": "L4",
+          "source": "derived"
+        },
+        {
+          "func": "_actual_cache",
+          "tier": "L4",
+          "source": "derived"
+        }
+      ]
     },
     {
       "id": "PersonalAdvanceRepayment.amount_l1",
@@ -4575,6 +4859,11 @@ const lineageData = {
           "func": "AdjustInventoryHandler.handle",
           "tier": "L3",
           "source": "policy"
+        },
+        {
+          "func": "resolve_purchase_return_layout",
+          "tier": "L3",
+          "source": "policy"
         }
       ]
     },
@@ -4601,11 +4890,6 @@ const lineageData = {
         },
         {
           "func": "TransferProjectCostHandler.handle",
-          "tier": "L1",
-          "source": "external"
-        },
-        {
-          "func": "_project_collectable_advances",
           "tier": "L1",
           "source": "external"
         }
@@ -4924,7 +5208,18 @@ const lineageData = {
           "from_fields": []
         }
       ],
-      "readers": []
+      "readers": [
+        {
+          "func": "resolve_original_purchase_accounts",
+          "tier": "L3",
+          "source": "policy"
+        },
+        {
+          "func": "resolve_purchase_return_layout",
+          "tier": "L3",
+          "source": "policy"
+        }
+      ]
     },
     {
       "id": "PurchaseOrder.purchase_date_l1",
@@ -4948,7 +5243,17 @@ const lineageData = {
           "source": "external"
         },
         {
+          "func": "prepare_linked_purchase_advance",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
           "func": "create_linked_purchase_advance",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
+          "func": "require_purchase_advance_source",
           "tier": "L1",
           "source": "external"
         }
@@ -5019,7 +5324,17 @@ const lineageData = {
           "source": "external"
         },
         {
+          "func": "prepare_linked_purchase_advance",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
           "func": "create_linked_purchase_advance",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
+          "func": "require_purchase_advance_source",
           "tier": "L1",
           "source": "external"
         }
@@ -5570,9 +5885,19 @@ const lineageData = {
           "source": "engine"
         },
         {
+          "func": "InventoryEngine.current_cost_basis",
+          "tier": "L1",
+          "source": "external"
+        },
+        {
           "func": "InventoryEngine.reverse",
           "tier": "L1",
           "source": "engine"
+        },
+        {
+          "func": "resolve_purchase_return_layout",
+          "tier": "L1",
+          "source": "external"
         }
       ]
     },
@@ -5635,6 +5960,11 @@ const lineageData = {
         },
         {
           "func": "InventoryEngine._record_outbound",
+          "tier": "L2",
+          "source": "engine"
+        },
+        {
+          "func": "InventoryEngine.current_cost_basis",
           "tier": "L2",
           "source": "engine"
         },
@@ -6017,6 +6347,11 @@ const lineageData = {
           "source": "policy"
         },
         {
+          "func": "TaxAccrualEngine.prepare_vat",
+          "tier": "L3",
+          "source": "policy"
+        },
+        {
           "func": "ReturnOrderHandler.handle",
           "tier": "L3",
           "source": "policy"
@@ -6231,11 +6566,6 @@ const lineageData = {
       "label": "_create_unmatched_items"
     },
     {
-      "id": "BankReconcileEngine._cross_month_rollover",
-      "type": "function",
-      "label": "_cross_month_rollover"
-    },
-    {
       "id": "BankReconcileEngine._read_book_balance",
       "type": "function",
       "label": "_read_book_balance"
@@ -6259,6 +6589,11 @@ const lineageData = {
       "id": "BankReconcileEngine.run_matching",
       "type": "function",
       "label": "run_matching"
+    },
+    {
+      "id": "BindOpeningBankAllocationsHandler.handle",
+      "type": "function",
+      "label": "BindOpeningBankAllocationsHandler"
     },
     {
       "id": "CancelOrderHandler.handle",
@@ -6391,6 +6726,11 @@ const lineageData = {
       "label": "DeclareVATHandler"
     },
     {
+      "id": "DeleteProductHandler.handle",
+      "type": "function",
+      "label": "DeleteProductHandler"
+    },
+    {
       "id": "FinanceEngine._account_config",
       "type": "function",
       "label": "_account_config"
@@ -6411,9 +6751,19 @@ const lineageData = {
       "label": "_date_rule_ok"
     },
     {
+      "id": "FixedAssetEngine._existing_disposal_receipts",
+      "type": "function",
+      "label": "_existing_disposal_receipts"
+    },
+    {
       "id": "FixedAssetEngine.calculate_monthly",
       "type": "function",
       "label": "calculate_monthly"
+    },
+    {
+      "id": "FixedAssetEngine.current_depreciation_basis",
+      "type": "function",
+      "label": "current_depreciation_basis"
     },
     {
       "id": "FixedAssetEngine.record_depreciation",
@@ -6466,6 +6816,11 @@ const lineageData = {
       "label": "adjust_value"
     },
     {
+      "id": "InventoryEngine.current_cost_basis",
+      "type": "function",
+      "label": "current_cost_basis"
+    },
+    {
       "id": "InventoryEngine.inbound",
       "type": "function",
       "label": "inbound"
@@ -6481,7 +6836,7 @@ const lineageData = {
       "label": "reverse"
     },
     {
-      "id": "JournalEngine._build_reverse_entry",
+      "id": "JournalLayoutBuilder._build_reverse_entry",
       "type": "function",
       "label": "_build_reverse_entry"
     },
@@ -6556,11 +6911,6 @@ const lineageData = {
       "label": "ReturnOrderHandler"
     },
     {
-      "id": "ReverseDepreciationHandler.handle",
-      "type": "function",
-      "label": "ReverseDepreciationHandler"
-    },
-    {
       "id": "ReverseInvoiceHandler.handle",
       "type": "function",
       "label": "ReverseInvoiceHandler"
@@ -6586,6 +6936,11 @@ const lineageData = {
       "label": "execute"
     },
     {
+      "id": "TaxAccrualEngine.prepare_vat",
+      "type": "function",
+      "label": "prepare_vat"
+    },
+    {
       "id": "TransferProjectCostHandler.handle",
       "type": "function",
       "label": "TransferProjectCostHandler"
@@ -6594,11 +6949,6 @@ const lineageData = {
       "id": "TransferProjectCostHandler.select",
       "type": "function",
       "label": "select"
-    },
-    {
-      "id": "UpdateAssetWithInvoiceHandler.handle",
-      "type": "function",
-      "label": "UpdateAssetWithInvoiceHandler"
     },
     {
       "id": "UpdateFixedAssetHandler.handle",
@@ -6631,14 +6981,34 @@ const lineageData = {
       "label": "UpdateProductHandler"
     },
     {
+      "id": "_actual_cache",
+      "type": "function",
+      "label": "_actual_cache"
+    },
+    {
+      "id": "_build_ob_out",
+      "type": "function",
+      "label": "_build_ob_out"
+    },
+    {
+      "id": "_business_check",
+      "type": "function",
+      "label": "_business_check"
+    },
+    {
+      "id": "_initialize_empty_ledger_chart",
+      "type": "function",
+      "label": "_initialize_empty_ledger_chart"
+    },
+    {
       "id": "_ledger_independent_profit",
       "type": "function",
       "label": "_ledger_independent_profit"
     },
     {
-      "id": "_project_collectable_advances",
+      "id": "_read_create",
       "type": "function",
-      "label": "_project_collectable_advances"
+      "label": "_read_create"
     },
     {
       "id": "_register_purchase_invoice_discrepancy",
@@ -6666,6 +7036,11 @@ const lineageData = {
       "label": "_to_out"
     },
     {
+      "id": "_validate_bank_master_delete",
+      "type": "function",
+      "label": "_validate_bank_master_delete"
+    },
+    {
       "id": "adjust_inventory",
       "type": "function",
       "label": "adjust_inventory"
@@ -6674,6 +7049,16 @@ const lineageData = {
       "id": "aggregate_vat_invoices",
       "type": "function",
       "label": "aggregate_vat_invoices"
+    },
+    {
+      "id": "assert_reconciliation_source_current",
+      "type": "function",
+      "label": "assert_reconciliation_source_current"
+    },
+    {
+      "id": "book_rows",
+      "type": "function",
+      "label": "book_rows"
     },
     {
       "id": "build_profile",
@@ -6699,6 +7084,11 @@ const lineageData = {
       "id": "classify_confirmed_cash_flow",
       "type": "function",
       "label": "classify_confirmed_cash_flow"
+    },
+    {
+      "id": "collectable_advances",
+      "type": "function",
+      "label": "collectable_advances"
     },
     {
       "id": "compute_bank_balances",
@@ -6801,6 +7191,16 @@ const lineageData = {
       "label": "export_products_batch"
     },
     {
+      "id": "fee_suggestion",
+      "type": "function",
+      "label": "fee_suggestion"
+    },
+    {
+      "id": "freeze_inputs",
+      "type": "function",
+      "label": "freeze_inputs"
+    },
+    {
       "id": "generate_asset_depreciation_detail",
       "type": "function",
       "label": "generate_asset_depreciation_detail"
@@ -6819,11 +7219,6 @@ const lineageData = {
       "id": "get_bank_statement",
       "type": "function",
       "label": "get_bank_statement"
-    },
-    {
-      "id": "get_or_create_ledger_id",
-      "type": "function",
-      "label": "get_or_create_ledger_id"
     },
     {
       "id": "get_overview",
@@ -6859,6 +7254,11 @@ const lineageData = {
       "id": "get_trend",
       "type": "function",
       "label": "get_trend"
+    },
+    {
+      "id": "independent_reconciliation",
+      "type": "function",
+      "label": "independent_reconciliation"
     },
     {
       "id": "link_plan_expense",
@@ -6901,9 +7301,34 @@ const lineageData = {
       "label": "mirror_reversal_allocations"
     },
     {
+      "id": "observe_journal_posting",
+      "type": "function",
+      "label": "observe_journal_posting"
+    },
+    {
       "id": "post_journal",
       "type": "function",
       "label": "post_journal"
+    },
+    {
+      "id": "prepare_linked_purchase_advance",
+      "type": "function",
+      "label": "prepare_linked_purchase_advance"
+    },
+    {
+      "id": "preview_opening_balance",
+      "type": "function",
+      "label": "preview_opening_balance"
+    },
+    {
+      "id": "preview_opening_bank_binding",
+      "type": "function",
+      "label": "preview_opening_bank_binding"
+    },
+    {
+      "id": "read_affected_l4_snapshot",
+      "type": "function",
+      "label": "read_affected_l4_snapshot"
     },
     {
       "id": "read_balance_sheet",
@@ -6941,9 +7366,24 @@ const lineageData = {
       "label": "record_type_change"
     },
     {
+      "id": "require_purchase_advance_source",
+      "type": "function",
+      "label": "require_purchase_advance_source"
+    },
+    {
       "id": "resolve_identity_record",
       "type": "function",
       "label": "resolve_identity_record"
+    },
+    {
+      "id": "resolve_original_purchase_accounts",
+      "type": "function",
+      "label": "resolve_original_purchase_accounts"
+    },
+    {
+      "id": "resolve_purchase_return_layout",
+      "type": "function",
+      "label": "resolve_purchase_return_layout"
     },
     {
       "id": "reverse_single_payment",
@@ -6979,6 +7419,16 @@ const lineageData = {
       "id": "vat_deduction_enabled",
       "type": "function",
       "label": "vat_deduction_enabled"
+    },
+    {
+      "id": "vat_filing_cycle_for_type",
+      "type": "function",
+      "label": "vat_filing_cycle_for_type"
+    },
+    {
+      "id": "verify_actual_reconciliation_values",
+      "type": "function",
+      "label": "verify_actual_reconciliation_values"
     }
   ],
   "edges": [
@@ -7122,6 +7572,12 @@ const lineageData = {
     },
     {
       "source": "create_account",
+      "target": "Account.vat_filing_cycle_l3",
+      "func": "create_account",
+      "type": "write"
+    },
+    {
+      "source": "create_account",
       "target": "Account.taxpayer_type_l3",
       "func": "create_account",
       "type": "write"
@@ -7193,9 +7649,9 @@ const lineageData = {
       "type": "write"
     },
     {
-      "source": "get_or_create_ledger_id",
+      "source": "_initialize_empty_ledger_chart",
       "target": "Ledger.taxpayer_type_l3",
-      "func": "get_or_create_ledger_id",
+      "func": "_initialize_empty_ledger_chart",
       "type": "write"
     },
     {
@@ -7769,24 +8225,6 @@ const lineageData = {
       "type": "write"
     },
     {
-      "source": "record_linked_advance",
-      "target": "PersonalAdvance.paid_amount_l4",
-      "func": "record_linked_advance",
-      "type": "write"
-    },
-    {
-      "source": "record_linked_advance",
-      "target": "PersonalAdvance.advance_date_l1",
-      "func": "record_linked_advance",
-      "type": "write"
-    },
-    {
-      "source": "record_linked_advance",
-      "target": "PersonalAdvance.amount_l2",
-      "func": "record_linked_advance",
-      "type": "write"
-    },
-    {
       "source": "CreateInvoiceHandler.handle",
       "target": "InvoiceItem.amount_with_tax_l1",
       "func": "CreateInvoiceHandler.handle",
@@ -8051,33 +8489,21 @@ const lineageData = {
       "type": "write"
     },
     {
-      "source": "UpdateAssetWithInvoiceHandler.handle",
-      "target": "FixedAsset.start_date_l1",
-      "func": "UpdateAssetWithInvoiceHandler.handle",
+      "source": "record_linked_advance",
+      "target": "PersonalAdvance.paid_amount_l4",
+      "func": "record_linked_advance",
       "type": "write"
     },
     {
-      "source": "UpdateAssetWithInvoiceHandler.handle",
-      "target": "FixedAsset.original_value_l1",
-      "func": "UpdateAssetWithInvoiceHandler.handle",
+      "source": "record_linked_advance",
+      "target": "PersonalAdvance.advance_date_l1",
+      "func": "record_linked_advance",
       "type": "write"
     },
     {
-      "source": "UpdateAssetWithInvoiceHandler.handle",
-      "target": "FixedAsset.depreciation_method_l3",
-      "func": "UpdateAssetWithInvoiceHandler.handle",
-      "type": "write"
-    },
-    {
-      "source": "UpdateAssetWithInvoiceHandler.handle",
-      "target": "FixedAsset.useful_life_l3",
-      "func": "UpdateAssetWithInvoiceHandler.handle",
-      "type": "write"
-    },
-    {
-      "source": "UpdateAssetWithInvoiceHandler.handle",
-      "target": "FixedAsset.salvage_rate_l3",
-      "func": "UpdateAssetWithInvoiceHandler.handle",
+      "source": "record_linked_advance",
+      "target": "PersonalAdvance.amount_l2",
+      "func": "record_linked_advance",
       "type": "write"
     },
     {
@@ -8208,8 +8634,26 @@ const lineageData = {
     },
     {
       "source": "CreateOpeningBalanceHandler.handle",
+      "target": "OpeningBalanceBankAllocation.amount_l1",
+      "func": "CreateOpeningBalanceHandler.handle",
+      "type": "write"
+    },
+    {
+      "source": "CreateOpeningBalanceHandler.handle",
       "target": "BankAccount.balance_l4",
       "func": "CreateOpeningBalanceHandler.handle",
+      "type": "write"
+    },
+    {
+      "source": "BindOpeningBankAllocationsHandler.handle",
+      "target": "OpeningBalanceBankAllocation.amount_l1",
+      "func": "BindOpeningBankAllocationsHandler.handle",
+      "type": "write"
+    },
+    {
+      "source": "BindOpeningBankAllocationsHandler.handle",
+      "target": "BankAccount.balance_l4",
+      "func": "BindOpeningBankAllocationsHandler.handle",
       "type": "write"
     },
     {
@@ -8465,18 +8909,6 @@ const lineageData = {
       "type": "write"
     },
     {
-      "source": "ReverseDepreciationHandler.handle",
-      "target": "FixedAsset.accumulated_depreciation_l4",
-      "func": "ReverseDepreciationHandler.handle",
-      "type": "write"
-    },
-    {
-      "source": "UpdateFixedAssetHandler.handle",
-      "target": "FixedAsset.start_date_l1",
-      "func": "UpdateFixedAssetHandler.handle",
-      "type": "write"
-    },
-    {
       "source": "UpdateFixedAssetHandler.handle",
       "target": "FixedAsset.depreciation_method_l3",
       "func": "UpdateFixedAssetHandler.handle",
@@ -8495,9 +8927,27 @@ const lineageData = {
       "type": "write"
     },
     {
-      "source": "UpdateFixedAssetHandler.handle",
-      "target": "FixedAsset.original_value_l1",
-      "func": "UpdateFixedAssetHandler.handle",
+      "source": "update_account_profile",
+      "target": "Account.total_assets_l3",
+      "func": "update_account_profile",
+      "type": "write"
+    },
+    {
+      "source": "update_account_profile",
+      "target": "Account.employee_count_l3",
+      "func": "update_account_profile",
+      "type": "write"
+    },
+    {
+      "source": "update_account_profile",
+      "target": "Account.urban_tax_rate_tier_l3",
+      "func": "update_account_profile",
+      "type": "write"
+    },
+    {
+      "source": "update_account_profile",
+      "target": "Account.vat_filing_cycle_l3",
+      "func": "update_account_profile",
       "type": "write"
     },
     {
@@ -8735,27 +9185,33 @@ const lineageData = {
       "type": "write"
     },
     {
-      "source": "update_account_profile",
-      "target": "Account.total_assets_l3",
-      "func": "update_account_profile",
-      "type": "write"
-    },
-    {
-      "source": "update_account_profile",
-      "target": "Account.employee_count_l3",
-      "func": "update_account_profile",
-      "type": "write"
-    },
-    {
-      "source": "update_account_profile",
-      "target": "Account.urban_tax_rate_tier_l3",
-      "func": "update_account_profile",
-      "type": "write"
-    },
-    {
       "source": "BankTransaction.amount_l1",
       "target": "BankEngine.record_transaction",
       "func": "BankEngine.record_transaction",
+      "type": "read"
+    },
+    {
+      "source": "BankStatementLine.amount_l1",
+      "target": "fee_suggestion",
+      "func": "fee_suggestion",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.transaction_date_l1",
+      "target": "book_rows",
+      "func": "book_rows",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.transaction_date_l1",
+      "target": "freeze_inputs",
+      "func": "freeze_inputs",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.amount_l1",
+      "target": "freeze_inputs",
+      "func": "freeze_inputs",
       "type": "read"
     },
     {
@@ -8786,18 +9242,6 @@ const lineageData = {
       "source": "BankStatementLine.amount_l1",
       "target": "BankReconcileEngine._create_unmatched_items",
       "func": "BankReconcileEngine._create_unmatched_items",
-      "type": "read"
-    },
-    {
-      "source": "BankStatementLine.transaction_date_l1",
-      "target": "BankReconcileEngine._cross_month_rollover",
-      "func": "BankReconcileEngine._cross_month_rollover",
-      "type": "read"
-    },
-    {
-      "source": "BankStatementLine.amount_l1",
-      "target": "BankReconcileEngine._cross_month_rollover",
-      "func": "BankReconcileEngine._cross_month_rollover",
       "type": "read"
     },
     {
@@ -8838,6 +9282,12 @@ const lineageData = {
     },
     {
       "source": "AccountMoveLine.credit_l2",
+      "target": "BankReconcileEngine._read_book_balance",
+      "func": "BankReconcileEngine._read_book_balance",
+      "type": "read"
+    },
+    {
+      "source": "OpeningBalanceBankAllocation.amount_l1",
       "target": "BankReconcileEngine._read_book_balance",
       "func": "BankReconcileEngine._read_book_balance",
       "type": "read"
@@ -8996,6 +9446,12 @@ const lineageData = {
       "source": "BankTransaction.amount_l1",
       "target": "read_cash_flow",
       "func": "read_cash_flow",
+      "type": "read"
+    },
+    {
+      "source": "Account.vat_filing_cycle_l3",
+      "target": "vat_filing_cycle_for_type",
+      "func": "vat_filing_cycle_for_type",
       "type": "read"
     },
     {
@@ -9270,32 +9726,32 @@ const lineageData = {
     },
     {
       "source": "AccountMoveLine.amount_residual_l2",
-      "target": "JournalEngine._build_reverse_entry",
-      "func": "JournalEngine._build_reverse_entry",
+      "target": "JournalLayoutBuilder._build_reverse_entry",
+      "func": "JournalLayoutBuilder._build_reverse_entry",
       "type": "read"
     },
     {
       "source": "AccountMoveLine.credit_l2",
-      "target": "JournalEngine._build_reverse_entry",
-      "func": "JournalEngine._build_reverse_entry",
+      "target": "JournalLayoutBuilder._build_reverse_entry",
+      "func": "JournalLayoutBuilder._build_reverse_entry",
       "type": "read"
     },
     {
       "source": "AccountMoveLine.debit_l2",
-      "target": "JournalEngine._build_reverse_entry",
-      "func": "JournalEngine._build_reverse_entry",
+      "target": "JournalLayoutBuilder._build_reverse_entry",
+      "func": "JournalLayoutBuilder._build_reverse_entry",
       "type": "read"
     },
     {
       "source": "AccountMove.amount_total_l2",
-      "target": "JournalEngine._build_reverse_entry",
-      "func": "JournalEngine._build_reverse_entry",
+      "target": "JournalLayoutBuilder._build_reverse_entry",
+      "func": "JournalLayoutBuilder._build_reverse_entry",
       "type": "read"
     },
     {
       "source": "Account.taxpayer_type_l3",
-      "target": "get_or_create_ledger_id",
-      "func": "get_or_create_ledger_id",
+      "target": "_initialize_empty_ledger_chart",
+      "func": "_initialize_empty_ledger_chart",
       "type": "read"
     },
     {
@@ -9350,6 +9806,48 @@ const lineageData = {
       "source": "FixedAsset.start_date_l1",
       "target": "FixedAssetEngine._date_rule_ok",
       "func": "FixedAssetEngine._date_rule_ok",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.transaction_date_l1",
+      "target": "FixedAssetEngine._existing_disposal_receipts",
+      "func": "FixedAssetEngine._existing_disposal_receipts",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.amount_l1",
+      "target": "FixedAssetEngine._existing_disposal_receipts",
+      "func": "FixedAssetEngine._existing_disposal_receipts",
+      "type": "read"
+    },
+    {
+      "source": "AccountMoveLine.credit_l2",
+      "target": "FixedAssetEngine._existing_disposal_receipts",
+      "func": "FixedAssetEngine._existing_disposal_receipts",
+      "type": "read"
+    },
+    {
+      "source": "AccountMoveLine.debit_l2",
+      "target": "FixedAssetEngine._existing_disposal_receipts",
+      "func": "FixedAssetEngine._existing_disposal_receipts",
+      "type": "read"
+    },
+    {
+      "source": "FixedAssetDepreciation.accumulated_after_l2",
+      "target": "FixedAssetEngine.current_depreciation_basis",
+      "func": "FixedAssetEngine.current_depreciation_basis",
+      "type": "read"
+    },
+    {
+      "source": "FixedAssetDepreciation.accumulated_before_l2",
+      "target": "FixedAssetEngine.current_depreciation_basis",
+      "func": "FixedAssetEngine.current_depreciation_basis",
+      "type": "read"
+    },
+    {
+      "source": "FixedAssetDepreciation.amount_l2",
+      "target": "FixedAssetEngine.current_depreciation_basis",
+      "func": "FixedAssetEngine.current_depreciation_basis",
       "type": "read"
     },
     {
@@ -9486,6 +9984,18 @@ const lineageData = {
     },
     {
       "source": "StockMove.total_cost_l2",
+      "target": "InventoryEngine.current_cost_basis",
+      "func": "InventoryEngine.current_cost_basis",
+      "type": "read"
+    },
+    {
+      "source": "StockMove.quantity_l1",
+      "target": "InventoryEngine.current_cost_basis",
+      "func": "InventoryEngine.current_cost_basis",
+      "type": "read"
+    },
+    {
+      "source": "StockMove.total_cost_l2",
       "target": "InventoryEngine.reverse",
       "func": "InventoryEngine.reverse",
       "type": "read"
@@ -9524,6 +10034,54 @@ const lineageData = {
       "source": "TaxpayerTypeHistory.taxpayer_type_l3",
       "target": "TaxAccrualEngine.execute",
       "func": "TaxAccrualEngine.execute",
+      "type": "read"
+    },
+    {
+      "source": "TaxpayerTypeHistory.taxpayer_type_l3",
+      "target": "TaxAccrualEngine.prepare_vat",
+      "func": "TaxAccrualEngine.prepare_vat",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.balance_after_l4",
+      "target": "read_affected_l4_snapshot",
+      "func": "read_affected_l4_snapshot",
+      "type": "read"
+    },
+    {
+      "source": "BankAccount.balance_l4",
+      "target": "read_affected_l4_snapshot",
+      "func": "read_affected_l4_snapshot",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.total_value_l4",
+      "target": "read_affected_l4_snapshot",
+      "func": "read_affected_l4_snapshot",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.quantity_l4",
+      "target": "read_affected_l4_snapshot",
+      "func": "read_affected_l4_snapshot",
+      "type": "read"
+    },
+    {
+      "source": "LedgerAccountBalance.credit_total_l4",
+      "target": "observe_journal_posting",
+      "func": "observe_journal_posting",
+      "type": "read"
+    },
+    {
+      "source": "LedgerAccountBalance.debit_total_l4",
+      "target": "observe_journal_posting",
+      "func": "observe_journal_posting",
+      "type": "read"
+    },
+    {
+      "source": "LedgerAccountBalance.balance_l4",
+      "target": "observe_journal_posting",
+      "func": "observe_journal_posting",
       "type": "read"
     },
     {
@@ -9623,39 +10181,9 @@ const lineageData = {
       "type": "read"
     },
     {
-      "source": "Expense.expense_date_l1",
-      "target": "create_linked_expense_advance",
-      "func": "create_linked_expense_advance",
-      "type": "read"
-    },
-    {
-      "source": "Expense.amount_l1",
-      "target": "create_linked_expense_advance",
-      "func": "create_linked_expense_advance",
-      "type": "read"
-    },
-    {
-      "source": "Payment.payment_date_l1",
-      "target": "create_linked_advance",
-      "func": "create_linked_advance",
-      "type": "read"
-    },
-    {
-      "source": "Payment.amount_l1",
-      "target": "create_linked_advance",
-      "func": "create_linked_advance",
-      "type": "read"
-    },
-    {
-      "source": "PurchaseOrder.purchase_date_l1",
-      "target": "create_linked_purchase_advance",
-      "func": "create_linked_purchase_advance",
-      "type": "read"
-    },
-    {
-      "source": "PurchaseOrder.total_price_l1",
-      "target": "create_linked_purchase_advance",
-      "func": "create_linked_purchase_advance",
+      "source": "PersonalAdvance.paid_amount_l4",
+      "target": "_read_create",
+      "func": "_read_create",
       "type": "read"
     },
     {
@@ -9689,6 +10217,72 @@ const lineageData = {
       "type": "read"
     },
     {
+      "source": "Expense.expense_date_l1",
+      "target": "create_linked_expense_advance",
+      "func": "create_linked_expense_advance",
+      "type": "read"
+    },
+    {
+      "source": "Expense.amount_l1",
+      "target": "create_linked_expense_advance",
+      "func": "create_linked_expense_advance",
+      "type": "read"
+    },
+    {
+      "source": "Payment.payment_date_l1",
+      "target": "create_linked_advance",
+      "func": "create_linked_advance",
+      "type": "read"
+    },
+    {
+      "source": "Payment.amount_l1",
+      "target": "create_linked_advance",
+      "func": "create_linked_advance",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.purchase_date_l1",
+      "target": "prepare_linked_purchase_advance",
+      "func": "prepare_linked_purchase_advance",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.total_price_l1",
+      "target": "prepare_linked_purchase_advance",
+      "func": "prepare_linked_purchase_advance",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.purchase_date_l1",
+      "target": "create_linked_purchase_advance",
+      "func": "create_linked_purchase_advance",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.total_price_l1",
+      "target": "create_linked_purchase_advance",
+      "func": "create_linked_purchase_advance",
+      "type": "read"
+    },
+    {
+      "source": "PersonalAdvance.amount_l2",
+      "target": "require_purchase_advance_source",
+      "func": "require_purchase_advance_source",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.purchase_date_l1",
+      "target": "require_purchase_advance_source",
+      "func": "require_purchase_advance_source",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.total_price_l1",
+      "target": "require_purchase_advance_source",
+      "func": "require_purchase_advance_source",
+      "type": "read"
+    },
+    {
       "source": "Receipt.receipt_date_l1",
       "target": "reverse_single_receipt",
       "func": "reverse_single_receipt",
@@ -9719,9 +10313,81 @@ const lineageData = {
       "type": "read"
     },
     {
+      "source": "BankAccount.balance_l4",
+      "target": "preview_opening_bank_binding",
+      "func": "preview_opening_bank_binding",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.total_value_l4",
+      "target": "DeleteProductHandler.handle",
+      "func": "DeleteProductHandler.handle",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.quantity_l4",
+      "target": "DeleteProductHandler.handle",
+      "func": "DeleteProductHandler.handle",
+      "type": "read"
+    },
+    {
       "source": "Product.track_inventory_l3",
       "target": "AdjustInventoryHandler.handle",
       "func": "AdjustInventoryHandler.handle",
+      "type": "read"
+    },
+    {
+      "source": "BankReconciliation.adjusted_statement_l4",
+      "target": "verify_actual_reconciliation_values",
+      "func": "verify_actual_reconciliation_values",
+      "type": "read"
+    },
+    {
+      "source": "BankReconciliation.adjusted_book_l4",
+      "target": "verify_actual_reconciliation_values",
+      "func": "verify_actual_reconciliation_values",
+      "type": "read"
+    },
+    {
+      "source": "BankReconciliation.book_balance_l4",
+      "target": "verify_actual_reconciliation_values",
+      "func": "verify_actual_reconciliation_values",
+      "type": "read"
+    },
+    {
+      "source": "BankStatementLine.amount_l1",
+      "target": "compute_bank_balances",
+      "func": "compute_bank_balances",
+      "type": "read"
+    },
+    {
+      "source": "BankStatement.closing_balance_l1",
+      "target": "compute_bank_balances",
+      "func": "compute_bank_balances",
+      "type": "read"
+    },
+    {
+      "source": "BankStatement.opening_balance_l1",
+      "target": "compute_bank_balances",
+      "func": "compute_bank_balances",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.transaction_date_l1",
+      "target": "compute_bank_balances",
+      "func": "compute_bank_balances",
+      "type": "read"
+    },
+    {
+      "source": "BankTransaction.amount_l1",
+      "target": "compute_bank_balances",
+      "func": "compute_bank_balances",
+      "type": "read"
+    },
+    {
+      "source": "BankReconciliation.book_balance_l4",
+      "target": "assert_reconciliation_source_current",
+      "func": "assert_reconciliation_source_current",
       "type": "read"
     },
     {
@@ -9767,39 +10433,15 @@ const lineageData = {
       "type": "read"
     },
     {
-      "source": "BankStatementLine.amount_l1",
-      "target": "compute_bank_balances",
-      "func": "compute_bank_balances",
+      "source": "PersonalAdvance.paid_amount_l4",
+      "target": "_actual_cache",
+      "func": "_actual_cache",
       "type": "read"
     },
     {
-      "source": "BankStatement.closing_balance_l1",
-      "target": "compute_bank_balances",
-      "func": "compute_bank_balances",
-      "type": "read"
-    },
-    {
-      "source": "BankStatement.opening_balance_l1",
-      "target": "compute_bank_balances",
-      "func": "compute_bank_balances",
-      "type": "read"
-    },
-    {
-      "source": "BankTransaction.transaction_date_l1",
-      "target": "compute_bank_balances",
-      "func": "compute_bank_balances",
-      "type": "read"
-    },
-    {
-      "source": "BankTransaction.amount_l1",
-      "target": "compute_bank_balances",
-      "func": "compute_bank_balances",
-      "type": "read"
-    },
-    {
-      "source": "FixedAssetDepreciation.amount_l2",
-      "target": "ReverseDepreciationHandler.handle",
-      "func": "ReverseDepreciationHandler.handle",
+      "source": "BankAccount.balance_l4",
+      "target": "_validate_bank_master_delete",
+      "func": "_validate_bank_master_delete",
       "type": "read"
     },
     {
@@ -9887,6 +10529,72 @@ const lineageData = {
       "type": "read"
     },
     {
+      "source": "BankAccount.balance_l4",
+      "target": "_business_check",
+      "func": "_business_check",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.total_value_l4",
+      "target": "_business_check",
+      "func": "_business_check",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.average_cost_l4",
+      "target": "_business_check",
+      "func": "_business_check",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.quantity_l4",
+      "target": "_business_check",
+      "func": "_business_check",
+      "type": "read"
+    },
+    {
+      "source": "PersonalAdvance.advance_date_l1",
+      "target": "collectable_advances",
+      "func": "collectable_advances",
+      "type": "read"
+    },
+    {
+      "source": "PersonalAdvance.amount_l2",
+      "target": "collectable_advances",
+      "func": "collectable_advances",
+      "type": "read"
+    },
+    {
+      "source": "PersonalAdvance.amount_l1",
+      "target": "collectable_advances",
+      "func": "collectable_advances",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.inventory_account_code_l3",
+      "target": "resolve_original_purchase_accounts",
+      "func": "resolve_original_purchase_accounts",
+      "type": "read"
+    },
+    {
+      "source": "StockMove.quantity_l1",
+      "target": "resolve_purchase_return_layout",
+      "func": "resolve_purchase_return_layout",
+      "type": "read"
+    },
+    {
+      "source": "Product.track_inventory_l3",
+      "target": "resolve_purchase_return_layout",
+      "func": "resolve_purchase_return_layout",
+      "type": "read"
+    },
+    {
+      "source": "PurchaseOrder.inventory_account_code_l3",
+      "target": "resolve_purchase_return_layout",
+      "func": "resolve_purchase_return_layout",
+      "type": "read"
+    },
+    {
       "source": "BankStatementLine.transaction_date_l1",
       "target": "get_bank_statement",
       "func": "get_bank_statement",
@@ -9938,6 +10646,30 @@ const lineageData = {
       "source": "BankReconciliation.statement_balance_l1",
       "target": "get_reconciliation",
       "func": "get_reconciliation",
+      "type": "read"
+    },
+    {
+      "source": "BankAccount.balance_l4",
+      "target": "independent_reconciliation",
+      "func": "independent_reconciliation",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.total_value_l4",
+      "target": "independent_reconciliation",
+      "func": "independent_reconciliation",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.average_cost_l4",
+      "target": "independent_reconciliation",
+      "func": "independent_reconciliation",
+      "type": "read"
+    },
+    {
+      "source": "Inventory.quantity_l4",
+      "target": "independent_reconciliation",
+      "func": "independent_reconciliation",
       "type": "read"
     },
     {
@@ -10055,6 +10787,18 @@ const lineageData = {
       "type": "read"
     },
     {
+      "source": "BankAccount.balance_l4",
+      "target": "_build_ob_out",
+      "func": "_build_ob_out",
+      "type": "read"
+    },
+    {
+      "source": "BankAccount.balance_l4",
+      "target": "preview_opening_balance",
+      "func": "preview_opening_balance",
+      "type": "read"
+    },
+    {
       "source": "Inventory.quantity_l4",
       "target": "list_products",
       "func": "list_products",
@@ -10082,12 +10826,6 @@ const lineageData = {
       "source": "Inventory.quantity_l4",
       "target": "get_product",
       "func": "get_product",
-      "type": "read"
-    },
-    {
-      "source": "ProjectCostEntry.amount_l1",
-      "target": "_project_collectable_advances",
-      "func": "_project_collectable_advances",
       "type": "read"
     },
     {
@@ -10140,6 +10878,12 @@ const lineageData = {
     },
     {
       "source": "AccountMoveLine.credit_l2",
+      "target": "BankReconciliation.book_balance_l4",
+      "func": "BankReconcileEngine._read_book_balance",
+      "type": "derive"
+    },
+    {
+      "source": "OpeningBalanceBankAllocation.amount_l1",
       "target": "BankReconciliation.book_balance_l4",
       "func": "BankReconcileEngine._read_book_balance",
       "type": "derive"
@@ -10235,14 +10979,6 @@ const lineageData = {
       "conclusion": "退出-非真相源",
       "note": "非数值真相源，永久退出",
       "reason": "经营所得征收方式是 L3 政策配置文本（deemed/audit/unset），只在建账/账本设置写入、/api/accounts 回显；不是数值真相源，不参与金额推导",
-      "evidence": "#206 同类判据：状态位与主数据文本不是数值真相源，列引用形式也不接受",
-      "class": "gapExitNotTruth"
-    },
-    {
-      "column": "Account.vat_filing_cycle_l3",
-      "conclusion": "退出-非真相源",
-      "note": "非数值真相源，永久退出",
-      "reason": "增值税申报周期是 L3 政策配置文本（monthly/quarterly），只在建账/账本设置写入、/api/accounts 回显；不是数值真相源",
       "evidence": "#206 同类判据：状态位与主数据文本不是数值真相源，列引用形式也不接受",
       "class": "gapExitNotTruth"
     },
@@ -10456,17 +11192,17 @@ const lineageData = {
     }
   ],
   "stats": {
-    "total_writes": 295,
-    "total_reads": 232,
-    "unique_written_fields": 169,
-    "unique_read_fields": 91,
+    "total_writes": 292,
+    "total_reads": 282,
+    "unique_written_fields": 171,
+    "unique_read_fields": 102,
     "total_violations": 2,
     "error_violations": 0,
     "warning_violations": 2,
-    "gap_rows": 29,
+    "gap_rows": 28,
     "gap_by_conclusion": {
       "退出-候选退役": 19,
-      "退出-非真相源": 10
+      "退出-非真相源": 9
     }
   }
 };

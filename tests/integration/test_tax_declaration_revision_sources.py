@@ -43,6 +43,8 @@ def _surcharge_credit(db):
 
 
 def test_same_total_surcharge_correction_really_changes_components_and_journal(client, db):
+    from tests.integration.test_ledger_identity import _physical_snapshot
+
     vat = _vat(client, "2026-Q2", "100", "合成VAT原回执编号A", "2026-07-15")
     assert vat.status_code == 200, vat.text
     first = _surcharge(client)
@@ -70,9 +72,15 @@ def test_same_total_surcharge_correction_really_changes_components_and_journal(c
     real_moves = db.query(AccountMove).filter_by(source_type='tax_surcharge').order_by(AccountMove.id).all()
     assert len(real_moves) == 3 and [m.tax_declaration_id for m in real_moves] == [first_id, row.id, row.id]
     assert real_moves[1].reversed_entry_id == real_moves[0].id and real_moves[1].is_reversal and not real_moves[2].is_reversal
-    reverse_wrong = client.post(f'/api/journal/moves/{real_moves[2].id}/reverse',headers=headers())
-    assert reverse_wrong.status_code in (409,422),reverse_wrong.text
-    detail=client.get(f'/api/journal/moves/{real_moves[2].id}',headers=headers())
+    # The generic reversal entry is mounted under /api/finance. It must
+    # refuse a tax-linked voucher; checking a nonexistent route cannot establish
+    # the refusal or that the original filing and its journal stayed intact.
+    before_forbidden_reverse = _physical_snapshot(db.get_bind())
+    reverse_wrong = client.post(f'/api/finance/journal/moves/{real_moves[2].id}/reverse', headers=headers())
+    assert reverse_wrong.status_code == 422, reverse_wrong.text
+    assert reverse_wrong.json()["error"]["code"] == "JOURNAL_REVERSAL_INVALID", reverse_wrong.text
+    assert _physical_snapshot(db.get_bind()) == before_forbidden_reverse
+    detail=client.get(f'/api/finance/journal/moves/{real_moves[2].id}',headers=headers())
     assert detail.status_code==200 and detail.json()['tax_declaration_id']==row.id and detail.json()['tax_source_status']=='known'
     before_count = db.query(AccountMove).count()
     replay = _surcharge(client, city="6", education="4", source="合成更正附加税通知", day="2026-07-16", expected=first_id)
@@ -141,6 +149,7 @@ def test_vat_force_cannot_destroy_prior_declaration_source_with_live_dependents(
 
 def test_income_tax_force_keeps_exact_prior_source(client, db):
     from models_finance import IncomeTaxDeclaration
+    from tests.integration.test_ledger_identity import _physical_snapshot
     def declare(period, actual, source, *, force=False, expected=None):
         return client.post('/api/tax/income-tax-declaration', params={'force': force}, headers=headers(), json={
             'period': period, 'actual_tax_payable': actual, 'declared_prepaid_cumulative': '0',
@@ -149,7 +158,14 @@ def test_income_tax_force_keeps_exact_prior_source(client, db):
             **({'expected_current_id': expected, 'revision_reason': '合成所得税订正'} if expected else {})})
     first = declare('2026-Q2', '100', '合成所得税原申报回执I1')
     assert first.status_code == 200, first.text
-    old_id = first.json()['data']['declaration']['id']
+    first_data = first.json()['data']
+    old_id = first_data['declaration']['id']
+    assert first_data['id'] == old_id
+    before_duplicate = _physical_snapshot(db.get_bind())
+    duplicate = declare('2026-Q2', '100', '合成所得税原申报回执I1')
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()['error']['code'] == 'DECLARATION_OVERRIDE_CONFIRM_REQUIRED'
+    assert _physical_snapshot(db.get_bind()) == before_duplicate
     second = declare('2026-Q3', '50', '合成另一属期I2')
     assert second.status_code == 200, second.text
     result = declare('2026-Q2', '120', '合成新的更正回执I3', force=True, expected=old_id)
@@ -159,8 +175,23 @@ def test_income_tax_force_keeps_exact_prior_source(client, db):
     assert old is not None and old.actual_tax_payable_l1 == 100 and old.source_evidence == '合成所得税原申报回执I1'
     current = db.query(IncomeTaxDeclaration).filter_by(account_id=get_account_id(), period='2026-Q2', is_current=True).one()
     assert current.actual_tax_payable_l1 == 120 and current.supersedes_id == old.id and not old.is_current
+    assert result.json()['data']['id'] == result.json()['data']['declaration']['id'] == current.id
+    before_retry = _physical_snapshot(db.get_bind())
     retry = declare('2026-Q2', '120', '合成新的更正回执I3', force=True, expected=old_id)
-    assert retry.status_code == 200 and retry.json()['data']['id'] == current.id
+    assert retry.status_code == 200, retry.text
+    retry_data = retry.json()['data']
+    assert retry_data['replayed'] is True
+    assert retry_data['id'] == retry_data['declaration']['id'] == current.id
+    assert _physical_snapshot(db.get_bind()) == before_retry
+    conflict = declare('2026-Q2', '121', '合成不同更正回执', force=True, expected=old_id)
+    assert conflict.status_code == 422, conflict.text
+    assert conflict.json()['error']['code'] == 'VALIDATION_ERROR'
+    assert _physical_snapshot(db.get_bind()) == before_retry
+    history = client.get('/api/tax/declaration-versions',
+                         params={'period': '2026-Q2', 'tax_type': 'income_tax'}, headers=headers())
+    assert history.status_code == 200, history.text
+    assert [row['id'] for row in history.json()] == [old_id, current.id]
+    assert _physical_snapshot(db.get_bind()) == before_retry
 
 
 def test_general_vat_force_keeps_active_unpaid_transfer(client, db):

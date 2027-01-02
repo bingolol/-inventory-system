@@ -88,44 +88,52 @@ def test_unlocked_quantity_edit_identity_through_http(client, db):
     assert order.total_price_l1 == Decimal('1356.00')
 
 
-def test_create_with_custom_gross_total_identity(db, bootstrap_db, monkeypatch):
-    """新建带自定义总额（下单命令真实路径）：同一恒等式成立。"""
-    from datetime import datetime
-    from sqlalchemy.orm import sessionmaker
-    import database
-    from commands.orders._lifecycle import OrderLifecycle
-    from database import set_maintenance_mode
-    from factories import ensure_test_product
-    from schemas.order import SaleItemCreate
+def test_create_with_custom_gross_total_identity(client, db):
+    """真实蓝票票面锁总额；矛盾行先拒写，合法12件仍精确分摊1130。"""
+    from uuid import uuid4
+    from factories import api_create_customer
+    from helpers import get_entity_id
+    from models import Invoice, Inventory
     from tests.integration.test_sale_order_edit_keeps_tax_rate_p1 import _seed_stock
+    from tests.integration.test_ledger_identity import _physical_snapshot
 
-    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=db.get_bind()))
-    set_maintenance_mode(True)
-    try:
-        product = ensure_test_product()
-    finally:
-        set_maintenance_mode(False)
-    _seed_stock(product)
+    # 一般纳税人合成账、真实采购入库和客户。禁止用维护窗口裸建无来源销售单。
+    product = _seed_stock(client, quantity=100, unit_price="50.00")
+    customer_id, _ = api_create_customer(client, _headers(), name="合成恒等式客户")
+    invoice_no = f"P274-{uuid4().hex[:10].upper()}"
+    payload = {
+        "invoice_no": invoice_no, "direction": "out", "invoice_type": "ordinary",
+        "amount_with_tax": "1130.00", "tax_rate": "0.13", "tax_amount": "130.00",
+        "partner_id": customer_id, "counterparty_name": "合成恒等式客户",
+        "seller_name": "不变量测试账本", "buyer_name": "合成恒等式客户",
+        "issue_date": "2026-06-15", "business_date": "2026-06-15",
+        "certification_status": "n_a", "is_red_invoice": False, "sale_order_action": "auto_create",
+        "items": [{"product_id": product, "quantity": 12, "unit_price": "83.333333",
+                   "tax_rate": "0.13", "tax_amount": "130.00", "amount_with_tax": "1130.00"}],
+    }
+    db.rollback()
+    before = _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens", "operation_logs"))
+    contradictory = {**payload, "items": [{**payload["items"][0], "unit_price": "100.00"}]}
+    refused = client.post("/api/invoices/quick", json=contradictory, headers=_headers())
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "INVOICE_AMOUNTS_NOT_BALANCED", refused.text
+    db.rollback()
+    assert _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens", "operation_logs")) == before
 
-    set_maintenance_mode(True)
-    try:
-        order = OrderLifecycle.create_sale_order(
-            db=db, account_id=1, operator='user',
-            items=[SaleItemCreate(
-                product_id=product, quantity=12, unit_price=Decimal('100.00'),
-                tax_rate=Decimal('0.13')).to_orm_kwargs()],
-            sale_date=datetime(2026, 6, 15),
-            has_invoice=True,
-            total_price=Decimal('1130.00'),
-            auto_generated_from='TEST-INV-274',
-            deduct_inventory=True,
-        )
-        db.commit()
-    finally:
-        set_maintenance_mode(False)
-
-    order, items = _assert_total_identity(db, order.id)
-    assert items[0].unit_price_l1 == Decimal('83.333333')
-    assert items[0].total_price_l1 == Decimal('1000.00')
-    assert order.tax_amount_l1 == Decimal('130.00')
-    assert order.total_price_l1 == Decimal('1130.00')
+    created = client.post("/api/invoices/quick", json=payload, headers=_headers())
+    assert created.status_code == 200, created.text
+    db.expire_all()
+    invoice = db.query(Invoice).filter_by(account_id=1, id=get_entity_id(created.json())).one()
+    assert invoice.invoice_no == invoice_no
+    order, items = _assert_total_identity(db, invoice.related_order_id)
+    assert order.source_invoice_id == invoice.id and order.has_invoice_l1 is True
+    assert created.json()["data"]["related_order_id"] == order.id
+    assert order.payment_status == "unpaid" and order.customer_id == customer_id
+    assert len(items) == len(invoice.items) == 1
+    assert invoice.items[0].product_id == items[0].product_id == product
+    assert invoice.items[0].quantity_l1 == items[0].quantity_l1 == 12
+    assert invoice.items[0].unit_price_l1 == items[0].unit_price_l1 == Decimal('83.333333')
+    assert invoice.items[0].total_price_l1 == items[0].total_price_l1 == Decimal('1000.00')
+    assert invoice.tax_amount_l1 == order.tax_amount_l1 == Decimal('130.00')
+    assert invoice.amount_with_tax_l1 == order.total_price_l1 == Decimal('1130.00')
+    assert db.query(Inventory).filter_by(account_id=1, product_id=product).one().quantity_l4 == 88

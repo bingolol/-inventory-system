@@ -7,8 +7,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Receipt
-from schemas.common import OperationResultOut
-from schemas.receipt import ReceiptOut, ReceiptListResponse, ReceiptListSummary
+from schemas.receipt import ReceiptOut, ReceiptListResponse, ReceiptListSummary, ReceiptCreateOut
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from services.cash_entry import build_receipt
@@ -17,7 +16,7 @@ from utils.price import ROUND_HALF_UP
 from utils.period import month_start, next_month_start
 from crud.finance import list_receipts, count_receipts, get_receipt
 from commands.base import dispatch
-from commands.cash_commands import CreateReceipt, ReverseReceipt
+from commands.receipt_commands import CreateReceipt, ReverseReceipt
 
 router = APIRouter()
 
@@ -57,7 +56,7 @@ def get_receipt_by_id(
     return ReceiptOut.model_validate(get_receipt(db, account_id, receipt_id))
 
 
-@router.post("", response_model=OperationResultOut, response_model_exclude_unset=True)
+@router.post("", response_model=ReceiptCreateOut, response_model_exclude_unset=True)
 def create_receipt(
     body: dict = Body(...),
     db: Session = Depends(get_db),

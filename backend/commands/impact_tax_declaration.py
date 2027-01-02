@@ -3,20 +3,20 @@
 This adapter checks actual objects, scopes, dates and source relations. It does
 not compute independently expected accounting totals (T8 does that separately).
 """
-from decimal import Decimal
 from dataclasses import replace
 
 from commands.impact_contract import (ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation,
     ObservedWrite, Operation, ResultProof, RowRef, WritePermit, WriteRole)
-from commands.impact_bank import _journal_scope_permits, observe_bank_posting
+from commands.impact_journal import journal_scope_permits, observe_journal_posting
 from domain.pre_commit_scope import IMPACT_FRAME_KEY, IMPACT_RECORDS_KEY
 from errors import BusinessError, ErrorCode
 from models_finance import (VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
                             AccountMove, AccountMoveLine, LedgerAccount, AccountPartialReconcile)
 from operation_result import EntityType
 from services.tax_declaration_versions import active_declaration
+from services.tax_declaration_reads import income_tax_incoming_facts, tax_intent_effects
 from services.tax_voucher_source import (TAX_VOUCHER_SOURCES, active_tax_move, declaration_day,
-    require_tax_voucher_source, require_tax_original_ancestor, require_original_for_current)
+    require_tax_voucher_source, require_tax_original_ancestor, surcharge_components)
 from utils.period import period_hash
 
 MODELS = {'DeclareVAT': (VATDeclaration,'vat_declaration'),
@@ -28,84 +28,6 @@ CHILD_REVERSE = 'ReverseTaxDeclarationVoucher'
 
 def _invalid(detail):
     return BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={'details':detail})
-
-
-def _surcharge_components(row):
-    return (row.urban_construction_tax_l1, row.education_surcharge_l1, row.local_education_surcharge_l1)
-
-
-def _surcharge_original(db, account_id, period, existing):
-    original = active_tax_move(db, account_id, EntityType.TAX_SURCHARGE.value, period)
-    if existing is None:
-        if original is not None:
-            raise _invalid('已存在附加税凭证但没有当前明确申报原件，待核，不新记第二张。')
-        return None
-    if bool(original) != bool(existing.total_l1 > 0):
-        raise _invalid('原附加税分项事实与有效凭证存在缺口，须先独立核对。')
-    if original is not None:
-        from account_codes import (TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION,
-            TAX_SURCHARGE_LOCAL_EDUCATION, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE,
-            LOCAL_EDUCATION_SURCHARGE_PAYABLE)
-        expected = set()
-        for expense, liability, amount in zip(
-            (TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION),
-            (CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE),
-            _surcharge_components(existing)):
-            if amount > 0:
-                expected.update(((expense, amount, Decimal(0)), (liability, Decimal(0), amount)))
-        lines = db.query(AccountMoveLine, LedgerAccount.code).join(LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
-            AccountMoveLine.move_id == original.id, LedgerAccount.ledger_id == original.ledger_id).all()
-        actual = {(code, line.debit_l2, line.credit_l2) for line, code in lines}
-        if len(lines) != len(expected) or actual != expected:
-            raise _invalid('原附加税三项实际分录与原申报事实不一致，不能仅看总额冲红。')
-    return original
-
-
-def tax_intent_effects(cmd, db):
-    """Return current fact, actual source, permissible voucher child kinds/date.
-
-    This is shared with the handler. Financial arithmetic remains in the existing
-    VAT calculation and voucher engine, not duplicated in scope declarations.
-    """
-    from commands import tax_declaration_commands as domain
-    model = MODELS[type(cmd).__name__][0]
-    if model is VATDeclaration:
-        resolved, old = domain.prepare_vat_declaration(db, cmd.account_id, cmd.period, cmd.taxpayer_type, cmd.force,
-                                                       declared_vat_l1=cmd.declared_vat_l1)
-        facts = domain.compute_vat_declaration_facts(db, cmd.account_id, cmd.period, resolved)
-        day = resolved['period_end']
-        original = None
-        post = reverse = False
-        if resolved['taxpayer_type'] != 'small_scale':
-            original, prior_amount = domain._active_vat_transfer(db, cmd.account_id, cmd.period)
-            target = max(Decimal(0), facts['vat_result'].tax_payable)
-            if not old and original is not None and prior_amount != target:
-                raise _invalid('既有VAT转出与本次首次申报建议差异需核，不新记第二张。')
-            if prior_amount != target:
-                domain._require_open_revision_voucher(db, cmd.account_id, day)
-                reverse = original is not None
-                post = target > 0
-        if reverse:
-            if old is None:
-                raise _invalid('缺明确原申报不能自动冲正税凭证。')
-            require_original_for_current(db, old, original)
-        return old, original, post, reverse, day, facts, None
-    if model is SurchargeDeclaration:
-        vat, old = domain.prepare_surcharge_declaration(db, cmd.account_id, cmd.period, cmd.vat_declaration_id)
-        day = vat.period_end
-        values = _surcharge_components(cmd)
-        changed = old is None or values != _surcharge_components(old)
-        original = _surcharge_original(db, cmd.account_id, cmd.period, old) if changed else None
-        reverse = bool(changed and original)
-        post = changed and sum(values, Decimal(0)) > 0
-        if post or reverse:
-            domain._require_open_revision_voucher(db, cmd.account_id, day)
-        if reverse:
-            require_original_for_current(db, old, original)
-        return old, original, post, reverse, day, None, vat
-    parsed, old = domain.prepare_income_tax_declaration(db, cmd.account_id, cmd.period, cmd.force,
-                                                        incoming=domain._income_tax_incoming_facts(cmd))
-    return old, None, False, False, parsed[3], None, None
 
 
 def _as_declaration_day(value):
@@ -123,11 +45,10 @@ def _parent_expected(cmd, model, old, vat):
         values['declared_vat_l1'] = cmd.declared_vat_l1
     elif model is SurchargeDeclaration:
         values.update(dict(zip(('urban_construction_tax_l1','education_surcharge_l1','local_education_surcharge_l1'),
-                               _surcharge_components(cmd))))
+                               surcharge_components(cmd))))
         values['vat_declaration_id'] = vat.id
     else:
-        from commands.tax_declaration_commands import _income_tax_incoming_facts
-        values.update(_income_tax_incoming_facts(cmd))
+        values.update(income_tax_incoming_facts(cmd))
     return tuple(values.items())
 
 
@@ -138,7 +59,7 @@ def _resolve_parent(cmd, db, scope):
         return ImpactPlan(type(cmd).__name__, scope, ImpactKind.EVIDENCE, frozenset(), (), frozenset({'declaration'}),
             no_financial_effect_reason='精确已存原更正回执，只读当前或历史事实',
             proven_replay_refs=(('declaration',RowRef(model.__tablename__,prior['id'])),))
-    old, _original, post, reverse, day, _, vat = tax_intent_effects(cmd, db)
+    old, _original, post, reverse, day, _, vat = tax_intent_effects(db, model, cmd)
     ref = RowRef(model.__tablename__,old.id) if old else None
     relations = {ref} if ref else set()
     if vat is not None: relations.add(RowRef('vat_declarations',vat.id))
@@ -264,7 +185,7 @@ def prepare_tax_child(db, cmd, scope):
         payload={'amount':row.vat_payable_l1,'date':day,'source_model':cmd.source_type,'source_id':sid,'tax_declaration_id':row.id}
     elif model is SurchargeDeclaration and row.total_l1>0:
         from account_codes import TAX_SURCHARGE_CITY_CONSTRUCTION,TAX_SURCHARGE_EDUCATION,TAX_SURCHARGE_LOCAL_EDUCATION
-        taxes={code:amount for code,amount in zip((TAX_SURCHARGE_CITY_CONSTRUCTION,TAX_SURCHARGE_EDUCATION,TAX_SURCHARGE_LOCAL_EDUCATION),_surcharge_components(row)) if amount>0}
+        taxes={code:amount for code,amount in zip((TAX_SURCHARGE_CITY_CONSTRUCTION,TAX_SURCHARGE_EDUCATION,TAX_SURCHARGE_LOCAL_EDUCATION),surcharge_components(row)) if amount>0}
         move_type=EntityType.TAX_SURCHARGE
         payload={'taxes':taxes,'date':day,'source_model':cmd.source_type,'source_id':sid,'tax_declaration_id':row.id}
     else: raise _invalid('无正向税凭证实际金额，不应生成凭证。')
@@ -272,16 +193,17 @@ def prepare_tax_child(db, cmd, scope):
 
 
 def _resolve_child(cmd,db,scope):
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     row,day,payload,move_type,original=prepare_tax_child(db,cmd,scope)
-    lines,journal,_=JournalEngine(db)._build(move_type,payload)
+    lines,journal,_=JournalLayoutBuilder(db).build(move_type,payload)
     layout=[]
     for line in lines:
         account=db.query(LedgerAccount).filter_by(ledger_id=scope.gl_ledger_id,code=line['account_code']).one_or_none()
         if account is None: raise _invalid('税凭证实际会计科目未在授权总账找到。')
         layout.append((account.id,line.get('partner_id'),line.get('partner_type')))
-    permits=list(_journal_scope_permits(db,scope,day,move_type,journal,[item[0] for item in layout],source_type=cmd.source_type,
-                  source_slot='declaration',original=original,line_layout=layout))
+    permits=list(journal_scope_permits(db,scope,day,move_type,journal,[item[0] for item in layout],source_type=cmd.source_type,
+                  source_slot='declaration',original=original,line_layout=layout,
+                  line_amounts=tuple((line['debit'],line['credit']) for line in lines)))
     permits=[replace(permit,expected_attrs=permit.expected_attrs+(('tax_declaration_id',row.id),)) if permit.name=='voucher' else permit for permit in permits]
     permits.append(WritePermit('voucher_audit','operation_logs',Operation.INSERT,WriteRole.AUDIT,relation_slots=('voucher',),
        expected_attrs=(('entity_type','tax_declaration_voucher'),('operation','reverse' if original else 'create')),min_count=1,max_count=1))
@@ -315,7 +237,7 @@ def _resolve_move_ref(db,scope,facts,move):
 
 
 def _observe_child(db,records,scope):
-    return observe_bank_posting(db,records,scope,source_resolvers={kind:_resolve_move_ref for kind in TAX_VOUCHER_SOURCES},
+    return observe_journal_posting(db,records,scope,source_models={},source_resolvers={kind:_resolve_move_ref for kind in TAX_VOUCHER_SOURCES},
                                 audit_targets={'tax_declaration_voucher':'account_moves'})
 
 

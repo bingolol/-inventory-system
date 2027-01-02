@@ -31,7 +31,8 @@ from schemas.expense import ExpenseCreate
 from schemas.payment import PaymentCreate
 from tests.factories import ensure_default_account
 from utils import _d, Q2
-from utils.period import period_hash
+from utils.period import parse_period_bounds, period_hash
+from services.accounting_periods import ensure_open_period
 
 
 db = command_fixtures.signed_db
@@ -79,6 +80,7 @@ def _manual_move(db, lines, move_date=date(2026, 9, 30), name="测试凭证"):
 
 
 def _vat_declaration(db, period="2026-Q3", payable=Decimal("100"), taxpayer="small_scale"):
+    period_start, period_end = parse_period_bounds(period)
     decl = VATDeclaration(
         account_id=1, period=period, taxpayer_type=taxpayer,
         total_revenue_l1=Decimal("0"), output_tax_l1=payable,
@@ -87,8 +89,8 @@ def _vat_declaration(db, period="2026-Q3", payable=Decimal("100"), taxpayer="sma
         output_tax_special_l1=payable,
         input_tax_l1=Decimal("0"), vat_payable_l1=payable,
         carry_forward_l1=Decimal("0"),
-        period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
-    verification_status='pending',
+        period_start=period_start, period_end=period_end,
+        verification_status='pending',
     )
     db.add(decl)
     db.flush()
@@ -97,8 +99,12 @@ def _vat_declaration(db, period="2026-Q3", payable=Decimal("100"), taxpayer="sma
 
 def _surcharge_declaration(db, period="2026-Q3", urban=Decimal("7"), education=Decimal("3"),
                            local=Decimal("2")):
+    vat = db.query(VATDeclaration).filter_by(account_id=1, period=period,
+                                             is_current=True).one_or_none()
+    if vat is None:
+        vat = _vat_declaration(db, period=period, payable=Decimal("100"))
     decl = SurchargeDeclaration(
-        account_id=1, period=period, vat_declaration_id=1,
+        account_id=1, period=period, vat_declaration_id=vat.id,
         vat_payable_l1=Decimal("100"), urban_construction_tax_l1=urban,
         education_surcharge_l1=education, local_education_surcharge_l1=local,
         total_l1=urban + education + local, status="posted",
@@ -107,6 +113,28 @@ def _surcharge_declaration(db, period="2026-Q3", urban=Decimal("7"), education=D
     db.add(decl)
     db.flush()
     return decl
+
+
+def _post_period_vat_transfer(db, ledger):
+    # The accounting transfer belongs to the actual September period, not an
+    # inferred declaration ID. This also permits the historical identity-switch
+    # test to prove that payment uses its original declaration's tax identity.
+    source_period = ensure_open_period(db, ledger.id, "2026-09")
+    move = post_journal(db, 1, "vat_transfer_out", {
+        "amount": Decimal("100"), "date": source_period.date_end,
+        "source_model": "vat_transfer_out",
+        "source_id": period_hash(source_period.name, "vat_xfer"),
+        "account_period_id": source_period.id,
+    })
+    assert move.ledger_id == ledger.id
+    assert move.account_period_id == source_period.id and move.tax_declaration_id is None
+    assert move.date_l1 == source_period.date_end == date(2026, 9, 30)
+    assert len(move.line_ids) == 2
+    assert {(line.ledger_account_id, line.debit_l2, line.credit_l2) for line in move.line_ids} == {
+        (_la(db, "222106").id, Decimal("100"), Decimal("0")),
+        (_la(db, "222107").id, Decimal("0"), Decimal("100")),
+    }
+    return move
 
 
 def _tax_payment(db, amount, tax_type, tax_period, payment_date=None):
@@ -199,18 +227,25 @@ class TestIncomeTaxDeclaration:
             special_business_prepaid=Decimal("0")), db)
         assert failure.value.code is ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED
 
+        old_id = first["declaration"]["id"]
+        with pytest.raises(BusinessError) as stale:
+            dispatch(DeclareIncomeTax(account_id=1, operator="user", period="2026-Q3",
+                force=True, expected_current_id=old_id + 1000,
+                revision_reason="核对原申报", source_evidence="合成更正回执",
+                declared_prepaid_cumulative=Decimal("0"), special_business_prepaid=Decimal("0")), db)
+        assert stale.value.code is ErrorCode.VALIDATION_ERROR
         second = dispatch(DeclareIncomeTax(
             account_id=1, operator="user", period="2026-Q3", force=True,
+            expected_current_id=old_id, revision_reason="核对原申报",
+            source_evidence="合成更正回执",
             declared_prepaid_cumulative=Decimal("0"),
-        special_business_prepaid=Decimal("0")), db)
-        count = db.query(models_finance.IncomeTaxDeclaration).filter_by(
+            special_business_prepaid=Decimal("0")), db)
+        rows = db.query(models_finance.IncomeTaxDeclaration).filter_by(
             account_id=_account_id(db, ledger), period="2026-Q3",
-        ).count()
-        assert count == 1
-        row = db.query(models_finance.IncomeTaxDeclaration).filter_by(
-            account_id=_account_id(db, ledger), period="2026-Q3",
-        ).one()
-        assert row.id == second["declaration"]["id"]
+        ).order_by(models_finance.IncomeTaxDeclaration.id).all()
+        assert len(rows) == 2 and rows[0].id == old_id and not rows[0].is_current
+        assert rows[1].id == second["declaration"]["id"] and rows[1].is_current
+        assert rows[1].supersedes_id == old_id and rows[1].revision_reason == "核对原申报"
 
     def test_line_32_must_follow_a200000_formula(self, db, ledger):
         # 公式核验只用官方字段：官方实际应纳 0、累计已预缴 0 → 应补应为 0，
@@ -269,15 +304,35 @@ class TestTaxPaymentAttribution:
         ledger.taxpayer_type_l3 = "general"
         db.flush()
         _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
-        post_journal(db, 1, "vat_transfer_out", {
-            "amount": Decimal("100"), "date": "2026-09-30",
-            "source_model": "vat_transfer_out",
-            "source_id": period_hash("2026-09", "vat_xfer"),
-        })
+        _post_period_vat_transfer(db, ledger)
 
         result = _tax_payment(db, Decimal("100"), "vat", "2026-09")
         lines = _payment_lines(db, result["entity_id"])
         assert ("222107", Decimal("100.00"), Decimal("0.00")) in lines
+
+    def test_vat_transfer_without_explicit_source_rejected_without_posting(self, db, ledger):
+        # A real matching September declaration is not permission to guess its ID.
+        account = db.query(models.Account).filter(models.Account.code == ledger.code).one()
+        account.taxpayer_type_l3 = "general"
+        ledger.taxpayer_type_l3 = "general"
+        db.flush()
+        _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
+        period = ensure_open_period(db, ledger.id, "2026-09")
+        before = (db.query(AccountMove).count(), db.query(AccountMoveLine).count(),
+                  db.query(models.Payment).count(), db.query(models.BankTransaction).count())
+        balances = [(row.ledger_account_id, row.balance_l4, row.debit_total_l4, row.credit_total_l4)
+                    for row in db.query(LedgerAccountBalance).order_by(LedgerAccountBalance.id)]
+        with pytest.raises(BusinessError) as failure:
+            post_journal(db, 1, "vat_transfer_out", {
+                "amount": Decimal("100"), "date": period.date_end,
+                "source_model": "vat_transfer_out", "source_id": period_hash(period.name, "vat_xfer"),
+            })
+        assert failure.value.code is ErrorCode.DATA_INTEGRITY_ERROR
+        assert (db.query(AccountMove).count(), db.query(AccountMoveLine).count(),
+                db.query(models.Payment).count(), db.query(models.BankTransaction).count()) == before
+        assert [(row.ledger_account_id, row.balance_l4, row.debit_total_l4, row.credit_total_l4)
+                for row in db.query(LedgerAccountBalance).order_by(LedgerAccountBalance.id)] == balances
+        _post_period_vat_transfer(db, ledger)
 
     def test_general_vat_payment_rejected_without_transfer_out(self, db, ledger):
         account = db.query(models.Account).filter(models.Account.code == ledger.code).one()
@@ -306,11 +361,7 @@ class TestTaxPaymentAttribution:
             _tax_payment(db, Decimal("100"), "vat", "2026-09")
         assert failure.value.code is ErrorCode.VAT_TRANSFER_OUT_MISSING
 
-        post_journal(db, 1, "vat_transfer_out", {
-            "amount": Decimal("100"), "date": "2026-09-30",
-            "source_model": "vat_transfer_out",
-            "source_id": period_hash("2026-09", "vat_xfer"),
-        })
+        _post_period_vat_transfer(db, ledger)
         result = _tax_payment(db, Decimal("100"), "vat", "2026-09")
         lines = _payment_lines(db, result["entity_id"])
         assert ("222107", Decimal("100.00"), Decimal("0.00")) in lines
@@ -433,7 +484,8 @@ class TestTaxPaymentAttribution:
                 payment_method="company",
             )
             dispatch(CreatePayment(account_id=2, operator="user", data=data), db)
-        assert "尚未申报" in str(failure.value)
+        assert failure.value.code is ErrorCode.ACCOUNT_MISMATCH
+        assert db.query(models.Payment).filter_by(account_id=2).count() == 0
 
     def test_payment_reversal_copies_tax_attribution(self, db, ledger):
         from commands.reversal_ops import reverse_single_payment

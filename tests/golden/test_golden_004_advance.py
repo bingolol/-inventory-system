@@ -5,12 +5,13 @@ GOLDEN TEST 004 — 个人垫付全流程 §48 其他应付款
 """
 import pytest
 from decimal import Decimal
+from datetime import datetime
 
 pytestmark = pytest.mark.golden
 
 from main import app
 from database import get_db, Base, init_db
-import database, models
+import database
 from golden_helpers import make_engine, _get_id
 from independent_accounting_engine import calculate, Facts, EmployeeFundedExpense
 
@@ -31,13 +32,13 @@ class TestGolden004:
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
         Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import add_confirmed_identity_baseline, ensure_default_account
+        from factories import ensure_default_account
         db = _SessionLocal()
         try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            acc.taxpayer_type_l3 = "general"; acc.enable_vat_deduction = True
-            add_confirmed_identity_baseline(db, acc.id, "general")
+            # General taxpayer is the original business fact, not a later
+            # silent change to a small-scale ledger/history.
+            acc = ensure_default_account(db, taxpayer_type="general", identity="baseline")
+            acc.enable_vat_deduction = True
             db.commit()
         finally: db.close()
         def _g():
@@ -56,19 +57,20 @@ class TestGolden004:
         r = c.post("/api/bank-accounts", json={
             "bank_name": "测试银行", "account_number": "62220200001", "balance": 0,
         }, headers=H)
-        assert r.status_code == 200; s["bank_id"] = _get_id(r, "bank_account")
+        assert r.status_code == 200, r.text; s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
             "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
+            "bank_items": [{"bank_account_id": s["bank_id"], "amount": float(BANK_OPEN)}],
             "inventory_value": 0, "fixed_assets_original": 0,
             "accumulated_depreciation": 0, "intangible_assets_original": 0,
             "accumulated_amortization": 0, "accounts_payable": 0,
             "tax_payable": 0, "long_term_borrowings": 0,
             "paid_in_capital": float(BANK_OPEN), "retained_earnings": 0,
         }, headers=H)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
 
         # ═══ Step 1: 创建垫付 2000 §48 ═══
         r = c.post("/api/personal-advances", json={
@@ -80,13 +82,18 @@ class TestGolden004:
         body = r.json()
         s["adv_id"] = _get_id(r, "advance")
         advance_data = body.get("entity", body).get("data", body.get("entity", body))
-        assert advance_data.get("advance_no", "").startswith("PA-2026-")
+        # No. uses actual creation year/annual ledger sequence, not the
+        # backdated external business date (which remains a separate fact).
+        generated = datetime.fromisoformat(advance_data["created_at"])
+        assert advance_data["advance_no"] == f"PA-{generated.year}-0001"
+        assert datetime.fromisoformat(advance_data["advance_date"]).date().isoformat() == "2026-01-10"
         assert advance_data.get("repayment_status") == "unpaid"
         assert Decimal(str(advance_data.get("remaining_amount", 0))) == ADV_AMOUNT
 
         # ═══ Step 2: 偿还 800 §48 ═══
         r = c.post(f"/api/personal-advances/{s['adv_id']}/repay", json={
             "amount": float(REPAY_FIRST), "repayment_date": "2026-01-15",
+            "request_id": "golden-004-first-repayment",
             "bank_account_id": s["bank_id"],
         }, headers=H)
         assert r.status_code == 200, r.text
@@ -106,6 +113,7 @@ class TestGolden004:
         # ═══ Step 4: 全额偿还 2000 §48 ═══
         r = c.post(f"/api/personal-advances/{s['adv_id']}/repay", json={
             "amount": float(REPAY_FULL), "repayment_date": "2026-01-20",
+            "request_id": "golden-004-final-repayment",
             "bank_account_id": s["bank_id"],
         }, headers=H)
         assert r.status_code == 200, r.text
@@ -125,10 +133,10 @@ class TestGolden004:
 
         # ═══ L3 报表 API 验证 ═══
         r = c.get("/api/financial-reports/balance-sheet?date=2026-01-31", headers=H)
-        assert r.status_code == 200; bs = r.json()
+        assert r.status_code == 200, r.text; bs = r.json()
         r = c.get("/api/financial-reports/income-statement"
                   "?start_date=2026-01-01&end_date=2026-01-31", headers=H)
-        assert r.status_code == 200; pl = r.json()
+        assert r.status_code == 200, r.text; pl = r.json()
 
         tol = Decimal("0.05")
         assert abs(Decimal(str(bs["total_assets"])) - expected.balance_sheet.total_assets) <= tol, \

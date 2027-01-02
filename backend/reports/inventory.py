@@ -2,47 +2,9 @@
 from decimal import Decimal
 
 from domain.ledger_sign import signed_by_side
-from utils import _d
+from domain.stock_valuation import stock_components as _stock_components
 from utils.price import ROUND_HALF_UP
 from account_codes import INVENTORY_COMPONENT_CODES
-
-
-def signed_stock_cost_case():
-    """StockMove 成本定号的 SQL 表达式：stock_components 的 SQL 形态，唯一第二实现。
-
-    total_cost_l2 是金额绝对值，定号只看 quantity_l1（与 AS-03、balance_sheet 同一写法）；
-    quantity_l1 == 0 是纯价值调整（GT-D07 补票价税分离），金额本身已带符号，按带符号参与聚合。
-    SQL 聚合要写这条口径时只能引用本函数，不得再抄 CASE（get_overview 与 business_readiness）。
-    """
-    from sqlalchemy import case as sql_case
-    from sqlalchemy import func as sql_func
-    from models import StockMove
-    return sql_case(
-        (StockMove.quantity_l1 > 0, sql_func.abs(StockMove.total_cost_l2)),
-        (StockMove.quantity_l1 == 0, StockMove.total_cost_l2),
-        else_=-sql_func.abs(StockMove.total_cost_l2),
-    )
-
-
-def stock_components(moves):
-    """按商品聚合 StockMove：返回 ({product_id: (quantity, value)}, move_ids)。
-
-    唯一 L2 聚合实现；报表、对账、资产负债表、审计检查都从这里取数。
-    """
-    aggregates = {}
-    move_ids = []
-    for move in moves:
-        quantity, value = aggregates.get(move.product_id, (Decimal('0'), Decimal('0')))
-        delta = _d(move.quantity_l1)
-        quantity += delta
-        if delta == 0:
-            # 纯价值调整（补票价税分离等）：数量为 0，成本按带符号金额参与聚合
-            value += _d(move.total_cost_l2)
-        else:
-            value += abs(_d(move.total_cost_l2)) * (Decimal('1') if delta > 0 else Decimal('-1'))
-        aggregates[move.product_id] = quantity, value
-        move_ids.append(('stock_move', move.id))
-    return aggregates, move_ids
 
 
 def excluded_negative_stock(aggregates):
@@ -57,7 +19,7 @@ def excluded_negative_stock(aggregates):
 
 
 def stock_value(snapshot):
-    aggregates, move_ids = stock_components(snapshot.stock_moves())
+    aggregates, move_ids = _stock_components(snapshot.stock_moves())
     return sum((value for quantity, value in aggregates.values() if quantity > 0), Decimal('0')), move_ids
 
 
@@ -68,7 +30,7 @@ def negative_stock_warnings(snapshot):
     同一条路径「过滤」与「警告」成对出现；调用方（报送底稿）把返回项并入
     precheck.issues，无警告输出的同路径视为未修。
     """
-    aggregates, _ = stock_components(snapshot.stock_moves())
+    aggregates, _ = _stock_components(snapshot.stock_moves())
     excluded = excluded_negative_stock(aggregates)
     if not excluded:
         return []
@@ -87,11 +49,6 @@ def negative_stock_warnings(snapshot):
                         f'这部分金额被排除而非归零，不能当作已估值'),
         })
     return warnings
-
-
-def sum_abs_cost(moves):
-    """StockMove.total_cost_l2 的绝对值合计（退货成本等非估值场景）。"""
-    return sum((abs(_d(move.total_cost_l2)) for move in moves), Decimal('0'))
 
 
 def inventory_value(snapshot):

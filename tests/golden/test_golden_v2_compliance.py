@@ -10,7 +10,7 @@ pytestmark = pytest.mark.golden
 
 from main import app
 from database import get_db, Base, init_db
-import database, models
+import database
 from golden_helpers import make_engine, _get_id
 from independent_accounting_engine import calculate, Facts, Purchase, Sale, FixedAsset, Expense, CashFlow
 
@@ -39,13 +39,10 @@ class TestGolden001v2:
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
         Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import add_confirmed_identity_baseline, ensure_default_account
+        from factories import ensure_default_account
         db = _SessionLocal()
         try:
-            ensure_default_account(db)
-            acc = db.query(models.Account).first()
-            acc.taxpayer_type_l3 = "general"
-            add_confirmed_identity_baseline(db, acc.id, "general")
+            acc = ensure_default_account(db, taxpayer_type="general", identity="baseline")
             acc.enable_vat_deduction = True
             db.commit()
         finally: db.close()
@@ -71,6 +68,7 @@ class TestGolden001v2:
             "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "inventory_value": 0,
+            "bank_items": [{"bank_account_id": s["bank_id"], "amount": str(BANK_OPEN)}],
             "accounts_receivable": 0, "accounts_payable": 0,
             "fixed_assets_original": 0, "accumulated_depreciation": 0,
             "intangible_assets_original": 0, "accumulated_amortization": 0,
@@ -108,6 +106,7 @@ class TestGolden001v2:
             "business_date": "2026-01-05",
             "purchase_order_action": "auto_create",
             "payment_method": "company",
+            "partner_id": s["sup_id"], "purpose": "resale",
             "items": [{"product_id": s["pid"], "quantity": QTY_BUY,
                        "unit_price": float(UNIT_COST), "tax_rate": float(VAT_RATE)}],
         }, headers=H)
@@ -142,6 +141,7 @@ class TestGolden001v2:
             "counterparty_name": "准则客户", "issue_date": "2026-01-10",
             "business_date": "2026-01-10",
             "sale_order_action": "auto_create",
+            "partner_id": s["cus_id"],
             "items": [{"product_id": s["pid"], "quantity": QTY_SELL,
                        "unit_price": float(UNIT_PRICE), "tax_rate": float(VAT_RATE)}],
         }, headers=H)

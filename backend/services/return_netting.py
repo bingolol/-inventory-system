@@ -1,8 +1,9 @@
 """订单有效退货净额（#477）：按可追溯的有效退货冲减原单总额。
 
-可追溯的有效退货只有两种来源：
+可追溯的订单冲减有三种来源：
 1. 已过账的退货单（SaleReturn / PurchaseReturn，total_with_tax_l1 即退货含税额）；
-2. 红字发票实物退货：ReturnAllocation.return_type=invoice 指向的红票，取其价税合计绝对值。
+2. 红字发票实物退货：ReturnAllocation.return_type=invoice 指向的红票，取其价税合计绝对值；
+3. 已记账红票折让：不应有实物退货分摊，须原蓝票、原订单和同账实际往来凭证证明。
 
 只有退货分摊记录、库存冲回流水，却找不到可追溯的退货单或红票时，
 退货金额无法核对：返回 needs_review=True，不按原单总额兜底。
@@ -16,6 +17,7 @@ import models
 from enums import InvoiceDirection
 from operation_result import EntityType
 from services.accounting_periods import get_ledger
+from services.red_invoice import posted_order_allowances
 from utils import Q2, end_of_day, to_decimal
 from utils.price import ROUND_HALF_UP
 
@@ -89,7 +91,9 @@ def effective_order_total(db, account_id: int, order, *, purchase: bool,
         ))
     reversal_moves = move_query.order_by(models.StockMove.id).all()
 
-    if not documents and not allocations and not reversal_moves:
+    allowances = posted_order_allowances(db, account_id, order, purchase=purchase, as_of=as_of)
+    allowance_ids = {source.invoice_id for source in allowances}
+    if not documents and not allocations and not reversal_moves and not allowances:
         return _result(gross, Decimal("0.00"), [], needs_review=False)
 
     reasons = []
@@ -116,6 +120,9 @@ def effective_order_total(db, account_id: int, order, *, purchase: bool,
             if alloc.return_id not in doc_ids:
                 reasons.append(f"退货分摊记录 #{alloc.id} 对应的退货单不存在")
         elif alloc.return_type == EntityType.INVOICE.value:
+            if alloc.return_id in allowance_ids:
+                reasons.append(f"折让红票 #{alloc.return_id} 不应含实物退货分摊，须核对")
+                continue
             if alloc.return_id in red_ids:
                 continue
             red_ids.add(alloc.return_id)
@@ -135,6 +142,12 @@ def effective_order_total(db, account_id: int, order, *, purchase: bool,
             returned += amount
         else:
             reasons.append(f"退货分摊记录 #{alloc.id} 来源类型无法识别")
+
+    for source in allowances:
+        if source.amount is None:
+            reasons.append(f"折让红票 {source.invoice_no} 缺唯一同账原单和实际往来凭证依据")
+        else:
+            returned += source.amount
 
     for move in reversal_moves:
         if move.cause_source_type == return_kind and move.cause_source_id in doc_ids:

@@ -53,3 +53,8 @@ class PersonalTransactionOut(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class PersonalTransactionCreateOut(PersonalTransactionOut):
+    """创建回执含真实原件归属；不改变历史列表及更新响应形状。"""
+    account_id: int

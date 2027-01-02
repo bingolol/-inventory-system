@@ -52,6 +52,15 @@ def confirmation_token(token):
         _confirm_token.reset(reset)
 
 
+def has_presented_confirmation_token() -> bool:
+    """Whether this SDK invocation presented a confirmation token.
+
+    This is only a routing fact, never proof of approval. The command's
+    existing confirmation gate remains the sole authority to consume it.
+    """
+    return bool(_confirm_token.get())
+
+
 def _open_session():
     """在调用时解析会话工厂，不在导入期绑定。
 
@@ -147,7 +156,10 @@ def run_commands(fn, *, preview=None) -> Any:
                 return fn(step)
             with db.begin_nested() as trial:
                 try:
-                    return preview(fn(step))
+                    from commands.impact_runtime import validate_preview_impact_frames
+                    result = preview(fn(step))
+                    validate_preview_impact_frames(db, trial)
+                    return result
                 finally:
                     trial.rollback()
     finally:

@@ -7,6 +7,7 @@ MCP 各自复制一份。
 
 删除额外进确认闸：行删掉之后，当时凭什么判「是小微」就再也查不回来了。
 """
+from services.qualification_facts import qualification_payload
 
 from dataclasses import field
 from typing import Any, Optional
@@ -59,31 +60,6 @@ def _yuan(value):
     return None if value is None else float(value)
 
 
-def _schema_payload(cmd: Command):
-    """命令 → 录入模型：取值域、值/单位成对、口径与季度匹配都由 schema 一处裁定。
-
-    schema 里的业务规则（BusinessError）原样穿透；pydantic 自身的格式/类型错误
-    统一翻译成 VALIDATION_ERROR，并把出错字段列出来，不让调用方猜。
-    """
-    from pydantic import ValidationError
-    from schemas.qualification import QualificationFactCreate, QualificationFactUpdate
-
-    model = (QualificationFactCreate if isinstance(cmd, CreateQualificationFact)
-             else QualificationFactUpdate)
-    try:
-        return model(**dict(cmd.changes or {}))
-    except ValidationError as error:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={
-                "details": "资格事实行参数不完整或格式有误，请按字段说明补齐",
-                "fields": [{"field": ".".join(str(part) for part in item["loc"]),
-                            "type": item["type"]} for item in error.errors()],
-            },
-            ai_instruction=(
-                "STOP_RETRYING. 按 fields 指出的字段补齐或改正；"
-                "资产金额与单位（元/万元）必须成对传入，年度口径不带季度。"),
-        ) from None
 
 
 # ── 校验步骤 ──
@@ -103,7 +79,7 @@ def _require_fields_known(cmd, db):
 
 
 def _require_fields_legal(cmd, db):
-    _schema_payload(cmd)
+    qualification_payload(cmd.changes, create=isinstance(cmd, CreateQualificationFact))
 
 
 def _require_account_exists(cmd, db):
@@ -120,7 +96,7 @@ def _require_open_qualification_fact(cmd,db):
         row=get_qualification_fact(db,cmd.account_id,cmd.fact_id)
         require_unsealed_qualification_period(db,cmd.account_id,row.caliber,row.year,row.quarter)
     if not isinstance(cmd,DeleteQualificationFact):
-        data=_schema_payload(cmd)
+        data=qualification_payload(cmd.changes, create=isinstance(cmd, CreateQualificationFact))
         require_unsealed_qualification_period(db,cmd.account_id,data.caliber,data.year,data.quarter)
 
 
@@ -159,7 +135,7 @@ class CreateQualificationFact(Command):
 @register(CreateQualificationFact)
 class CreateQualificationFactHandler(CommandHandler):
     def handle(self, cmd: CreateQualificationFact, db: Any) -> Any:
-        payload = _schema_payload(cmd)
+        payload = qualification_payload(cmd.changes, create=isinstance(cmd, CreateQualificationFact))
         row = create_qualification_fact(db, cmd.account_id, payload)
         return {
             "fact_id": row.id,
@@ -205,7 +181,7 @@ class UpdateQualificationFact(Command):
 @register(UpdateQualificationFact)
 class UpdateQualificationFactHandler(CommandHandler):
     def handle(self, cmd: UpdateQualificationFact, db: Any) -> Any:
-        payload = _schema_payload(cmd)
+        payload = qualification_payload(cmd.changes, create=isinstance(cmd, CreateQualificationFact))
         before = get_qualification_fact(db, cmd.account_id, cmd.fact_id)
         old_period = _period_text(before.year, before.quarter)
         old_values = {name: getattr(before, name) for name in _COMPARE_FIELDS}

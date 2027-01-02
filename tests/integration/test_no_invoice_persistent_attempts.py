@@ -59,14 +59,22 @@ def test_durable_reserve_execute_replay_ack_and_legitimate_second(
     initial = _obj(client.get(base, headers=headers))
     assert initial["attempt"] is None
     different = {**data, "notes": "并发另一窗口的草稿，不能覆盖"}
+    def reserve_raw(body):
+        return client.post(base, json=body, headers=headers)
     def reserve(body):
-        return _obj(client.post(base, json=body, headers=headers))
+        return _obj(reserve_raw(body))
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first, second = list(pool.map(reserve, (data, different)))
-    assert sorted((first["created"], second["created"])) == [False, True]
-    winner = first if first["created"] else second
+        responses = list(pool.map(reserve_raw, (data, different)))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    winner_index = next(i for i, response in enumerate(responses) if response.status_code == 200)
+    winner = responses[winner_index].json()
+    rejected = responses[1 - winner_index].json()["error"]
+    assert winner["created"] is True and rejected["code"] == "DUPLICATE_ENTRY"
     key = winner["attempt"]["attempt_id"]
-    assert second["attempt"]["attempt_id"] == first["attempt"]["attempt_id"]
+    assert rejected["data"]["attempt_id"] == key
+    winning_body = (data, different)[winner_index]
+    same = reserve(winning_body)
+    assert same["created"] is False and same["attempt"]["attempt_id"] == key
     assert _orders(db, entry, account.id) == []
     assert db.query(AccountMove).count() == 0
     assert "合成原凭据" not in str(winner)
@@ -90,7 +98,7 @@ def test_durable_reserve_execute_replay_ack_and_legitimate_second(
     assert new_read["state"] == "committed" and new_read["attempt_id"] == key
     assert len(_orders(db, entry, account.id)) == 1
     order = _orders(db, entry, account.id)[0]
-    assert order.notes == (data if first["created"] else different)["notes"]
+    assert order.notes == winning_body["notes"]
     assert order.idempotency_key == reserved_key
     stored = db.get(PendingNoInvoiceAttempt, key)
     assert stored.request_json is None
@@ -196,12 +204,16 @@ def test_empty_ledger_with_unresolved_attempt_cannot_be_deleted(client, db, fres
     assert _orders(db, "sales", created["id"]) == []
     _obj(client.delete(f"/api/sales/no-invoice/attempt/{attempt}", headers=target,
                        params={"disposition": "discard_not_recorded"}))
-    _obj(client.request("DELETE", f"/api/accounts/{created['id']}", headers=scope, json=retirement))
-    assert client.get("/api/sales/no-invoice/attempt", headers=target).status_code == 409
+    # Discarding the draft does not erase the actual audited control history.
+    after_discard = client.request("DELETE", f"/api/accounts/{created['id']}", headers=scope, json=retirement)
+    assert after_discard.status_code == 409, after_discard.text
+    assert after_discard.json()["error"]["code"] == "ACCOUNT_HAS_BUSINESS_DATA"
+    assert db.get(models.Account, created["id"]).lifecycle_state == "active"
+    assert _obj(client.get("/api/sales/no-invoice/attempt", headers=target))["attempt"] is None
 
 
 def test_missing_instance_or_copied_workspace_cannot_recover_old_attempt(client, db, fresh_tables, monkeypatch):
-    from routers import no_invoice_attempts
+    import ledger_authority
     from instance_identity import get_runtime_identity
 
     account, headers, data = _setup(client, db, "sales")
@@ -213,7 +225,7 @@ def test_missing_instance_or_copied_workspace_cannot_recover_old_attempt(client,
     assert attempt not in response.text
     # A same-generation DB copy must not claim another physical workspace's unresolved original.
     with monkeypatch.context() as m:
-        m.setattr(no_invoice_attempts, "get_runtime_identity",
+        m.setattr(ledger_authority, "get_runtime_identity",
                   lambda: {**get_runtime_identity(), "workspace_id": "copied-isolated-workspace"})
         for call in (lambda: client.get(base, headers=headers),
                      lambda: client.post(base, headers=headers, json=data)):

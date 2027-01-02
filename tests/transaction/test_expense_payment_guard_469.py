@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from commands.bank_commands import CreateBankAccount, CreateBankTransaction
 from commands.base import dispatch

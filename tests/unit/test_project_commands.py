@@ -18,11 +18,13 @@ from account_codes import (
     ACCOUNTS_PAYABLE,
     IIT_PAYABLE,
     INVENTORY_GOODS,
+    OTHER_PAYABLES,
     PAYROLL_PAYABLE,
     PRODUCTION_COST,
     RAW_MATERIALS,
 )
 from commands.base import dispatch
+from commands.personal_advance_commands import CreatePersonalAdvance
 from commands.project_commands import CreateProjectCostEntry, CreateProjectIssue
 from engine_inventory import InventoryEngine
 from enums import (
@@ -45,7 +47,9 @@ from models import (
 from models_facts import BusinessFactRecord
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
+from schemas.personal_advance import PersonalAdvanceCreate
 from schemas.project import ProjectCostEntryCreate, ProjectIssueCreate
+from services.general_ledger_identity import get_existing_ledger_id
 from tests.factories import ensure_default_account, make_order_no, make_product
 
 
@@ -91,7 +95,7 @@ def _make_stock(db, quantity=10, unit_price=Decimal("10"),
     db.flush()
     InventoryEngine(db).inbound(
         1, product.id, quantity, unit_price, "purchase", 101,
-        move_date=datetime(2026, 6, 1),
+        operator="fixture-stock", move_date=datetime(2026, 6, 1),
     )
     return product
 
@@ -215,9 +219,9 @@ def test_repeated_outbound_same_source_does_not_double_deduct(db):
     engine = InventoryEngine(db)
 
     first = engine.outbound(1, product.id, 2, EntityType.PROJECT_ISSUE.value, 777,
-                            move_date=datetime(2026, 6, 8))
+                            operator="fixture-stock", move_date=datetime(2026, 6, 8))
     second = engine.outbound(1, product.id, 2, EntityType.PROJECT_ISSUE.value, 777,
-                             move_date=datetime(2026, 6, 8))
+                             operator="fixture-stock", move_date=datetime(2026, 6, 8))
 
     assert first == second == Decimal("10")
     assert db.query(StockMove).filter(
@@ -233,7 +237,7 @@ def test_issue_without_purchase_classification_raises_truth_source_missing(db):
     product = make_product(db, 1)
     InventoryEngine(db).inbound(
         1, product.id, 1, Decimal("10"), "purchase", 901,
-        move_date=datetime(2026, 6, 1))
+        operator="fixture-stock", move_date=datetime(2026, 6, 1))
     project = _make_project(db)
     db.commit()
 
@@ -360,20 +364,56 @@ def test_repeated_source_returns_collected_error_without_double_posting(db):
     project = _make_project(db)
     db.commit()
 
-    first = _collect(db, project,
-                     source_type=EntityType.PAYMENT.value, source_id=1)
+    # The former fixture invented PAYMENT#1: a payment is not an authorized
+    # source for a fresh cost posting. Preserve that case as a negative.
+    initial_moves = db.query(AccountMove).count()
+    with pytest.raises(BusinessError) as unsupported:
+        _collect(db, project, source_type=EntityType.PAYMENT.value, source_id=1)
+    assert unsupported.value.code == ErrorCode.DATA_INTEGRITY_ERROR
+    db.rollback()
+    assert db.query(ProjectCostEntry).count() == 0
+    assert db.query(AccountMove).count() == initial_moves
+
+    # A real external installation outlay is instead recorded by the formal
+    # owner-advance command. Project collection references the exact existing
+    # 4001/2241 voucher, never posts a new expense or a second payable.
+    amount = Decimal("1500.00")
+    day = date(2026, 6, 10)
+    advance = dispatch(CreatePersonalAdvance(account_id=1, operator="user",
+        data=PersonalAdvanceCreate(advancer_name="合成实际垫付人", amount=amount,
+            advance_date=day, debit_account_code=PRODUCTION_COST,
+            description="合成项目外包安装个人实际垫付")), db)
+    advance_id = advance["entity_id"]
+    voucher, debits, credits = _voucher_rows(db, EntityType.PERSONAL_ADVANCE.value, advance_id)
+    assert voucher.ledger_id == get_existing_ledger_id(db, 1)
+    assert voucher.date_l1 == day and voucher.state == "posted" and not voucher.is_reversal
+    assert debits == {PRODUCTION_COST: amount}
+    assert credits == {OTHER_PAYABLES: amount}
+    voucher_id = voucher.id
+    moves_after_advance = db.query(AccountMove).count()
+
+    first = _collect(db, project, channel=None, personal_advance_id=advance_id,
+                     amount=amount, entry_date=day)
     db.commit()
+    entry = db.query(ProjectCostEntry).one()
+    assert entry.id == first["entity_id"] and entry.project_id == project.id
+    assert entry.amount_l1 == amount and entry.voucher_ref == voucher_id
+    assert (entry.source_type, entry.source_id) == (EntityType.PERSONAL_ADVANCE.value, advance_id)
+    assert db.query(AccountMove).count() == moves_after_advance
 
     with pytest.raises(BusinessError) as exc:
-        _collect(db, project,
-                 source_type=EntityType.PAYMENT.value, source_id=1)
-
+        _collect(db, project, channel=None, personal_advance_id=advance_id,
+                 amount=amount, entry_date=day)
     assert exc.value.code == ErrorCode.PROJECT_COST_SOURCE_COLLECTED
     assert f"#{first['entity_id']}" in exc.value.message
     db.rollback()
     assert db.query(ProjectCostEntry).count() == 1
     assert db.query(AccountMove).filter_by(
-        source_type=EntityType.PROJECT_COST_ENTRY.value).count() == 1
+        source_type=EntityType.PROJECT_COST_ENTRY.value).count() == 0
+    assert db.query(AccountMove).count() == moves_after_advance == initial_moves + 1
+    actual, actual_debits, actual_credits = _voucher_rows(db, EntityType.PERSONAL_ADVANCE.value, advance_id)
+    assert actual.id == voucher_id and actual.date_l1 == day
+    assert actual_debits == debits and actual_credits == credits
 
 
 # ── #165 幂等键：HTTP/命令重发不产生第二张归集行、第二次出库、第二次过账 ──

@@ -5,7 +5,7 @@
     <el-alert v-if="loading" title="正在读取服务器保存的退货原次" type="info" :closable="false"/>
     <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon/>
     <template v-if="attempt">
-      <el-alert v-if="!unknown && attempt.scope_state==='lifecycle_changed'" title="账套已停用后重新启用。请核对原单，旧批准已失效，不能再次执行。" type="warning" :closable="false"/>
+      <el-alert v-if="!unknown && isResolutionOnlyAttempt(attempt)" :title="resolutionOnlyMessage(attempt)" type="warning" :closable="false"/>
       <el-alert v-if="unknown" title="原次需要核实；当前无法证明授权或执行结果，只可重新查询。" type="warning" :closable="false"/>
       <template v-else-if="attempt.state==='committed' && receipt">
         <h3>已登记原退货单 {{ receipt.return_no || '#'+receipt.return_id }}</h3>
@@ -20,7 +20,7 @@
         <ul><li v-for="item in attempt.review.items" :key="item.product_id">{{ item.product_name || productName(item.product_id,reviewOrder) }}；退货数量 {{item.quantity}}<span v-if="item.original_quantity!=null">，原数量 {{item.original_quantity}}（非当前可退量）</span></li></ul>
         <p v-if="attempt.review.red_invoice_id">原次明确关联红字发票 #{{attempt.review.red_invoice_id}}</p>
         <p>退货原因：{{attempt.review.reason || (attempt.review.has_reason?'服务器保留原次真实原因':'未填写')}}</p>
-        <p v-if="attempt.requires_reauthorization || attempt.scope_state==='session_changed'">登录或授权已变化，请重新确认上面的原次事实。仅沿用原次身份，不产生新退货。</p>
+        <p v-if="!isResolutionOnlyAttempt(attempt) && (attempt.requires_reauthorization || attempt.scope_state==='session_changed')">登录或授权已变化，请重新确认上面的原次事实。仅沿用原次身份，不产生新退货。</p>
       </template>
     </template>
     <template v-else-if="ready && order">
@@ -48,7 +48,7 @@
       <el-button v-if="!attempt&&order" type="primary" :loading="busy" :disabled="!canSubmit" @click="prepare">核对并登记实际退货</el-button>
       <template v-if="attempt&&!unknown">
         <el-button v-if="attempt.state==='reserved'" type="warning" :disabled="busy||!scope?.writable||!attempt.review" @click="finish('discard_not_recorded')">放弃确认未入账的原次</el-button>
-        <el-button v-if="attempt.state==='reserved' && attempt.scope_state!=='lifecycle_changed'" type="primary" :loading="busy" :disabled="!scope?.writable||!attempt.review" @click="retry">核对或重试原次</el-button>
+        <el-button v-if="attempt.state==='reserved' && !isResolutionOnlyAttempt(attempt)" type="primary" :loading="busy" :disabled="!scope?.writable||!attempt.review" @click="retry">核对或重试原次</el-button>
         <el-button v-if="attempt.state==='committed'&&receipt" type="primary" :loading="busy" :disabled="!scope?.writable" @click="finish('acknowledge_recorded')">已核对原退货，结束本次</el-button>
       </template>
     </template>
@@ -62,12 +62,14 @@ import orders from '../api/orders'
 import invoices from '../api/invoices'
 import attempts from '../api/businessAttempts'
 import {createLedgerScope} from '../utils/ledgerScope'
-import {attemptReviewParameters, canResolveAttempt} from '../utils/attemptReview'
+import {attemptReviewParameters,canResolveAttempt,isResolutionOnlyAttempt,resolutionOnlyMessage} from '../utils/attemptReview'
 import FlowGuidance from './FlowGuidance.vue'
 import {formatMoney} from '../utils/format'
+import {useEnumsStore} from '../stores/enums'
+import {decodeEnumDomain} from '../composables/readResource'
 const props=defineProps({visible:Boolean,orderType:{type:String,required:true},orderId:{type:Number,default:null}})
 const emit=defineEmits(['update:visible','saved'])
-const authority=createLedgerScope(),scope=ref(null)
+const authority=createLedgerScope(),scope=ref(null),enums=useEnumsStore()
 const sale=computed(()=>props.orderType==='sale'),entry=computed(()=>sale.value?'sale_return':'purchase_return')
 const ready=ref(false),loading=ref(false),busy=ref(false),error=ref(''),attempt=ref(null),order=ref(null),reviewOrder=ref(null)
 const itemGroups=ref([]),date=ref(''),reason=ref(''),redId=ref(null),redVerified=ref(null)
@@ -126,21 +128,38 @@ async function reload(reset=false){
 watch([()=>props.visible,()=>props.orderId,()=>props.orderType],()=>{generation++;if(props.visible)reload(true)},{immediate:true})
 watch(authority.key,()=>{generation++;attempt.value=null;order.value=null;reviewOrder.value=null;ready.value=false;scope.value=null;emit('update:visible',false)},{flush:'sync'})
 watch(redId,()=>{redVerified.value=null})
+async function readReturnOriginal(id,snapshot,saleLink,orderId){
+ const original=await invoices.getInvoice(id,snapshot.api)
+ if(original?.id!==id||original.is_red_invoice!==false||original.related_order_type!==saleLink||original.related_order_id!==orderId)
+   throw new Error('红票原蓝票与本原销售单未核实为同一来源')
+ return original
+}
 async function readRed(){
  const snapshot=scope.value,id=redId.value,run=generation
  if(!same(snapshot,run)||!sale.value||!Number.isInteger(id)||busy.value)return
  busy.value=true;redVerified.value=null
  try{
+  // The source link is the business entity type, not the UI order-kind tab.
+  // Check the actual server vocabulary; do not use a position or infer a type.
+  await enums.fetchEnums(true)
+  if(!same(snapshot,run)||redId.value!==id)return
+  const {values}=decodeEnumDomain(enums.enums,'invoice_link_order_types')
+  const saleLink=values.find(value=>value==='sale_order')
+  if(!enums.loaded||enums.loadedAccountId!==snapshot.key||!saleLink)throw new Error('销售原单关系类型未核实')
+  const {values:reviewStatuses}=decodeEnumDomain(enums.enums,'invoice_review_status')
   const red=await invoices.getInvoice(id,snapshot.api)
   if(!same(snapshot,run)||redId.value!==id)return
-  if(red?.id!==id||red.is_red_invoice!==true||red.change_type!=='return'||red.booked_date||red.review_status==='pending'||!Number.isInteger(red.related_original_invoice_id))
+  // NULL is the explicit legacy review fact, not missing data. A known
+  // pending (or newly added but not resolved) status cannot authorize a return.
+  const review=red?.review_status
+  const reviewAllowsReturn=review===null||(reviewStatuses.includes(review)&&
+    (review==='not_required'||review==='confirmed'))
+  if(red?.id!==id||red.is_red_invoice!==true||red.change_type!=='return'||red.booked_date!==null||!reviewAllowsReturn||!Number.isInteger(red.related_original_invoice_id)||red.related_original_invoice_id<=0)
     throw new Error('不是可核实的未入账实际退货红票')
-  const original=await invoices.getInvoice(red.related_original_invoice_id,snapshot.api)
+  await readReturnOriginal(red.related_original_invoice_id,snapshot,saleLink,order.value?.id)
   if(!same(snapshot,run)||redId.value!==id)return
-  if(original?.id!==red.related_original_invoice_id||original.is_red_invoice!==false||original.related_order_type!=='sale'||original.related_order_id!==order.value?.id)
-    throw new Error('红票原蓝票与本原销售单未核实为同一来源')
   redVerified.value=red
- }catch(e){if(same(snapshot,run))error.value=e?.response?.data?.error?.message||e.message||'红票来源待核'}
+ }catch(e){if(same(snapshot,run)&&redId.value===id)error.value=e?.response?.data?.error?.message||e.message||'红票来源待核'}
  finally{if(alive)busy.value=false}
 }
 function summary(a){
@@ -190,7 +209,7 @@ async function execute(snapshot,run,a,params){
 }
 async function retry(){
  const snapshot=scope.value,run=generation,a=attempt.value
- if(!same(snapshot,run)||!snapshot.writable||busy.value||unknown.value||a?.state!=='reserved'||a.scope_state==='lifecycle_changed')return
+ if(!same(snapshot,run)||!snapshot.writable||busy.value||unknown.value||a?.state!=='reserved'||isResolutionOnlyAttempt(a))return
  const params=await attemptReviewParameters(a,()=>same(snapshot,run)&&attempt.value===a,summary(a),'重新核对退货原次')
  if(params===null||!same(snapshot,run)||busy.value||attempt.value!==a)return
  busy.value=true

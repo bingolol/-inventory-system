@@ -8,12 +8,14 @@ from account_dep import get_account_id
 from database import get_db
 from image_utils import MAX_SIZE
 from services import attachments
+from schemas.attachment import ImageAttachmentDescriptor, ImageAttachmentListOut
+from schemas.action_receipts import ImageRetirementOut
 
 
 router = APIRouter()
 
 
-@router.post("/api/upload/image")
+@router.post("/api/upload/image", response_model=ImageAttachmentDescriptor)
 async def upload_image(file: UploadFile = File(...), business_type: str = Form(...),
                        record_id: int = Form(...), account_id: int = Depends(get_account_id),
                        db: Session = Depends(get_db)):
@@ -29,12 +31,12 @@ async def replace_image(file: UploadFile = File(...), business_type: str = Form(
         mime_type=file.content_type, content=await file.read(MAX_SIZE + 1), replace_url=old_image_url)
 
 
-@router.delete("/api/upload/image")
+@router.delete("/api/upload/image", response_model=ImageRetirementOut)
 def delete_image(image_url: str, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     return attachments.retire_image(db, account_id, image_url)
 
 
-@router.get("/api/attachments/images")
+@router.get("/api/attachments/images", response_model=ImageAttachmentListOut)
 def list_images(business_type: str, record_id: int, account_id: int = Depends(get_account_id),
                 db: Session = Depends(get_db)):
     return attachments.list_images(db, account_id, business_type, record_id)
@@ -45,7 +47,7 @@ class BindAttachment(BaseModel):
     record_id: int = Field(gt=0)
 
 
-@router.post("/api/attachments/images/{image_id}/bind")
+@router.post("/api/attachments/images/{image_id}/bind", response_model=ImageAttachmentDescriptor)
 def bind_image(image_id: str, body: BindAttachment, account_id: int = Depends(get_account_id),
                db: Session = Depends(get_db)):
     return attachments.bind_image(db, account_id, image_id, body.business_type, body.record_id)

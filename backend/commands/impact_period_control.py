@@ -4,13 +4,13 @@ from dataclasses import replace
 from decimal import Decimal
 from commands.impact_contract import (ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,ObservedWrite,Operation,
     PeriodTransition,ResultProof,RowRef,WritePermit,WriteRole)
-from commands.impact_bank import _bank_journal_permits,observe_bank_posting
+from commands.impact_journal import journal_layout_permits, observe_journal_posting
 from domain.pre_commit_scope import IMPACT_FRAME_KEY,IMPACT_FRAMES_KEY
 from errors import BusinessError,ErrorCode
 from models import OperationLog,IntangibleAsset
 from models_finance import AccountPeriod,AccountMove,AccountMoveLine
 from operation_result import EntityType
-from services.accounting_periods import (get_period_row,is_period_closed,prepare_reopen_targets,force_review,effective_close_moves)
+from services.accounting_periods import (get_period_row,is_period_closed,prepare_reopen_targets,read_close_originals,force_review,effective_close_moves)
 from services.period_voucher_source import (PERIOD_POST_SOURCES,require_period_row,require_period_voucher_source,invalid)
 from utils.period import period_bounds,next_month_start,period_end_date
 
@@ -65,7 +65,7 @@ def _month_resolve(cmd,db,scope):
     if closed and not cmd.force:
         move=None
         if row is None:
-            _ledger,_row,moves=prepare_reopen_targets(db,scope.account_id,cmd.period,include_monthly_exemption=False)
+            _ledger,_row,moves=read_close_originals(db,scope.account_id,cmd.period,include_monthly_exemption=False)
             # Period-close is the precise primary state evidence; in an old
             # December containing only a verified year-close use that source.
             move=next((m for m in moves if m.source_type==EntityType.PERIOD_CLOSE.value),None)
@@ -86,7 +86,9 @@ def _month_resolve(cmd,db,scope):
         if (not closed or not review['can_force'] or not cmd.reason or not cmd.reason.strip()
                 or cmd.expected_close_move_ids is None or sorted(cmd.expected_close_move_ids)!=sorted(review['original_move_ids'])
                 or cmd.expected_period_id!=review['account_period_id']):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':review.get('reason') or
+            raise BusinessError(code=(ErrorCode.PERIOD_REOPEN_DEPENDENCY
+                if review['reason_code']==ErrorCode.PERIOD_REOPEN_DEPENDENCY.value else ErrorCode.VALIDATION_ERROR),
+                data={'details':review.get('reason') or
                 '强制重算须明确用户原因、当前真实期间ID及全部原有效结转ID；状态变化则重新核对',
                 'force_review':review})
         cmd._month_force_ids=tuple(review['original_move_ids'])
@@ -302,7 +304,7 @@ def _observe_unwritten(db,records,scope):
 
 
 def _voucher_resolve(cmd,db,scope):
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     name=type(cmd).__name__;original=None
     if name=='ReverseMonthEndVoucher':
         parent=_require_parent(cmd,db,scope,{'ReopenPeriod','ReopenPeriodForRecalculation'})
@@ -325,12 +327,12 @@ def _voucher_resolve(cmd,db,scope):
     if row.state!='open':raise invalid('期间派生凭证只在正式同账开放状态执行')
     day=row.date_end;period_ref=RowRef(PERIOD,row.id)
     require_period_voucher_source(db,scope.gl_ledger_id,kind,source['source_id'],row.id,day,original_id=original.id if original else None)
-    engine=JournalEngine(db)
-    layout,_,_=engine._build(financial_type,{'original_move_id':original.id} if original is not None else source)
-    expected_lines=Counter((engine._get_leaf_account_id(scope.gl_ledger_id,line['account_code']),
+    engine=JournalLayoutBuilder(db)
+    layout,_,_=engine.build(financial_type,{'original_move_id':original.id} if original is not None else source)
+    expected_lines=Counter((engine.account_id(scope.gl_ledger_id,line['account_code']),
         line.get('partner_id'),line.get('partner_type'),Decimal(str(line.get('debit') or 0)),Decimal(str(line.get('credit') or 0))) for line in layout)
     permits=[]
-    for permit in _bank_journal_permits(db,scope,day,financial_type=financial_type,source_type=kind,
+    for permit in journal_layout_permits(db,scope,day,financial_type=financial_type,source_type=kind,
                                         source_slot='period',source_payload=source,original=original):
         if permit.table==MOVE and permit.operation is Operation.INSERT:
             permit=replace(permit,relation_refs=permit.relation_refs|frozenset({period_ref}),
@@ -367,7 +369,7 @@ def _period_voucher_ref(db,scope,facts,move):
 
 
 def _voucher_observe(db,records,scope):
-    return observe_bank_posting(db,records,scope,source_resolvers={kind:_period_voucher_ref for kind in PERIOD_POST_SOURCES},
+    return observe_journal_posting(db,records,scope,source_models={},source_resolvers={kind:_period_voucher_ref for kind in PERIOD_POST_SOURCES},
                                  audit_targets={'period_voucher':MOVE})
 
 

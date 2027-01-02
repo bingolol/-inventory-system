@@ -14,10 +14,11 @@ from enums import OrderCancelCashHandling, OrderStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from events import emit
 from lineage import reads, writes
-from services.order_cancel_guard import apply_order_cancel_cash
 
-from ._intake import OrderIntake, SaleIntakeAdapter, PurchaseIntakeAdapter
+from ._cash_cancel import apply_order_cancel_cash
+from services.order_intake import SALE_INTAKE, PURCHASE_INTAKE
 from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder
+
 
 
 def require_order_draft(db, order):
@@ -41,8 +42,8 @@ class OrderLifecycle:
     调用方负责 commit/rollback 边界。
     """
 
-    _sale_intake = OrderIntake(SaleIntakeAdapter())
-    _purchase_intake = OrderIntake(PurchaseIntakeAdapter())
+    _sale_intake = SALE_INTAKE
+    _purchase_intake = PURCHASE_INTAKE
 
     # ═══════════════════════════════════════════════════════════
     # 销售单创建
@@ -74,7 +75,6 @@ class OrderLifecycle:
         tax_amount: Any = None,
         notes: str = "",
         image_url: str = "",
-        payment_status: str = "unpaid",
         order_no: str = None,
         auto_generated_from: str = None,
         source_invoice_id: int = None,
@@ -83,6 +83,8 @@ class OrderLifecycle:
         source_type: str = None,
         idempotency_key: str = None,
         evidence: str = None,
+        *,
+        payment_status: str,
     ) -> models.SaleOrder:
         """创建销售单并触发库存出库、销售凭证生成事件。
 
@@ -110,8 +112,13 @@ class OrderLifecycle:
         account_id = order.account_id
         intake = OrderLifecycle._sale_intake
         intake.validate_lines(db, account_id, lines)
-        order.items.clear()
+        # Explicitly enlist each actual old row before the flush observer.
+        # Relationship delete-orphan alone schedules the physical DELETE too
+        # late for its pre-flush identity/count proof.
+        for old_item in tuple(order.items):
+            db.delete(old_item)
         db.flush()
+        db.expire(order, ["items"])
         intake.save_lines(db, account_id, order, lines, tax)
         # 通过外键写入的行要重新加载，库存与凭证必须使用本次保存的明细。
         db.expire(order, ["items"])
@@ -147,8 +154,6 @@ class OrderLifecycle:
         tax_amount: Any = None,
         notes: str = "",
         image_url: str = "",
-        payment_method: str = "company",
-        payment_status: str = "unpaid",
         order_no: str = None,
         auto_generated_from: str = None,
         source_invoice_id: int = None,
@@ -158,6 +163,9 @@ class OrderLifecycle:
         source_type: str = None,
         evidence: str = None,
         idempotency_key: str = None,
+        *,
+        payment_method: str,
+        payment_status: str,
     ) -> models.PurchaseOrder:
         """创建采购单并触发库存入库、采购凭证生成事件。
 
@@ -383,6 +391,9 @@ class OrderLifecycle:
         label = intake.adapter.order_type_label
         business_date = getattr(order, intake.adapter.date_field)
         old_status = order.status
+        # The draft/suspension is still unposted here. Recheck the same original
+        # classification before any status, inventory or journal mutation.
+        intake.validate_saved_classification(db, account_id, order)
         if order_type == "sale":
             from domain.sale_order import SaleOrderDomain
             domain = SaleOrderDomain.from_orm(order)

@@ -3,7 +3,7 @@
 三张清单，都是「尚未迁移」的白名单；`commands.contract.assert_declared` 在注册期
 与派发期都会查它们，`tests/invariants/test_command_contract_378.py` 把住棘轮：
 
-- `LEGACY_COMMANDS`：完全没有声明单的命令（连 validation/audit 豁免都没写）。
+- `LEGACY_COMMANDS`：已收口为零的历史台账，只供棘轮追踪；不再参与注册与派发放行。
 - `VALIDATION_IN_HANDLER`：已交声明单、但校验仍留在 handler 或它调用的领域服务里，
   未拆成声明单上的有序步骤。
 - `AUDIT_IN_HANDLER`：已交声明单、但审计仍在 handler 内直写 `log_op`。

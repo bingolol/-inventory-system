@@ -1,13 +1,14 @@
 """Voucher-only repair is restricted to a verified already-reversed bank source."""
 from datetime import datetime
-from commands.impact_bank import _bank_journal_permits, observe_bank_posting
+from enums import AccountMoveState
+from commands.impact_journal import journal_layout_permits, observe_journal_posting
 from commands.impact_cash_reverse import reversal_settlement_permits, observe_reversal_settlement
 from commands.impact_contract import ImpactDecl,ImpactKind,ImpactPlan,ImpactViolation,Operation,ResultProof,RowRef,WritePermit,WriteRole
 from errors import BusinessError,ErrorCode
 from models import BankTransaction,Receipt,Payment
 from models_finance import AccountMove,AccountMoveLine,LedgerAccount
 from services.accounting_periods import get_ledger
-from services.bank_source import require_bank_voucher_reversal_evidence
+from services.bank_reversal_evidence import require_bank_voucher_reversal_evidence
 from account_codes import BANK_DEPOSITS
 
 MODELS={"bank_entry":(BankTransaction,"bank_transactions"),"receipt":(Receipt,"receipts"),"payment":(Payment,"payments")}
@@ -23,7 +24,7 @@ def original_repair_source(cmd,db):
     model,table=MODELS[cmd.source_type]
     source=db.query(model).filter_by(account_id=cmd.account_id,id=cmd.source_id).first()
     if not ledger or not source:_reject()
-    originals=db.query(AccountMove).filter_by(ledger_id=ledger.id,source_type=cmd.source_type,source_id=source.id,state="posted",is_reversal=False).all()
+    originals=db.query(AccountMove).filter_by(ledger_id=ledger.id,source_type=cmd.source_type,source_id=source.id,state=AccountMoveState.POSTED,is_reversal=False).all()
     if not originals:_reject()
     reversals=db.query(AccountMove).filter(AccountMove.ledger_id==ledger.id,AccountMove.state=="posted",AccountMove.reversed_entry_id.in_([row.id for row in originals])).all()
     active=[row for row in originals if row.id not in {m.reversed_entry_id for m in reversals}]
@@ -42,7 +43,7 @@ def original_repair_source(cmd,db):
 def _plan(cmd,db,scope):
     source,table,original,day=original_repair_source(cmd,db)
     root=RowRef(table,source.id)
-    permits=list(_bank_journal_permits(db,scope,day,original=original,source_type=cmd.source_type,source_slot="source"))
+    permits=list(journal_layout_permits(db,scope,day,original=original,source_type=cmd.source_type,source_slot="source"))
     permits.extend(reversal_settlement_permits(db,scope,original))
     permits.append(WritePermit("original_repair_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,
         relation_refs=frozenset({root}),relation_slots=("source",),min_count=1,max_count=1))
@@ -67,7 +68,7 @@ def _observe(db,records,scope):
     if not original or voucher.source_type not in MODELS:
         return (), (ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",detail="original repair unknown"),)
     shared=tuple(r for r in records if r.get("table")!="account_partial_reconciles" and not(r.get("table")=="account_move_lines" and r.get("operation")=="update"))
-    writes,errors=observe_bank_posting(db,shared,scope,source_models=MODELS,audit_targets={k:v[1] for k,v in MODELS.items()})
+    writes,errors=observe_journal_posting(db,shared,scope,source_models=MODELS,audit_targets={k:v[1] for k,v in MODELS.items()})
     sw,se,_=observe_reversal_settlement(db,records,scope,original,voucher)
     return (*writes,*sw),(*errors,*se)
 

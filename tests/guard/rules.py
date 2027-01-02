@@ -1134,12 +1134,11 @@ def _g40_money_truth_field(node: ast.AST) -> str | None:
 # 形状必须写清：同一个键在 `.get` 与默认参数两条分支上的判定是分开的，
 # 只登记 `.get` 形态而实际长在函数签名里，等于什么都没登记。
 #
-# 键集口径（本票只登记差异，不统一）：`.get` 分支用 _g40_business_keys()（392 键），
-# 关键字实参/函数默认参数两条分支用 _g40_model_truth_roots()（111 个 `_lN` 词根）。
-# 不统一的理由：统一后关键字实参/默认参数两档会新增 44 处命中（payment_method/
-# payment_status/transaction_type/scope 一族），属业务修复（#241/#242 的修复面），
-# 超出本票「不改业务代码」的边界；差异本身登记在 _G40_KEY_SET_GAP 里，由
-# scripts/audit_business_value_defaults.py 逐条枚举，两套键集一旦统一该登记自动变红。
+# 业务键统一从模型全部列的词根派生；三个入口共同使用同一个键判据。
+# true ORM selection is an explicit condition, not a guessed write value; only
+# a statically proved actual Session, mapped source and exact field qualify.
+# The historic #244 discrepancy is now enforced by detector behavior and
+# the audit, not by an expiring permission to omit a group of business keys.
 @dataclass(frozen=True)
 class SanctionEntry:
     """G-40 判据豁免登记：形状 + 理由 + 判据来源 + 票号 + 到期日，五样缺一即红。"""
@@ -1183,34 +1182,17 @@ _G54_SANCTION_SHAPES = frozenset({
     "money_field_or_zero", "money_key_zero_default", "column_default_zero",
 })
 _G40_SANCTION_EXPIRES = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-# 条目数上限：棘轮。存量真实减少时同轮下调；新增豁免必须先把上限抬高——那一步会被
-# 评审看见（"先扩再挂"在本仓被票面禁止）。当前 1 条：建账初始纳税人身份
-# （crud/base.py 的默认参数，无专票承接，键集统一后并入 #241/#242 的修复面）。
-_G40_SANCTION_RATCHET_MAX = 1
+# 条目数上限：棘轮。存量真实减少时同轮下调；新增豁免必须先把上限抬高。
+# 原 crud/base.py 的建账纳税身份缺省已改为必填，并在写入前校验；该欠账真实清零。
+_G40_SANCTION_RATCHET_MAX = 0
 
 _S2_9 = "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」"
 
-_G40_DEFAULT_SANCTIONS: tuple[SanctionEntry, ...] = (
-    SanctionEntry(
-        "backend/crud/base.py", "taxpayer_type", "default_parameter", "#244",
-        "新建账套的初始纳税人身份：建账时还没有身份记录，小规模是准则默认档，"
-        "main.py 建账端点显式传 body.taxpayer_type 覆盖。无专票承接，键集统一后并入 "
-        "#241/#242 的修复面——本票只登记形状（它是默认参数形态，不是 .get 形态）",
-        _S2_9, "2026-12-31"),
-)
+_G40_DEFAULT_SANCTIONS: tuple[SanctionEntry, ...] = ()
 
-# 键集口径差异登记（#244）：两套「什么算业务字段」的判定今天不统一，本票不统一它，
-# 但要求这个差异可枚举、会过期、统一后自动变红。
-# 查得回 = 两套键集仍然不同；哪天 _g40_business_keys() == _g40_model_truth_roots()[0]，
-# 这条登记就失去意义，g40_sanction_problems 要求删除它。
-_G40_KEY_SET_GAP: tuple[SanctionEntry, ...] = (
-    SanctionEntry(
-        "*", "*", "key_set_divergence", "#244",
-        "键集统一属业务修复票（#241/#242 落地后另评）：统一后关键字实参/默认参数两档新增 "
-        "44 处命中，本票只保证差异可枚举、可计数、会过期",
-        "docs/架构/单一真相源原则.md §2.9；scripts/audit_business_value_defaults.py --stats",
-        "2026-12-31"),
-)
+# #244 已收敛：不允许再登记第二套业务键的欠账。历史登记若被恢复，
+# 自过期/已收敛检查仍会报红（合成变异测试保留原2026-12-31边界）。
+_G40_KEY_SET_GAP: tuple[SanctionEntry, ...] = ()
 _G40_ACCOUNT_KEY_SUFFIX = "_account_code"
 # F3 只看写入链路；展示/提示词/中间件/路由参数解析不扫（位置判据，见 §2.9）
 _G40_WRITE_PATH_PREFIXES = (
@@ -1277,31 +1259,46 @@ def _g40_zero_amount_default(node: ast.AST) -> bool:
 
 @lru_cache(maxsize=None)
 def _g40_business_keys() -> frozenset[str]:
-    """从 backend/models*.py 的列名派生「业务字段键」集合（去掉 _l1–_l4 后缀）。
+    """One source of model-column roots for all business value entrances.
 
-    键集不手抄：新增业务字段自动进入判据；`*_account_code` 视作业务键
-    （科目是业务语义值，模型里可能只在分录行出现）。
+    The same actual declarative model/column index also proves filter roles;
+    the audit needs only source declarations, not a live application or DB.
     """
-    backend = Path(__file__).resolve().parents[2] / "backend"
-    keys: set[str] = set()
-    for model_file in sorted(backend.glob("models*.py")):
-        tree = ast.parse(model_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                continue
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if not isinstance(target, ast.Name) or node.value is None:
-                    continue
-                calls = [n for n in ast.walk(node.value) if isinstance(n, ast.Call)]
-                if not any(getattr(c.func, "attr", None) in ("Column", "mapped_column")
-                           or getattr(c.func, "id", None) in ("Column", "mapped_column")
-                           for c in calls):
-                    continue
-                name = _G40_TRUTH_SUFFIX.sub("", target.id)
-                keys.add(name)
-    keys.add("account_code")
-    return frozenset(keys)
+    from tests.guard.g40_query_roles import model_columns
+
+    _, columns = model_columns(Path(__file__).resolve().parents[2] / "backend")
+    return frozenset({_G40_TRUTH_SUFFIX.sub("", name)
+                      for names in columns.values() for name in names} | {"account_code"})
+
+
+def _g40_is_business_key(key: str | None) -> bool:
+    return isinstance(key, str) and (key in _g40_business_keys() or key.endswith(_G40_ACCOUNT_KEY_SUFFIX))
+
+
+def _g40_literal_sites(tree: ast.Module):
+    """One candidate extraction for guard, sanction and read-only audit.
+
+    Row=(node, key, literal, shape, role). Unproved filter receivers remain
+    candidates. A function default is never a query selection.
+    """
+    from tests.guard.g40_query_roles import filter_roles
+
+    vocab = _g40_business_vocab()
+    query_roles = filter_roles(tree, Path(__file__).resolve().parents[2] / "backend")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if (_g40_is_business_key(kw.arg) and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str) and kw.value.value in vocab):
+                    yield (node, kw.arg, kw.value, "keyword_argument", query_roles.get(node, "business_argument"))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = (*node.args.posonlyargs, *node.args.args)
+            params = list(zip(reversed(args), reversed(node.args.defaults)))
+            params += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
+            for arg, default in params:
+                if (_g40_is_business_key(arg.arg) and isinstance(default, ast.Constant)
+                        and isinstance(default.value, str) and default.value in vocab):
+                    yield (node, arg.arg, default, "default_parameter", "business_default")
 
 
 @lru_cache(maxsize=None)
@@ -1479,12 +1476,15 @@ def _detect_g40(rel: str, tree: ast.Module, *, sanctions: frozenset | None = Non
         sanctions = _g40_sanction_pairs()
     if rel == "backend/utils/price.py":
         return  # 口径11 行税额兜底的唯一实现本体（特许位置）
-    business_keys = _g40_business_keys()
     account_constants = _account_code_constants()
     account_values = set(account_constants.values())
     vocab = _g40_business_vocab()
-    truth_roots, bool_truth_roots = _g40_model_truth_roots()
+    _, bool_truth_roots = _g40_model_truth_roots()
     local_names = _g40_local_names(tree)
+    literals = {}
+    if _g40_in_write_path(rel):
+        for site in _g40_literal_sites(tree):
+            literals.setdefault(site[0], []).append(site)
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "get" and len(node.args) == 2
@@ -1507,7 +1507,7 @@ def _detect_g40(rel: str, tree: ast.Module, *, sanctions: frozenset | None = Non
                 continue
             guessed = _g40_business_default(default, local_names)
             if (guessed is not None
-                    and (key in business_keys or key.endswith(_G40_ACCOUNT_KEY_SUFFIX))
+                    and _g40_is_business_key(key)
                     and (rel, key) not in sanctions
                     and _g40_in_write_path(rel)):
                 yield Violation(
@@ -1604,37 +1604,24 @@ def _detect_g40(rel: str, tree: ast.Module, *, sanctions: frozenset | None = Non
                         reason="truth_field_ternary_business_literal",
                     )
                     break
-        if isinstance(node, ast.Call) and _g40_in_write_path(rel):
-            for kw in node.keywords:
-                # 关键字实参给猜值：`create(..., flow_category="operating")`
-                if (kw.arg in truth_roots
-                        and isinstance(kw.value, ast.Constant)
-                        and isinstance(kw.value.value, str)
-                        and kw.value.value in vocab
-                        and (rel, kw.arg) not in sanctions):
-                    yield Violation(
-                        "G-40", rel, node.lineno,
-                        f"给真相源字段 {kw.arg} 直接传硬编码业务值 "
-                        f"{ast.unparse(kw.value)}，值应来自真相源或派生；缺值请抛 "
-                        f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
-                        reason="business_literal_keyword_argument",
-                    )
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _g40_in_write_path(rel):
-            params = list(zip(reversed(node.args.args), reversed(node.args.defaults)))
-            params += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
-            for arg, default in params:
-                # 默认参数给猜值：调用方省略即落进猜值，与 `or 字面量` 同一语义
-                if (default is not None and arg.arg in truth_roots
-                        and isinstance(default, ast.Constant)
-                        and isinstance(default.value, str)
-                        and default.value in vocab
-                        and (rel, arg.arg) not in sanctions):
-                    yield Violation(
-                        "G-40", rel, node.lineno,
-                        f"真相源字段 {arg.arg} 的默认值是硬编码业务值 "
-                        f"{ast.unparse(default)}，调用方省略即静默顶替；请改为必填或显式要求",
-                        reason="business_literal_default_parameter",
-                    )
+        for _, key, value, shape, role in literals.get(node, ()):
+            if (rel, key) in sanctions or role == "verified_orm_filter":
+                continue
+            if shape == "keyword_argument":
+                yield Violation(
+                    "G-40", rel, node.lineno,
+                    f"给业务字段 {key} 直接传硬编码业务值 {ast.unparse(value)}；"
+                    f"值应来自真相源或派生，未证实的查询条件不可静默放行（{role}）；"
+                    f"缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                    reason="business_literal_keyword_argument",
+                )
+            else:
+                yield Violation(
+                    "G-40", rel, node.lineno,
+                    f"业务字段 {key} 的默认值是硬编码业务值 {ast.unparse(value)}，"
+                    f"调用方省略即静默顶替；请改为必填或显式要求",
+                    reason="business_literal_default_parameter",
+                )
         if isinstance(node, (ast.If, ast.While, ast.IfExp)) and _g40_in_write_path(rel):
             # elif 在 AST 里本身就是内层 If，逐个节点看 node.test 即可覆盖全部分支且不重复；
             # IfExp 的条件位同理：`True if item.get('x') else False` 也是缺值塌成假值
@@ -1668,34 +1655,15 @@ def _g40_business_sites(tree: ast.Module) -> list[tuple[int, str, str]]:
     登记就会漏掉判据真会报的位置（本票要消灭的正是这种沉默）。
     """
     local_names = _g40_local_names(tree)
-    business_keys = _g40_business_keys()
-    vocab = _g40_business_vocab()
-    sites: list[tuple[int, str, str]] = []
+    sites = [(node.lineno, key, shape) for node, key, _, shape, role in _g40_literal_sites(tree)
+             if role != "verified_orm_filter"]
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if (kw.arg and kw.arg in business_keys
-                        and isinstance(kw.value, ast.Constant)
-                        and isinstance(kw.value.value, str)
-                        and kw.value.value in vocab):
-                    sites.append((node.lineno, kw.arg, "keyword_argument"))
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            params = list(zip(reversed(node.args.args), reversed(node.args.defaults)))
-            params += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
-            for arg, default in params:
-                # 与 _detect_g40 的默认参数档同口径：只认词表内的字符串字面量。
-                # 登记口径不能比判据宽，否则「查得回」判据恒成立、豁免就永远不过期。
-                if (default is not None and arg.arg in business_keys
-                        and isinstance(default, ast.Constant)
-                        and isinstance(default.value, str)
-                        and default.value in vocab):
-                    sites.append((node.lineno, arg.arg, "default_parameter"))
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "get"):
             if len(node.args) == 2 and isinstance(node.args[0], ast.Constant) \
                     and isinstance(node.args[0].value, str):
                 key = node.args[0].value
-                if (key in business_keys or key.endswith(_G40_ACCOUNT_KEY_SUFFIX)) \
+                if _g40_is_business_key(key) \
                         and _g40_business_default(node.args[1], local_names) is not None:
                     sites.append((node.lineno, key, "dict_default"))
             elif len(node.args) == 1 and isinstance(node.args[0], ast.Constant) \
@@ -1720,7 +1688,7 @@ def g40_sanction_problems(repo_root: Path, *, today: date | None = None) -> list
     - 理由齐：reason / doc_ref / expires 缺一即红（构造时也校验，这里防 monkeypatch 绕过）；
     - 棘轮：条目数 > _G40_SANCTION_RATCHET_MAX 即红，新增豁免必须同轮抬高上限并被评审看见；
     - 到期：expires 早于今天即红，复核后延长或删除。
-    键集差异登记另有一条：两套键集一旦统一，该登记失去意义，必须删。
+    键集差异登记已收敛，若恢复历史条目依然检查其到期及失效，不再允许借此漏判。
     """
     today = today or date.today()
     problems: list[str] = []
@@ -1758,10 +1726,9 @@ def g40_sanction_problems(repo_root: Path, *, today: date | None = None) -> list
         if _parse_iso_date(entry.expires) < today:
             problems.append(
                 f"[G-40] {label}登记已于 {entry.expires} 到期：复核后延长 expires 或删除条目")
-        if _g40_business_keys() == _g40_model_truth_roots()[0]:
-            problems.append(
-                f"[G-40] 键集口径已统一（business_keys 与 truth_roots 相同），"
-                f"{label}登记失去意义；删除 _G40_KEY_SET_GAP 并收掉两套键集")
+        problems.append(
+            f"[G-40] 键集口径已统一（字典、关键字实参、参数默认使用同一业务键判据），"
+            f"{label}登记失去意义；禁止恢复 _G40_KEY_SET_GAP")
     return problems
 
 
@@ -1902,31 +1869,23 @@ _G42_RESULT_OBJECT_FIELDS: tuple[_G42Exempt, ...] = (
         "backend/engine_tax.py", "tax_payable_l2", "engine_income_tax.IncomeTaxResult",
         "所得税测算结果对象的应缴额字段，不是映射列"),
     _G42Exempt(
-        "backend/commands/tax_declaration_commands.py", "delta_l2",
-        "engine_income_tax.IncomeTaxResult",
-        "申报命令读取所得税测算结果的差额字段，不是映射列"),
-    _G42Exempt(
-        "backend/commands/tax_declaration_commands.py", "tax_payable_l2",
-        "engine_income_tax.IncomeTaxResult",
-        "申报命令读取所得税测算结果的应缴额字段，不是映射列"),
-    _G42Exempt(
         "backend/engine_income_tax.py", "delta_l2",
         "engine_income_tax.IncomeTaxResult",
         "所得税测算结果对象自身的差额字段（资格闸判定与错误回显），不是映射列"),
     _G42Exempt(
-        "backend/commands/month_end_preview.py", "profit_l2",
+        "backend/commands/month_end_precheck.py", "profit_l2",
         "engine_income_tax.IncomeTaxResult",
         "月结预检读取所得税测算结果的利润字段，不是映射列"),
     _G42Exempt(
-        "backend/commands/month_end_preview.py", "tax_payable_l2",
+        "backend/commands/month_end_precheck.py", "tax_payable_l2",
         "engine_income_tax.IncomeTaxResult",
         "月结预检读取所得税测算结果的应缴额字段，不是映射列"),
     _G42Exempt(
-        "backend/commands/month_end_preview.py", "posted_l2",
+        "backend/commands/month_end_precheck.py", "posted_l2",
         "engine_income_tax.IncomeTaxResult",
         "月结预检读取所得税测算结果的已计提字段，不是映射列"),
     _G42Exempt(
-        "backend/commands/month_end_preview.py", "delta_l2",
+        "backend/commands/month_end_precheck.py", "delta_l2",
         "engine_income_tax.IncomeTaxResult",
         "月结预检读取所得税测算结果的差额字段，不是映射列"),
 )
@@ -4399,11 +4358,11 @@ SCOPES = {
     "python_money_zero_default": FileScope(
         includes=(
             ("backend", "engine_journal.py"),
+            ("backend/services", "journal_layout.py"),
             ("backend", "engine_finance.py"),
             ("backend", "engine_fixed_asset.py"),
             ("backend", "engine_intangible_asset.py"),
             ("backend", "engine_ledger.py"),
-            ("backend", "finance_orchestrator.py"),
             ("backend/commands", "**/*.py"),
             ("backend/policy", "**/*.py"),
             ("mcp_server", "tools.py"),
@@ -4574,6 +4533,7 @@ SCOPES = {
             ("backend/crud/finance", "**/*.py"),
             ("backend/services", "report_*.py"),
             ("backend", "engine_journal.py"),
+            ("backend/services", "journal_layout.py"),
             ("backend", "engine_income_tax.py"),
             ("backend", "accounting_engine.py"),
             ("backend", "engine_ledger.py"),

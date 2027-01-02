@@ -8,28 +8,23 @@ from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, LedgerScope, ObservedWrite,
     Operation, ResultProof, RowRef, WritePermit, WriteRole,
 )
-from commands.impact_bank import _bank_journal_permits, _day, observe_bank_posting
+from commands.impact_journal import journal_layout_permits, journal_day as _day, observe_journal_posting
 from commands.impact_runtime import verify_gl_ownership
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
 
 def _receipt_result_rows(db, scope, receipt_id):
-    from models import Receipt, BankTransaction
-    from models_finance import AccountMove
+    from models import Receipt
+    from services.cash_original_evidence import require_original_cash_evidence
 
     receipt = db.query(Receipt).filter_by(account_id=scope.account_id, id=receipt_id).first()
     if receipt is None:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "收款原次回执无法核实"})
-    tx = db.query(BankTransaction).filter_by(account_id=scope.account_id, id=receipt.bank_transaction_id).first()
-    if tx is None:
-        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "收款原次缺实际到账流水"})
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
-    moves = db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,
-        source_type=EntityType.RECEIPT.value, source_id=receipt.id, state="posted", is_reversal=False).all()
-    if len(moves) != 1:
-        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "收款原次实际凭证未唯一核实"})
-    return receipt, tx, moves[0]
+    move, tx, _advance, _day_value = require_original_cash_evidence(
+        db, scope.account_id, receipt, ledger_id=scope.gl_ledger_id)
+    return receipt, tx, move
 
 
 def _receipt_source_refs(db, cmd, scope, sale):
@@ -97,7 +92,7 @@ def _receipt_reconciliation_permits(db, scope, sale, cmd):
 
 
 def _resolve_receipt(cmd, db, scope: LedgerScope):
-    from commands.cash_commands import prepare_receipt
+    from services.receipt_entry import prepare_receipt
 
     prior = cmd.replay_if_already_applied(db)  # existing receipt replay is a read-only result lookup
     slots = frozenset({EntityType.RECEIPT.value, "bank_transaction", "voucher"})
@@ -143,7 +138,7 @@ def _resolve_receipt(cmd, db, scope: LedgerScope):
             WritePermit("sale_snapshot_audit", "audit_logs", Operation.INSERT, WriteRole.AUDIT,
                         relation_refs=frozenset({sale_ref}), expected_attrs=(("entity_type", "sale_orders"),), max_count=1),
         ))
-    permits.extend(_bank_journal_permits(
+    permits.extend(journal_layout_permits(
         db, scope, day, financial_type=EntityType.RECEIPT,
         source_type=EntityType.RECEIPT.value, source_slot="receipt",
         source_payload={"amount": data.amount, "partner_id": sale.customer_id if sale else None,
@@ -180,7 +175,7 @@ def observe_receipt(db, records, scope: LedgerScope):
                   "account_partial_reconciles", "audit_logs"}
     journal = tuple(r for r in records if r.get("table") not in own_tables
                     and not (r.get("table") == "account_move_lines" and r.get("operation") == "update"))
-    actual, unknown = observe_bank_posting(db, journal, scope,
+    actual, unknown = observe_journal_posting(db, journal, scope,
         source_models={"receipt": (Receipt, "receipts")}, audit_targets={"receipt": "receipts"})
     writes, failures = list(actual), list(unknown)
     roots = [db.get(Receipt, r["row_id"]) for r in records

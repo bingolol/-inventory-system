@@ -6,7 +6,7 @@ import pytest
 
 from accounting_guide.tax_modules import build_module_surcharge
 from crud.base import create_account
-from enums import ALL_ENUMS, ENUM_LABELS, URBAN_TAX_RATE_TIER_VALUES
+from enums import ALL_ENUMS, ENUM_LABELS, URBAN_TAX_RATE_TIER_VALUES, TaxpayerType
 from errors import BusinessError, ErrorCode
 from policy.entity_profile import build_profile
 from policy.surcharge_facts import (
@@ -87,18 +87,20 @@ def test_account_create_schema_requires_identity_and_tier():
 
 
 def test_account_tier_is_persisted_and_updateable(db):
-    account = create_account(db, "县镇账本", code="tier-county",
-                             urban_tax_rate_tier="county")
+    account = create_account(db, "县镇账本", type="company", code="tier-county",
+                             taxpayer_type=TaxpayerType.SMALL_SCALE, urban_tax_rate_tier="county")
     assert account.urban_tax_rate_tier_l3 == "county"
 
-    update_account_profile(db, account.id, account.name, urban_tax_rate_tier="other")
+    update_account_profile(db, account.id, account.name, urban_tax_rate_tier="other",
+                               operator="fixture-tax-profile")
     assert account.urban_tax_rate_tier_l3 == "other"
 
 
 def test_update_account_profile_rejects_invalid_tier(db):
-    account = create_account(db, "市区账本", code="tier-city",
-                             urban_tax_rate_tier="city")
+    account = create_account(db, "市区账本", type="company", code="tier-city",
+                             taxpayer_type=TaxpayerType.SMALL_SCALE, urban_tax_rate_tier="city")
     with pytest.raises(BusinessError) as failure:
-        update_account_profile(db, account.id, account.name, urban_tax_rate_tier="town")
+        update_account_profile(db, account.id, account.name, urban_tax_rate_tier="town",
+                               operator="fixture-tax-profile")
     assert failure.value.code is ErrorCode.VALIDATION_ERROR
     assert account.urban_tax_rate_tier_l3 == "city"

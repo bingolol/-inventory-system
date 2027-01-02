@@ -1,11 +1,15 @@
 """Exact tax payment-registration and historical external-evidence actual effects."""
+from services.tax_payment_registration_facts import (
+    _registration_payload_matches, validate_registration_input, prepare_registration_correction,
+    load_registration, validate_convert_registration,
+)
 from operation_result import EntityType
 from commands.impact_contract import (ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation,
     ObservedWrite, Operation, ResultProof, RowRef, WritePermit, WriteRole)
 from models_tax_evidence import HistoricalTaxEvidence
 from models_finance import TaxPaymentRegistration
 from models import Payment
-from services.tax_declaration_versions import require_declaration_reference
+from services.tax_declaration_versions import require_declaration_reference, registration_payment_version_matches
 from errors import BusinessError, ErrorCode
 
 
@@ -22,7 +26,6 @@ def _audit_permit(entity,operation,slot):
 
 
 def _reg_resolve(cmd,db,scope):
-    from commands import tax_payment_registration_commands as service
     name=type(cmd).__name__; slots={'registration'}; relation=set();permits=[]
     posting=False;children=frozenset();day=None
     if name=='RegisterTaxPayment':
@@ -30,7 +33,7 @@ def _reg_resolve(cmd,db,scope):
         if prior is not None:
             return ImpactPlan(name,scope,ImpactKind.EVIDENCE,frozenset(),(),frozenset(slots),
               no_financial_effect_reason='原缴款登记回执重放，不入账',proven_replay_refs=(('registration',RowRef('tax_payment_registrations',prior['id'])),))
-        service.validate_registration_input(cmd,db)
+        validate_registration_input(cmd,db)
         values={field:getattr(cmd,field) for field in ('tax_type','tax_period','declaration_id','amount_l1','declared_amount_l1','tax_office_query_date_l1','personal_payment_date_l1','payer_name_l1','source_evidence','declared_source_evidence','declared_date','idempotency_key')}
         if cmd.declaration_id is not None:
             source=require_declaration_reference(db,scope.account_id,cmd.tax_type,cmd.tax_period,cmd.declaration_id)
@@ -39,7 +42,7 @@ def _reg_resolve(cmd,db,scope):
             relation_refs=frozenset(relation),expected_attrs=tuple(values.items())+(('status','registered'),),min_count=1,max_count=1))
         permits.append(_audit_permit('tax_payment_registration','create','registration'))
     elif name=='CorrectTaxPaymentRegistration':
-        registration,changes=service.prepare_registration_correction(cmd,db)
+        registration,changes=prepare_registration_correction(cmd,db)
         ref=RowRef('tax_payment_registrations',registration.id)
         if changes.get('declaration_id') is not None:
             source=require_declaration_reference(db,scope.account_id,registration.tax_type,registration.tax_period,changes['declaration_id'])
@@ -51,13 +54,13 @@ def _reg_resolve(cmd,db,scope):
             expected_attrs=tuple(changes.items()),min_count=0,max_count=1))
         permits.append(_audit_permit('tax_payment_registration','update','registration'))
     elif name=='ConvertTaxPaymentRegistration':
-        registration=service.load_registration(db,scope.account_id,cmd.registration_id)
+        registration=load_registration(db,scope.account_id,cmd.registration_id)
         ref=RowRef('tax_payment_registrations',registration.id);slots.add(EntityType.PAYMENT.value)
         if registration.status=='converted':
             result=cmd.replay_if_already_applied(db)
             return ImpactPlan(name,scope,ImpactKind.EVIDENCE,frozenset(),(),frozenset(slots),
                no_financial_effect_reason='已有真实转正付款仅回读原凭证',proven_replay_refs=(('registration',ref),(EntityType.PAYMENT.value,RowRef('payments',result['payment_id']))))
-        service.validate_convert_registration(db,registration)
+        validate_convert_registration(db,registration)
         source_ref=_target_ref(db,registration)
         if source_ref is not None: relation.add(source_ref)
         permits.append(WritePermit('conversion_link','tax_payment_registrations',Operation.UPDATE,WriteRole.EVIDENCE,row_refs=frozenset({ref}),
@@ -79,15 +82,14 @@ def _reg_result(cmd,db,result,scope):
     if type(cmd).__name__=='CorrectTaxPaymentRegistration' and valid:
         valid=all(getattr(row,field)==value for field,value in cmd.changes.items()) and row.id==cmd.registration_id
     if type(cmd).__name__=='RegisterTaxPayment' and valid:
-        from commands.tax_payment_registration_commands import _registration_payload_matches
         valid=_registration_payload_matches(row,cmd)
     if type(cmd).__name__=='ConvertTaxPaymentRegistration':
         payment_id=result.get('payment_id')
         if type(payment_id) is not int or payment_id<=0:return ()
         payment=db.get(Payment,payment_id)
         valid=valid and row.id==cmd.registration_id and row.status=='converted' and row.payment_id==payment_id and bool(payment and payment.account_id==scope.account_id and payment.tax_type==row.tax_type and payment.tax_period==row.tax_period and payment.amount_l1==row.amount_l1)
-        if valid and not result.get('idempotent_replay'):
-            valid=payment.tax_declaration_id==row.declaration_id
+        if valid:
+            valid=registration_payment_version_matches(db,row,payment)
         return (ResultProof('registration',RowRef('tax_payment_registrations',identity),scope,row is not None,verified=valid),
                 ResultProof(EntityType.PAYMENT.value,RowRef('payments',payment_id),scope,payment is not None,verified=valid))
     return (ResultProof('registration',RowRef('tax_payment_registrations',identity),scope,row is not None,verified=valid),)

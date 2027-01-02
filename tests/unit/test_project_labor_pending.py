@@ -11,7 +11,8 @@ import pytest
 from test_support import command_session as command_fixtures
 
 from commands.base import dispatch
-from commands.project_commands import CreateProjectCostEntry, _assert_pending_labor_shape
+from commands.project_commands import CreateProjectCostEntry
+from services.project_reads import assert_pending_labor_shape
 from enums import LaborEngagement, ProjectCostEntryType, ProjectStatus
 from errors import BusinessError, ErrorCode
 from models import Project, ProjectCostEntry
@@ -44,7 +45,7 @@ def _data(**overrides):
 
 def test_gate_ignores_formal_engagements():
     for value in (LaborEngagement.ONE_OFF, LaborEngagement.LONG_TERM, None):
-        assert _assert_pending_labor_shape(_data(labor_engagement=value)) is None
+        assert assert_pending_labor_shape(_data(labor_engagement=value)) is None
 
 
 @pytest.mark.parametrize("overrides", [

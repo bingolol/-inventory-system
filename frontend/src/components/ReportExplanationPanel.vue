@@ -79,8 +79,8 @@ import {
 } from '../api/reportFill'
 import { formatDateTime } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
-import { EXPLANATION_STATUS_LABELS, EXPLANATION_STATUS_TYPES, copyText, formatTargetKey,
-  plainToMarkdown } from '../utils/reportFill'
+import { explanationStatusType, copyText, formatTargetKey, plainToMarkdown } from '../utils/reportFill'
+import { useEnumsStore } from '../stores/enums'
 
 const props = defineProps({
   explanations: { type: Array, default: () => [] },
@@ -94,8 +94,10 @@ const saving = ref(false)
 const editOriginalPlain = ref('')
 const editForm = reactive({ title: '', body_plain: '' })
 
-const statusLabel = status => EXPLANATION_STATUS_LABELS[status] || status
-const statusType = status => EXPLANATION_STATUS_TYPES[status] || 'info'
+const enums = useEnumsStore()
+enums.fetchEnums()
+const statusLabel = status => enums.getLabel('report_explanation_status', status)
+const statusType = explanationStatusType
 const warningOf = id => (props.warnings || []).find(warning => warning.id === id)
 
 function openEdit(row) {

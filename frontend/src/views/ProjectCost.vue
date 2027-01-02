@@ -178,7 +178,12 @@
 
     <!-- 成本台账抽屉 -->
     <el-drawer v-model="ledgerDrawerVisible" :title="`成本台账 - ${ledgerTarget?.name || ''}`" size="820px" direction="rtl">
-      <div v-loading="ledgerLoading">
+      <div v-if="ledgerLoading">正在核实项目成本台账…</div>
+      <div v-else-if="ledgerDrawerVisible && !ledgerReady">
+        <el-alert title="成本台账未核实，请重新读取" type="warning" :closable="false" show-icon />
+        <el-button size="small" @click="loadLedger(ledgerTarget?.id)">重新读取</el-button>
+      </div>
+      <div v-if="ledgerReady">
         <FlowGuidance title="先核对归集行来源，再决定是否结转">
           已经结转的行无需再操作；金额来源看本行单据和凭证列，不要重新登记付款。
         </FlowGuidance>
@@ -222,7 +227,7 @@
             <template #default="{ row }">
               <ActionColumn :actions="[
                 { key: 'transferOne', label: '单独结转', type: 'success',
-                  disabled: row.transferred }
+                  disabled: row.transferred || !ledgerActionsAllowed }
               ]" @click="() => openSingleTransfer(row)" />
             </template>
           </el-table-column>
@@ -282,7 +287,7 @@
               <ActionColumn :actions="[
                 { key: 'reverse', label: '红冲', type: 'danger',
                   confirm: '确定红冲这次结转？归集行会重新变为未结转，原凭证与明细保留。',
-                  disabled: row.status !== 'posted' }
+                  disabled: row.status !== 'posted' || !ledgerActionsAllowed }
               ]" @click="() => handleReverseTransfer(row)" />
             </template>
           </el-table-column>
@@ -312,7 +317,7 @@
 
 <script setup>
 import FlowGuidance from '../components/FlowGuidance.vue'
-import { computed, ref, onUnmounted } from 'vue'
+import { computed, ref, shallowRef, watch, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import StatCards from '../components/StatCards.vue'
@@ -327,7 +332,8 @@ import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodePage } from '../composables/readResource'
+import { decodePage, decodeFields, DecodeError } from '../composables/readResource'
+import { createLedgerScope } from '../utils/ledgerScope'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import { useEnumsStore } from '../stores/enums'
@@ -426,12 +432,34 @@ const hardwareSelected = computed(() => {
 // 默认说明：只填口径事实，不替用户断言设备台数或供应商（那是待核项）
 const HARDWARE_DEFAULT_NOTES = '设备名称为暂称（「一批」是金额汇总，不代表已核实台数）；日期为暂估记账日；明细、型号、供应商及票据待核'
 
+// A selectable advance must be the complete, distinct original returned by
+// the scoped read. A malformed page is not an empty or verified candidate list.
+const decodeCollectableAdvances=raw=>{
+  const page=decodeFields(raw,{total:'number',items:'array',ledger_state:'string',note:'string'},
+    {label:'硬件垫付候选'})
+  requireLedgerFact(Number.isSafeInteger(page.total)&&page.total===page.items.length&&
+    ['ready','not_initialized'].includes(page.ledger_state)&&
+    (page.ledger_state!=='not_initialized'||page.total===0))
+  const ids=new Set()
+  for(const row of page.items){
+    decodeFields(row,{id:'number',advancer_name:'string',amount:'number',description:'string',
+      collectable:'boolean'},{label:'硬件垫付原单'})
+    const optionalId=v=>v===null||positiveId(v)
+    requireLedgerFact(positiveId(row.id)&&!ids.has(row.id)&&Number.isFinite(row.amount)&&row.amount>0&&
+      (row.advance_no===null||typeof row.advance_no==='string')&&
+      (row.advance_date===null||typeof row.advance_date==='string')&&
+      optionalId(row.voucher_ref)&&optionalId(row.collected_entry_id)&&
+      (!row.collectable||(positiveId(row.voucher_ref)&&row.collected_entry_id===null)))
+    ids.add(row.id)
+  }
+  return page
+}
 const loadCollectableAdvances=async()=>{
   const run=++hardwareReadId,scope=hardwareScope
   hardwareCandidateState.value='loading';hardwareCandidateNote.value='';collectableAdvances.value=[]
   hardwareForm.value.personal_advance_id=null
   try{
-    const collectable=await projectsApi.getCollectableAdvances(scope.binding)
+    const collectable=decodeCollectableAdvances(await projectsApi.getCollectableAdvances(scope.binding))
     if(run!==hardwareReadId||!sameHardware(scope))return
     if(collectable?.ledger_state==='not_initialized'){
       hardwareCandidateState.value='not_initialized'
@@ -490,21 +518,16 @@ const saveHardware = async () => {
 
 // ── 单行结转：按勾选只结这一行（无票硬件常用）──
 const openSingleTransfer = async (entry) => {
-  if (!ledgerTarget.value) return
-  try {
-    await projectsApi.transferProjectCost({
-      project_id: ledgerTarget.value.id,
+  if (!ledgerActionsAllowed.value || !costEntries.value.includes(entry) || entry.transferred) return
+  const binding = ledgerBinding.value
+  await performLedgerMutation(binding, 'posted', '已单独结转这一行', '单独结转失败', () =>
+    projectsApi.transferProjectCost({
+      project_id: binding.projectId,
       transfer_date: today(),
       entry_ids: [entry.id],
       expected_amount: entry.amount,
       notes: entry.pending_details ? '无票硬件单独结转（明细及票据待核，说明见归集行）' : '',
-    })
-    ElMessage.success('已单独结转这一行')
-    await loadLedger(ledgerTarget.value.id)
-    await loadList()
-  } catch (e) {
-    handleError(e, { defaultMsg: '单独结转失败' })
-  }
+    }, binding.scope.api))
 }
 
 // ── 完工结转（整项目未结转一次结转）──
@@ -548,50 +571,150 @@ const saveTransfer = async () => {
 }
 
 // ── 成本台账抽屉：归集行明细 + 结转批次 + 期末余额拆分 ──
+const ledgerAuthority = createLedgerScope()
 const ledgerDrawerVisible = ref(false)
-const ledgerLoading = ref(false)
 const ledgerTarget = ref(null)
-const costEntries = ref([])
-const transfers = ref([])
-const ledgerTotals = ref({ collected_total: 0, transferred_total: 0, unclosed_amount: 0 })
-const balanceSplit = ref([])
-const productionCostBalance = ref(null)
+const ledgerBinding = shallowRef(null)
+const ledgerMutation = shallowRef(null)
+const ledgerCurrent = (binding) => alive && binding != null && ledgerBinding.value === binding &&
+  ledgerDrawerVisible.value && ledgerTarget.value?.id === binding.projectId &&
+  binding.scope.verified && ledgerAuthority.same(binding.scope)
+
+const requireLedgerFact = (condition) => {
+  if (!condition) throw new DecodeError('成本台账身份、金额或行状态不完整')
+}
+const positiveId = value => Number.isSafeInteger(value) && value > 0
+const verifyTotals = (raw) => {
+  const totals = decodeFields(raw, { collected_total: 'number', transferred_total: 'number',
+    unclosed_amount: 'number' }, { label: '成本台账合计' })
+  requireLedgerFact(Object.values(totals).every(Number.isFinite))
+  return totals
+}
+const decodeProjectLedger = ([entries, batchLedger], projectId) => {
+  const entryPage = decodePage(entries, { label: '项目归集明细' })
+  const batchPage = decodePage(batchLedger, { label: '项目结转批次' })
+  requireLedgerFact(entries.project_id === projectId && batchLedger.project_id === projectId &&
+    entryPage.total === entryPage.items.length && batchPage.total === batchPage.items.length)
+  const totals = verifyTotals(entries.totals)
+  for (const row of entryPage.items) {
+    decodeFields(row, { id: 'number', amount: 'number', transferred: 'boolean',
+      pending_details: 'boolean' }, { label: '项目归集行' })
+    requireLedgerFact(positiveId(row.id) && Number.isFinite(row.amount) && row.amount > 0)
+  }
+  for (const row of batchPage.items) {
+    decodeFields(row, { id: 'number', amount: 'number', status: 'string', entry_count: 'number',
+      entries: 'array' }, { label: '项目结转批次' })
+    requireLedgerFact(positiveId(row.id) && Number.isFinite(row.amount) && row.amount > 0 &&
+      enumsStore.getValues('project_cost_transfer_status').includes(row.status) && row.entry_count === row.entries.length)
+    for (const detail of row.entries) {
+      decodeFields(detail, { entry_id: 'number', amount: 'number' }, { label: '结转归集行' })
+      requireLedgerFact(positiveId(detail.entry_id) && Number.isFinite(detail.amount))
+    }
+  }
+  const { production_cost: production } = decodeFields(batchLedger.balance,
+    { production_cost: 'object' }, { label: '期末余额' })
+  const { by_project: byProject } = decodeFields(production, { by_project: 'array' }, { label: '余额拆分' })
+  requireLedgerFact(production.closing_debit_balance === null ||
+    Number.isFinite(production.closing_debit_balance))
+  for (const row of byProject) {
+    decodeFields(row, { project_id: 'number', project_name: 'string' }, { label: '项目余额拆分' })
+    requireLedgerFact(positiveId(row.project_id))
+    verifyTotals(row)
+  }
+  return { entries: entryPage.items, transfers: batchPage.items, totals, balanceSplit: byProject,
+    productionCostBalance: production.closing_debit_balance }
+}
+const ledgerResource = httpReadResource({
+  key: () => JSON.stringify([ledgerDrawerVisible.value, ledgerBinding.value?.projectId]),
+  request: async apiScope => {
+    const binding = ledgerBinding.value
+    if (!ledgerCurrent(binding)) throw new DecodeError('当前项目台账待核')
+    await enumsStore.fetchEnums()
+    if (!ledgerCurrent(binding) || !enumsStore.getValues('project_cost_transfer_status').length)
+      throw new DecodeError('项目结转状态范围尚未核实')
+    return Promise.all([
+      projectsApi.getProjectCostEntries(binding.projectId, undefined, apiScope),
+      projectsApi.getProjectTransfers(binding.projectId, apiScope),
+    ])
+  },
+  decode: raw => decodeProjectLedger(raw, ledgerBinding.value?.projectId),
+  label: '项目成本台账',
+})
+const ledgerReady = computed(() =>
+  ledgerCurrent(ledgerBinding.value) && ledgerResource.status.value === 'success')
+const ledgerActionsAllowed = computed(() =>
+  ledgerReady.value && ledgerBinding.value.scope.writable && !ledgerMutation.value)
+const ledgerLoading = computed(() =>
+  ledgerCurrent(ledgerBinding.value) && ledgerResource.status.value === 'loading')
+const ledgerData = computed(() => ledgerReady.value ? ledgerResource.data.value : null)
+const costEntries = computed(() => ledgerData.value?.entries || [])
+const transfers = computed(() => ledgerData.value?.transfers || [])
+const ledgerTotals = computed(() => ledgerData.value?.totals)
+const balanceSplit = computed(() => ledgerData.value?.balanceSplit || [])
+const productionCostBalance = computed(() => ledgerData.value?.productionCostBalance)
+
+const invalidateLedger = () => {
+  ledgerResource.invalidate()
+  ledgerBinding.value = null
+  ledgerTarget.value = null
+  ledgerMutation.value = null
+}
+watch(ledgerDrawerVisible, visible => { if (!visible) invalidateLedger() }, { flush: 'sync' })
+watch(ledgerAuthority.key, () => {
+  ledgerDrawerVisible.value = false
+  invalidateLedger()
+}, { flush: 'sync' })
 
 const loadLedger = async (projectId) => {
-  ledgerLoading.value = true
-  try {
-    const [entries, batchLedger] = await Promise.all([
-      projectsApi.getProjectCostEntries(projectId),
-      projectsApi.getProjectTransfers(projectId),
-    ])
-    costEntries.value = entries?.items || []
-    ledgerTotals.value = entries?.totals || { collected_total: 0, transferred_total: 0, unclosed_amount: 0 }
-    transfers.value = batchLedger?.items || []
-    balanceSplit.value = batchLedger?.balance?.production_cost?.by_project || []
-    productionCostBalance.value = batchLedger?.balance?.production_cost?.closing_debit_balance ?? null
-  } catch (e) {
-    handleError(e, { defaultMsg: '获取成本台账失败' })
-    costEntries.value = []
-    transfers.value = []
-    balanceSplit.value = []
-  } finally { ledgerLoading.value = false }
+  const binding = ledgerBinding.value
+  if (!ledgerCurrent(binding) || binding.projectId !== projectId) return false
+  return ledgerResource.reload()
 }
 
 const openLedger = async (row) => {
+  const scope = ledgerAuthority.capture()
+  if (!scope.verified || !positiveId(row.id) || !projects.value.includes(row)) return
+  invalidateLedger()
   ledgerTarget.value = row
+  ledgerBinding.value = { projectId: row.id, scope }
   ledgerDrawerVisible.value = true
   await loadLedger(row.id)
 }
 
-const handleReverseTransfer = async (row) => {
+const performLedgerMutation = async (binding, status, successText, failureText, submit, expectedId) => {
+  const token = {}
+  ledgerMutation.value = token
+  const current = () => ledgerCurrent(binding) && ledgerMutation.value === token
   try {
-    await projectsApi.reverseProjectCostTransfer({ transfer_id: row.id })
-    ElMessage.success('结转已红冲，归集行重新变为未结转')
-    if (ledgerTarget.value) await loadLedger(ledgerTarget.value.id)
-    await loadList()
+    const result = await submit()
+    if (!current()) return
+    requireLedgerFact(result?.success === true && result.entity_type === 'project_transfer' &&
+      positiveId(result.entity_id) && result.data?.project_id === binding.projectId &&
+      result.data?.transfer_id === result.entity_id && result.data?.status === status &&
+      (expectedId === undefined || result.entity_id === expectedId))
+    ElMessage.success(successText)
   } catch (e) {
-    handleError(e, { defaultMsg: '红冲结转失败' })
+    if (current()) handleError(e, { defaultMsg: failureText })
+  } finally {
+    if (current()) {
+      // 写入结果不明确也重新核读；不能继续使用提交前的可操作明细。
+      try {
+        await loadLedger(binding.projectId)
+        if (current()) await loadList()
+      } finally {
+        if (current()) ledgerMutation.value = null
+      }
+    }
   }
+}
+
+const handleReverseTransfer = async (row) => {
+  if (!ledgerActionsAllowed.value || !transfers.value.includes(row) || row.status !== 'posted') return
+  const binding = ledgerBinding.value
+  await performLedgerMutation(binding, 'reversed', '结转已红冲，归集行重新变为未结转', '红冲结转失败', () =>
+    projectsApi.reverseProjectCostTransfer({
+      transfer_id: row.id, expected_project_id: binding.projectId,
+    }, binding.scope.api), row.id)
 }
 
 // 总账未初始化时后端不回数值，这里也不把"读不到"显示成 0.00

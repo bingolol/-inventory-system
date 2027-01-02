@@ -24,70 +24,40 @@ DEFAULT_QUALIFICATION_FACT_KEYS = tuple(
 
 
 def ensure_test_product(account_id=None, min_stock=1000):
-    """（自 test_helpers.py 并入，#124 候选 4）DB 层工厂：确保测试商品与最低库存"""
-    """确保至少存在一个测试商品，返回 product_id
-
-    如果指定 account_id 下已有商品则直接返回其 ID；否则创建一个新商品。
-    同时保证该商品库存不低于 min_stock，避免下游销售出库因库存不足失败。
-    """
-    from database import SessionLocal, set_maintenance_mode
+    """确保实物商品有真实采购来源且库存足够；仅测试夹具可建立基础主档。"""
+    import database
     from models import Product, Inventory
-    from commands.base import dispatch
-    from commands.product_commands import AdjustInventory
-    import uuid as _uuid
-    aid = account_id if account_id is not None else 1
 
-    db = SessionLocal()
+    aid = account_id if account_id is not None else 1
+    db = database.SessionLocal()
+    permission = database._request_write_perm.set(True)
     try:
-        # 只查询实物商品（track_inventory_l3=True）。
-        # 服务类商品无库存概念，AdjustInventory 对其返回 None inv 会报错。
         product = db.query(Product).filter(
-            Product.account_id == aid,
-            Product.track_inventory_l3 == True,
+            Product.account_id == aid, Product.track_inventory_l3 == True,
         ).first()
-        if not product:
-            tag = _uuid.uuid4().hex[:8]
+        if product is None:
+            tag = uuid.uuid4().hex[:8]
             product = Product(
-                account_id=aid,
-                name=f"测试商品-{tag}",
-                sku=f"SKU-TEST-{tag}".upper(),
-                unit="个",
-                purchase_price_l3=10,
-                sale_price_l3=20,
-                track_inventory_l3=True,
-                category="测试",
+                account_id=aid, name=f"测试商品-{tag}", sku=f"SKU-TEST-{tag}".upper(),
+                unit="个", purchase_price_l3=10, sale_price_l3=20,
+                track_inventory_l3=True, category="测试",
             )
             db.add(product)
             db.flush()
-            db.refresh(product)
-
         inv = db.query(Inventory).filter(
-            Inventory.account_id == aid,
-            Inventory.product_id == product.id,
+            Inventory.account_id == aid, Inventory.product_id == product.id,
         ).first()
         current_stock = int(inv.quantity_l4) if inv else 0
         if current_stock < min_stock:
-            set_maintenance_mode(True)
-            try:
-                dispatch(
-                    AdjustInventory(
-                        account_id=aid,
-                        product_id=product.id,
-                        quantity=float(min_stock),
-                        adjust_date="2026-01-01",
-                        reason="测试初始化库存",
-                        unit_cost=float(product.purchase_price_l3 or 10),
-                        operator="user",
-                    gain_account_code='6601'),
-                    db,
-                )
-                db.commit()
-            finally:
-                set_maintenance_mode(False)
-
-        return product.id
+            db.commit()  # 正式测试登录会独立提交，先保存商品主档
+            seed_resale_purchase(db, aid, product.id, int(min_stock) - current_stock,
+                                 product.purchase_price_l3 or 10)
+        product_id = product.id
+        db.commit()
+        return product_id
     finally:
         db.close()
+        database._request_write_perm.reset(permission)
 
 
 def ensure_identity_baseline(db, account):
@@ -285,6 +255,32 @@ def make_supplier(db, account_id, name=None):
     db.flush()
     return p
 
+
+
+def seed_resale_purchase(db, account_id, product_id, quantity, unit_price, *, day="2026-01-01"):
+    """用真实采购命令建立可追溯的测试库存，不以无来源盘盈冒充期初。"""
+    from datetime import date
+    from commands.base import dispatch
+    from commands.orders import CreateNoInvoicePurchase
+    from schemas.order import NoInvoicePurchaseCreate
+    from test_support.command_session import signed_in
+    import database
+
+    permission = database._request_write_perm.set(True)
+    try:
+        with signed_in(db, account_id):
+            supplier = make_supplier(db, account_id)
+            data = NoInvoicePurchaseCreate(
+                supplier_id=supplier.id, business_date=date.fromisoformat(day),
+                payment_method="company", payment_status="unpaid", purpose="resale",
+                items=[{"product_id": product_id, "quantity": quantity, "unit_price": unit_price}],
+                idempotency_key=f"fixture-stock-{uuid.uuid4().hex}",
+            )
+            result = dispatch(CreateNoInvoicePurchase(account_id=account_id, operator="user", data=data), db)
+            db.flush()
+            return result
+    finally:
+        database._request_write_perm.reset(permission)
 
 def make_order_no(prefix="CG"):
     """生成可被持久序列迁移解析的唯一单号，仅供测试造数使用。

@@ -32,9 +32,11 @@ from schemas import (
     PersonalAdvanceSummary, PaginatedResponse, RepaymentAllocationCreate,
     RepaymentAllocationOut, UnallocatedRepaymentCreate,
 )
+from schemas.personal_advance import PersonalAdvanceTotalsOut
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
 import crud
+from services.repayment_facts import repayment_recipient_warnings
 from commands.base import dispatch
 from commands.personal_advance_commands import (
     AllocateRepayment,
@@ -73,7 +75,7 @@ def list_personal_advances(
     )
 
 
-@router.get("/totals")
+@router.get("/totals", response_model=PersonalAdvanceTotalsOut)
 def get_totals(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
@@ -145,9 +147,10 @@ def list_repayment_allocations(
     db: Session = Depends(get_db),
 ):
     """某笔偿还的分配明细（含已回滚行，供审计追溯）"""
-    crud.get_repayment(db, account_id, repayment_id)  # 权限/存在性校验
+    repayment = crud.get_repayment(db, account_id, repayment_id)  # 权限/存在性校验
+    warnings = repayment_recipient_warnings(repayment.advance_id, repayment.is_reversed)
     return [
-        RepaymentAllocationOut.model_validate(row)
+        RepaymentAllocationOut.model_validate(row).model_copy(update={"warnings": warnings})
         for row in crud.list_allocations_by_repayment(db, account_id, repayment_id)
     ]
 

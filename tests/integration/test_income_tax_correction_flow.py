@@ -3,8 +3,8 @@
 用 fixture 验证主会话核实的机制假设，全部断言取引擎/命令算出的目标值
 （不硬编码更正后税额；利润/收入/成本凭证是场景输入，不属于税额断言）：
 
-1. MonthEndClose(period=…, force=True)：冲红旧 period_close/year_close 凭证后重做
-   （12 月含 4103→4104 年结重做）；
+1. 真实认证的 HTTP 月结：未申报原期间明确核对原券后 force 重算；已经申报的
+   历史期间禁止自动 force，另行明确批准反月结，再正常重结（12 月含 4103→4104 年结重做）；
 2. TaxAccrualEngine delta 机制：目标 − 已计提（缴款 payment 来源不计入）→
    正差额 TAX_INCOME / 负差额 TAX_INCOME_REVERSAL；幂等键带
    「目标:差额:同向次数」后缀（G-T4-1 修复）：同状态重复执行 delta 归零不叠加，
@@ -39,22 +39,22 @@ factories.ensure_default_account 会幂等种默认「已核实符合」事实�
 from datetime import date, datetime
 from decimal import Decimal
 
-import pytest
-
 import models
 import models_finance
-from commands.base import dispatch
-from commands.month_end import MonthEndClose
 from engine_income_tax import IncomeTaxEngine
-from errors import BusinessError, ErrorCode
+from errors import ErrorCode
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
 from tests.factories import (
+    api_create_bank_account, api_create_customer, api_create_product, api_create_sale,
     clear_qualification_facts,
     ensure_default_account,
     seed_qualification_fact,
 )
-from tests.unit.test_engine_period_close import post_manual_move
+from helpers import get_account_id, get_entity_id, make_headers, uniq
+from tests.integration.test_ledger_identity import _physical_snapshot
+from tests.integration.test_month_end_shared_check_485 import _preview as _month_preview, _post_close
+from tests.integration.test_tax_payment_registration import _seed_income_tax_declaration
 from utils import Q2
 from utils.period import period_end_date, period_hash
 from utils.price import ROUND_HALF_UP
@@ -85,21 +85,42 @@ def _make_pending_account(db):
     return acc
 
 
-def _seed_profit(db, day, revenue="0", cost="0"):
-    """直写收入/成本凭证布置利润（绕过业务引擎，仅用于布置场景）。"""
-    ledger = _ledger(db)
+def _headers():
+    return make_headers("user", account_id=get_account_id())
+
+
+def _post(client, path, payload):
+    response = client.post(path, headers=_headers(), json=payload)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _seed_profit(db, client, day, revenue="0", cost="0"):
+    """Record real isolated business inputs. Zero-rate synthetic service
+    invoices keep VAT effects separate from this income-tax correction; a
+    genuine management expense lowers profit without inventing inventory.
+    """
+    day = day.date().isoformat()
+    sale_id = None
     if Decimal(revenue) != 0:
-        post_manual_move(db, ledger.id, [
-            ("1122", Decimal(revenue), Decimal("0")),
-            ("6001", Decimal("0"), Decimal(revenue)),
-        ], day)
+        label = "合成所得税更正服务客户-" + uniq("CIT")
+        product_id, _ = api_create_product(client, _headers(), track_inventory=False, category="服务")
+        customer_id, _ = api_create_customer(client, _headers(), name=label)
+        sale_id, _ = api_create_sale(
+            client, _headers(), product_id, customer_id, qty=1,
+            unit_price=Decimal(revenue), tax_rate=0, business_date=day,
+            partner_id=customer_id, counterparty_name=label, buyer_name=label,
+        )
+        db.expire_all()
+        assert db.get(models.SaleOrder, sale_id).total_price_l1 == Decimal(revenue)
     if Decimal(cost) != 0:
-        # 贷记 2241 其他应付款而不是 1405 存货：月结放行核对会把「总账存货
-        # 与库存独立重算不一致」列为已证实差异并阻断，测试夹具本身不制造错账。
-        post_manual_move(db, ledger.id, [
-            ("6401", Decimal(cost), Decimal("0")),
-            ("2241", Decimal("0"), Decimal(cost)),
-        ], day)
+        _post(client, "/api/expenses", {
+            "category": "办公用品", "functional_category": "管理费用",
+            "expense_date": day, "amount": cost, "payment_method": "company",
+            "request_id": uniq("CIT_COST"), "description": "合成真实办公费用",
+        })
+    db.expire_all()
+    return sale_id
 
 
 def _seed_historical_tax_move(db, period, reverse, amount, tag):
@@ -113,12 +134,16 @@ def _seed_historical_tax_move(db, period, reverse, amount, tag):
                  else EntityType.TAX_INCOME.value)
     _, close_dt = _period_bounds(period)
     from finance_integration import post_journal
+    from test_support.period_source import explicit_test_period_id
+    source_period_id = explicit_test_period_id(db, 1, period)
     move = post_journal(db, 1, move_type, {
         "amount": amount,
         "date": close_dt,
         "source_model": move_type,
         "source_id": period_hash(period, tag),
+        "account_period_id": source_period_id,
     })
+    assert move.account_period_id == source_period_id
     db.commit()
     return move
 
@@ -171,12 +196,44 @@ def _engine_voucher(db, period, reverse, target, amount, sequence_before):
     ).one_or_none()
 
 
-def _close(db, period, force):
-    result = dispatch(MonthEndClose(account_id=1, operator="user", period=period,
-                                    force=force, require_confirm=False), db)
-    db.commit()
+def _reopen(db, client, period, reason):
+    """Explicit user-approved reopen of the actual historical period."""
+    db.rollback()
+    result = _post(client, "/api/finance/month-close/reopen", {
+        "period": period, "reason": reason,
+    })
     db.expire_all()
     return result
+
+
+def _close(db, client, period, force, *, filed_reopen=False, expected_error=None):
+    """Exercise the actual authenticated HTTP command and live original review.
+    Reopen a filed month only when explicitly requested by the test, after
+    proving that automatic force is refused and leaves all vouchers unchanged.
+    """
+    assert not (db.new or db.dirty or db.deleted)
+    db.rollback()
+    review = _month_preview(client, period)["force_review"] if force else None
+    if filed_reopen:
+        assert force and review["reason_code"] == "filed_history"
+        before = db.query(AccountMove).count()
+        refused = _post_close(client, period=period, force=True, force_review=review)
+        assert refused.status_code == 422, refused.text
+        error = refused.json()["error"]
+        assert error["code"] == ErrorCode.VALIDATION_ERROR.value
+        assert error["data"]["force_review"]["reason_code"] == "filed_history"
+        assert db.query(AccountMove).count() == before
+        reopened = _reopen(db, client, period, "合成已申报期间用户明确反月结，核对原券并保留原申报事实")
+        assert {row["original_id"] for row in reopened["reversed_vouchers"]} >= set(review["original_move_ids"])
+        force, review = False, None
+    response = _post_close(client, period=period, force=force, force_review=review)
+    db.expire_all()
+    if expected_error is not None:
+        assert response.status_code in (409, 422), response.text
+        assert response.json()["error"]["code"] == expected_error.value, response.text
+        return response.json()
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def _line_net(db, code, start=None, end=None, exclude_source_types=()):
@@ -257,11 +314,11 @@ def _seed_verified_facts(db):
 
 class TestCrossYearCorrectionFlow:
     """票面场景完整链路：25% 待核时代（87/90/92 形状）→ 资格核实录入 →
-    逐期 MonthEndClose(force=True) 更正 → 幂等复跑 → 外部事实原样。"""
+    逐期按实际申报状态正式反月结/重算 → 幂等复跑 → 外部事实原样。"""
 
     STATE = {}
 
-    def test_01_build_25pct_era_with_pending_qualification(self, db):
+    def test_01_build_25pct_era_with_pending_qualification(self, db, client):
         """布置 25% 待核时代：三笔历史计提/冲回 + 各期月结 + 2025 年结。
 
         待核且已计提恰等 25% 参考值（delta==0）→ 月结放行（T1 闸门 delta==0
@@ -271,14 +328,20 @@ class TestCrossYearCorrectionFlow:
         assert db.query(models_finance.EntityQualificationFact).count() == 0
 
         # ── 2025-12：利润 2000 → 25% 参考值（引擎算出）→ 历史计提（87 形状）──
-        _seed_profit(db, datetime(2025, 12, 20), revenue="2000")
+        paid_advance = _post(client, "/api/personal-advances", {
+            "advancer_name": "测试垫付人", "amount": "500.00", "advance_date": "2025-12-05",
+            "debit_account_code": "6601", "description": "合成真实垫付办公费",
+        })
+        advance_id = get_entity_id(paid_advance)
+        _seed_profit(db, client, datetime(2025, 12, 20), revenue="2500")
         r_pending = _calc(db, "2025-12")
+        assert r_pending.profit_l2 == Decimal("2000.00")
         assert r_pending.qualification_status == "pending_review"  # 缺事实行 → 待核
         ref_2025 = r_pending.tax_payable_l2                      # 待核 25% 参考
         assert ref_2025 > 0
         seed_2025 = _seed_historical_tax_move(
             db, "2025-12", reverse=False, amount=ref_2025, tag="seed_v87")
-        close_2025 = _close(db, "2025-12", force=False)
+        close_2025 = _close(db, client, "2025-12", force=False)
         assert close_2025["status"] == "ok"
         assert close_2025["income_tax_unconfirmed"] is True      # 待核回显
         assert _calc(db, "2025-12").delta_l2 == 0                # 已计提恰等参考值
@@ -288,25 +351,48 @@ class TestCrossYearCorrectionFlow:
             close_2025["period_close"]["year_close"]["transferred"]
 
         # ── 2026-01：利润 5000 → 25% 参考值 → 历史计提（90 形状）──
-        _seed_profit(db, datetime(2026, 1, 20), revenue="5000")
+        # The 2025 official source remains a separate actual filing snapshot;
+        # the 87.76 payment below must be linked to this exact original version.
+        source = _seed_income_tax_declaration(client, db, "2025", "87.84", declared_date="2026-01-15")
+        sale_id = _seed_profit(db, client, datetime(2026, 1, 10), revenue="5000")
+        bank_id, _ = api_create_bank_account(client, _headers(), name="测试银行")
+        receipt_result = _post(client, "/api/receipts", {
+            "sale_order_id": sale_id, "receipt_method": "company",
+            "bank_account_id": bank_id, "amount": "5000.00",
+            "receipt_date": "2026-01-10", "idempotency_key": uniq("CIT_RC"),
+            "description": "合成实际收到货款",
+        })
+        receipt_id = get_entity_id(receipt_result)
+        payment_result = _post(client, "/api/payments", {
+            "payment_type": "tax", "related_entity_type": "tax_payable", "related_entity_id": 0,
+            "amount": "87.76", "withholding_tax_amount": 0,
+            "payment_method": "company", "bank_account_id": bank_id,
+            "tax_type": "income_tax", "tax_period": "2025", "payment_date": "2026-01-15",
+            "idempotency_key": uniq("CIT_PAY"), "description": "合成实际缴2025所得税",
+        })
+        payment_id = get_entity_id(payment_result)
+        db.expire_all()
+        assert db.get(models.Payment, payment_id).tax_declaration_id == source["declaration_id"]
+        assert db.get(models.BankAccount, bank_id).balance_l4 == Decimal("4912.24")
+        assert _calc(db, "2026-01").profit_l2 == Decimal("5000.00")
         ref_jan = _calc(db, "2026-01").tax_payable_l2
         assert ref_jan > ref_2025                                # 累计口径变大的正向计提
         seed_jan = _seed_historical_tax_move(
             db, "2026-01", reverse=False, amount=ref_jan, tag="seed_v90")
-        close_jan = _close(db, "2026-01", force=False)
+        close_jan = _close(db, client, "2026-01", force=False)
         assert close_jan["status"] == "ok"
         assert _calc(db, "2026-01").delta_l2 == 0
         STATE["era_ref_jan"] = ref_jan
 
         # ── 2026-02：成本 1000 → 累计利润 4000 → 参考值小于已计提 → 历史冲回（92 形状）──
-        _seed_profit(db, datetime(2026, 2, 20), cost="1000")
+        _seed_profit(db, client, datetime(2026, 2, 20), cost="1000")
         ref_feb = _calc(db, "2026-02").tax_payable_l2
         assert ref_feb < ref_jan                                 # 累计利润回落
         posted_before_feb = _calc(db, "2026-02").posted_l2
         seed_feb = _seed_historical_tax_move(
             db, "2026-02", reverse=True,
             amount=posted_before_feb - ref_feb, tag="seed_v92")
-        close_feb = _close(db, "2026-02", force=False)
+        close_feb = _close(db, client, "2026-02", force=False)
         assert close_feb["status"] == "ok"
         assert _calc(db, "2026-02").delta_l2 == 0                # 25% 时代自洽
         STATE["era_ref_feb"] = ref_feb
@@ -321,88 +407,21 @@ class TestCrossYearCorrectionFlow:
         assert _count_non_reversal(db, EntityType.YEAR_CLOSE.value) == 1
         assert _count_non_reversal(db, EntityType.PERIOD_CLOSE.value) >= 2  # 2025-12 与 2026 两期
 
-        # ── 外部事实布置（回归 #7）：申报快照 87.84 / 实缴 87.76 / 垫付 / 银行流水 ──
-        bank = models.BankAccount(account_id=1, bank_name="测试银行",
-                                  account_number="TEST-0001",
-                                  balance_l4=Decimal("4912.24"))
-        db.add(bank)
-        db.flush()
-        # 流水与单据互相指向（BankTransaction 不可改，先建单据再建流水）：
-        # 月结放行核对会逐笔核对收付款与银行流水的方向、金额、账户与来源指向
-        payment = models.Payment(
-            account_id=1, payment_type="tax", source_type=None,
-            source_id=None, amount_l1=Decimal("87.76"),
-            withholding_tax_amount_l1=Decimal("0"), payment_method="company",
-            payment_date_l1=datetime(2026, 1, 15), tax_type="income_tax",
-            tax_period="2025", bank_account_id=bank.id,
-            bank_transaction_id=None, description="缴 2025 年度所得税")
-        db.add(payment)
-        db.flush()
-        txn_out = models.BankTransaction(
-            account_id=1, bank_account_id=bank.id, transaction_type="outflow",
-            amount_l1=Decimal("87.76"), balance_after_l4=0,
-            transaction_date_l1=datetime(2026, 1, 15),
-            description="缴 2025 年度所得税", reference_no="BK-2026-0115-001",
-            flow_category_l2="operating", is_reversed=False,
-            source_type=EntityType.PAYMENT.value, source_id=payment.id)
-        receipt = models.Receipt(
-            account_id=1, receipt_type="sale", receipt_method="company",
-            amount_l1=Decimal("5000"), receipt_date_l1=datetime(2026, 1, 10),
-            bank_account_id=bank.id, description="收到货款")
-        db.add_all([txn_out, receipt])
-        db.flush()
-        payment.source_type = "bank_entry"
-        payment.source_id = txn_out.id
-        payment.bank_transaction_id = txn_out.id
-        txn_in = models.BankTransaction(
-            account_id=1, bank_account_id=bank.id, transaction_type="inflow",
-            amount_l1=Decimal("5000"), balance_after_l4=5000,
-            transaction_date_l1=datetime(2026, 1, 10),
-            description="收到货款", reference_no="BK-2026-0110-001",
-            flow_category_l2="operating", is_reversed=False,
-            source_type=EntityType.RECEIPT.value, source_id=receipt.id)
-        db.add(txn_in)
-        db.flush()
-        receipt.source_type = "bank_entry"
-        receipt.source_id = txn_in.id
-        receipt.bank_transaction_id = txn_in.id
-        from finance_integration import post_journal
-        # 收到货款 5000 的收款凭证（借 1002 / 贷 1122）：银行流水、总账银行
-        # 存款与应收在放行核对下自洽（不制造假差异）
-        post_journal(db, 1, EntityType.RECEIPT.value, {
-            "amount": Decimal("5000"),
-            "receipt_method": "company",
-            "bank_account_id": bank.id,
-            "date": datetime(2026, 1, 10),
-            "source_model": EntityType.RECEIPT.value,
-            "source_id": receipt.id,
-        })
-        # 实缴凭证（缴款清负债）：借 222105 / 贷 1002，source_type=payment
-        # —— IncomeTaxEngine 已计提口径排除 payment 来源（#295），布置它以验证
-        #    更正期间差额计算不被缴款借方干扰
-        payment_move = post_journal(db, 1, EntityType.PAYMENT.value, {
-            "amount": Decimal("87.76"),
-            "payment_method": "company",
-            "bank_account_id": bank.id,
-            "debit_lines": [{"account_code": "222105", "amount": Decimal("87.76")}],
-            "date": datetime(2026, 1, 15),
-            "source_model": EntityType.PAYMENT.value,
-            "source_id": payment.id,
-        })
-        db.commit()
-        advance = models.PersonalAdvance(
-            account_id=1, advance_no="PA-2025-0001", advancer_name="测试垫付人",
-            amount_l1=Decimal("500.00"), advance_date_l1=datetime(2025, 12, 5),
-            debit_account_code="6601", repayment_status="unpaid",
-            paid_amount_l4=0, description="垫付办公费")
-        db.add(advance)
-        declaration = models_finance.IncomeTaxDeclaration(
-            account_id=1, period="2025", period_start=date(2025, 1, 1),
-            period_end=date(2025, 12, 31), income_type="general",
-            tax_payable_l1=Decimal("87.84"),
-            actual_tax_payable_l1=Decimal("87.84"))
-        db.add(declaration)
-        db.commit()
+        # ── External facts were posted by the genuine entry before
+        # their respective month was closed. Read immutable IDs, not labels.
+        declaration = db.get(models_finance.IncomeTaxDeclaration, source["declaration_id"])
+        payment = db.get(models.Payment, payment_id)
+        receipt = db.get(models.Receipt, receipt_id)
+        advance = db.get(models.PersonalAdvance, advance_id)
+        txn_out = db.get(models.BankTransaction, payment.bank_transaction_id)
+        txn_in = db.get(models.BankTransaction, receipt.bank_transaction_id)
+        payment_move = db.query(AccountMove).filter_by(
+            ledger_id=_ledger(db).id, source_type=EntityType.PAYMENT.value,
+            source_id=payment.id, is_reversal=False).one()
+        STATE["txn_out_id"], STATE["txn_in_id"] = txn_out.id, txn_in.id
+        assert declaration.id == payment.tax_declaration_id
+        assert receipt.amount_l1 == Decimal("5000.00") and payment.amount_l1 == Decimal("87.76")
+        assert advance.amount == Decimal("500.00")
 
         def _row_dict(row, fields):
             return {f: (str(getattr(row, f)) if getattr(row, f) is not None else None)
@@ -411,10 +430,11 @@ class TestCrossYearCorrectionFlow:
         STATE["facts_snapshot"] = {
             "declaration": _row_dict(declaration, (
                 "id", "period", "period_start", "period_end", "income_type",
-                "tax_payable_l1", "actual_tax_payable_l1")),
+                "tax_payable_l1", "actual_tax_payable_l1", "tax_supplement_l1",
+                "is_current", "source_evidence")),
             "payment": _row_dict(payment, (
                 "id", "payment_type", "source_type", "source_id", "amount_l1",
-                "payment_method", "tax_type", "tax_period",
+                "payment_method", "tax_type", "tax_period", "tax_declaration_id",
                 "bank_account_id", "bank_transaction_id")),
             "advance": _row_dict(advance, (
                 "id", "advance_no", "advancer_name", "amount_l1",
@@ -432,11 +452,34 @@ class TestCrossYearCorrectionFlow:
         # 缴款借方不进已计提：布置缴款后 delta 仍为 0（#295 排除语义）
         assert _calc(db, "2026-01").delta_l2 == 0
 
-    def test_02_correct_2025_12_after_qualification_verified(self, db):
+    def test_02_correct_2025_12_after_qualification_verified(self, db, client):
         """资格核实录入后重跑 2025-12：delta 自动冲回、原凭证保留、年结重做。"""
         STATE = self.STATE
         # 事实世界种值（T2b 接线后资格以属期事实行为唯一真相源）
         _seed_verified_facts(db)
+
+        # The old direct early reopen/force sequence left 2026 closed while
+        # changing the year-end source feeding it. Both entries must now refuse
+        # it atomically; explicit reverse-order reopening precedes correction.
+        review = _month_preview(client, "2025-12")["force_review"]
+        assert review["reason_code"] == "PERIOD_REOPEN_DEPENDENCY"
+        assert {item["period"] for item in review["later_closed_dependencies"]} == {"2026-01", "2026-02"}
+        db.rollback()
+        before = _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
+        refused_reopen = client.post("/api/finance/month-close/reopen", headers=_headers(), json={
+            "period": "2025-12", "reason": "合成旧顺序：后期仍关，禁止直接重开"})
+        assert refused_reopen.status_code == 409, refused_reopen.text
+        assert refused_reopen.json()["error"]["code"] == "PERIOD_REOPEN_DEPENDENCY"
+        db.rollback()
+        assert _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens")) == before
+        refused_force = _post_close(client, period="2025-12", force=True, force_review=review)
+        assert refused_force.status_code == 409, refused_force.text
+        assert refused_force.json()["error"]["code"] == "PERIOD_REOPEN_DEPENDENCY"
+        db.rollback()
+        assert _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens")) == before
+        for dependent in ("2026-02", "2026-01"):
+            opened = _reopen(db, client, dependent, "合成倒序解除前期更正的已关依赖")
+            assert opened["status"] == "reopened" and opened["closed"] is False
 
         r_before = _calc(db, "2025-12")
         assert r_before.qualification_status == "qualified"      # 事实行齐备 → QUALIFIED
@@ -446,7 +489,7 @@ class TestCrossYearCorrectionFlow:
         # 幂等键序列号必须在差额凭证入账前取数（入账后同向计数会 +1）
         seq_before = _same_type_move_count(db, "2025-12", reverse=True)
 
-        result = _close(db, "2025-12", force=True)
+        result = _close(db, client, "2025-12", force=True, filed_reopen=True)
         assert result["status"] == "ok"
         assert result["is_prior_year"] is False                  # 月结显式传 False
 
@@ -505,7 +548,7 @@ class TestCrossYearCorrectionFlow:
             AccountMove.source_type == EntityType.TAX_INCOME_PRIOR_YEAR.value).count() == 0
         assert _line_net(db, "6901") == 0
 
-    def test_03_correct_2026_periods_chronological(self, db):
+    def test_03_correct_2026_periods_chronological(self, db, client):
         """按属期升序重跑 2026-01、2026-02：差额自动产出、记属期日期、跨年不污染。"""
         STATE = self.STATE
 
@@ -520,7 +563,7 @@ class TestCrossYearCorrectionFlow:
         assert r_jan_before.delta_l2 == target_jan - posted_excl_payment
         seq_jan_before = _same_type_move_count(db, "2026-01", reverse=True)
 
-        result_jan = _close(db, "2026-01", force=True)
+        result_jan = _close(db, client, "2026-01", force=False)
         assert result_jan["status"] == "ok"
         assert result_jan["is_prior_year"] is False
         r_jan_after = _calc(db, "2026-01")
@@ -536,7 +579,7 @@ class TestCrossYearCorrectionFlow:
         r_feb_before = _calc(db, "2026-02")
         assert r_feb_before.delta_l2 > 0, "1 月冲回后累计已计提 < 目标 → 补提方向"
         seq_feb_before = _same_type_move_count(db, "2026-02", reverse=False)
-        result_feb = _close(db, "2026-02", force=True)
+        result_feb = _close(db, client, "2026-02", force=False)
         assert result_feb["status"] == "ok"
         r_feb_after = _calc(db, "2026-02")
         assert r_feb_after.delta_l2 == 0
@@ -570,8 +613,8 @@ class TestCrossYearCorrectionFlow:
         assert db.query(AccountMove).filter(
             AccountMove.source_type == EntityType.TAX_INCOME_PRIOR_YEAR.value).count() == 0
 
-    def test_04_rerun_force_is_idempotent(self, db):
-        """回归 #6：重复 force 重算不叠加调整（计提族凭证集合与净额不变）。"""
+    def test_04_rerun_force_is_idempotent(self, db, client):
+        """回归 #6：正式反月结/force重复重算不叠加调整（计提族凭证集合与净额不变）。"""
         STATE = self.STATE
         tax_before = {m.id: _move_fingerprint(m) for m in _tax_family_moves(db)}
         net_2025_before = _line_net(db, "222105", start=date(2025, 1, 1),
@@ -580,9 +623,18 @@ class TestCrossYearCorrectionFlow:
                                     end=date(2026, 2, 28))
         retained_before = _line_net(db, "4104")
 
-        for period in ("2025-12", "2026-01", "2026-02"):
-            result = _close(db, period, force=True)
+        for dependent in ("2026-02", "2026-01"):
+            opened = _reopen(db, client, dependent, "合成重复更正先按倒序解除后期依赖")
+            assert opened["status"] == "reopened" and opened["closed"] is False
+        result = _close(db, client, "2025-12", force=True, filed_reopen=True)
+        assert result["status"] == "ok"
+        for period in ("2026-01", "2026-02"):
+            result = _close(db, client, period, force=False)
             assert result["status"] == "ok"
+            # As soon as this month is the latest closed one, the old explicit
+            # force/idempotency check is legal and remains exercised.
+            forced = _close(db, client, period, force=True)
+            assert forced["status"] == "ok"
 
         # 计提族凭证集合逐一不变（无新增、无改写）
         tax_after = {m.id: _move_fingerprint(m) for m in _tax_family_moves(db)}
@@ -599,7 +651,7 @@ class TestCrossYearCorrectionFlow:
         for period in ("2025-12", "2026-01", "2026-02"):
             assert _calc(db, period).delta_l2 == 0
 
-    def test_05_external_facts_untouched(self, db):
+    def test_05_external_facts_untouched(self, db, client):
         """回归 #7：申报/实缴/垫付/银行流水事实在更正全程逐项原样。"""
         STATE = self.STATE
         db.expire_all()
@@ -608,10 +660,8 @@ class TestCrossYearCorrectionFlow:
         payment = db.query(models.Payment).filter(
             models.Payment.payment_type == "tax").one()
         advance = db.query(models.PersonalAdvance).one()
-        txn_out = db.query(models.BankTransaction).filter(
-            models.BankTransaction.reference_no == "BK-2026-0115-001").one()
-        txn_in = db.query(models.BankTransaction).filter(
-            models.BankTransaction.reference_no == "BK-2026-0110-001").one()
+        txn_out = db.get(models.BankTransaction, STATE["txn_out_id"])
+        txn_in = db.get(models.BankTransaction, STATE["txn_in_id"])
 
         def _row_dict(row, fields):
             return {f: (str(getattr(row, f)) if getattr(row, f) is not None else None)
@@ -620,10 +670,11 @@ class TestCrossYearCorrectionFlow:
         snap = STATE["facts_snapshot"]
         assert _row_dict(declaration, (
             "id", "period", "period_start", "period_end", "income_type",
-            "tax_payable_l1", "actual_tax_payable_l1")) == snap["declaration"]
+            "tax_payable_l1", "actual_tax_payable_l1", "tax_supplement_l1",
+                "is_current", "source_evidence")) == snap["declaration"]
         assert _row_dict(payment, (
             "id", "payment_type", "source_type", "source_id", "amount_l1",
-            "payment_method", "tax_type", "tax_period",
+            "payment_method", "tax_type", "tax_period", "tax_declaration_id",
             "bank_account_id", "bank_transaction_id")) == snap["payment"]
         assert _row_dict(advance, (
             "id", "advance_no", "advancer_name", "amount_l1",
@@ -655,9 +706,9 @@ class TestPendingBlocksCorrection:
     本类覆盖「行在但未核实」形态——两种待核形态都拦。
     """
 
-    def test_pending_fact_row_blocks_force_rerun_without_side_effects(self, db):
+    def test_pending_fact_row_blocks_force_rerun_without_side_effects(self, db, client):
         _make_pending_account(db)
-        _seed_profit(db, datetime(2026, 4, 20), revenue="4000")
+        _seed_profit(db, client, datetime(2026, 4, 20), revenue="4000")
         # 事实行存在但核实状态为待核（factories 助手直插，数值齐全也不放行）
         seed_qualification_fact(
             db, 1, caliber="prepayment", year=2026, quarter=2,
@@ -672,19 +723,42 @@ class TestPendingBlocksCorrection:
 
         moves_before = db.query(AccountMove).count()
         tax_before = {m.id for m in _tax_family_moves(db)}
-
-        with pytest.raises(BusinessError) as exc:
-            dispatch(MonthEndClose(account_id=1, operator="user", period="2026-04",
-                                   force=True, require_confirm=False), db)
-        db.rollback()
-
-        assert exc.value.code == ErrorCode.INCOME_TAX_QUALIFICATION_PENDING
-        db.expire_all()
-        # 无副作用：任何凭证（含折旧/结转/计提）都不发生
+        _close(db, client, "2026-04", force=False,
+               expected_error=ErrorCode.INCOME_TAX_QUALIFICATION_PENDING)
         assert db.query(AccountMove).count() == moves_before
         assert {m.id for m in _tax_family_moves(db)} == tax_before
         assert _count_non_reversal(db, EntityType.PERIOD_CLOSE.value) == 0
         assert _count_non_reversal(db, EntityType.YEAR_CLOSE.value) == 0
+
+        # A force request now requires a *real* closed original period. Close
+        # under verified qualification, then make the current qualification
+        # pending in the synthetic source history before a genuine force review.
+        clear_qualification_facts(db)
+        seed_qualification_fact(
+            db, 1, caliber="prepayment", year=2026, quarter=2,
+            employee_count=1, total_assets_yuan=1800,
+            industry_restricted=False, small_micro_declared=True,
+            verify_status="qualified")
+        assert _close(db, client, "2026-04", force=False)["status"] == "ok"
+        clear_qualification_facts(db)
+        seed_qualification_fact(
+            db, 1, caliber="prepayment", year=2026, quarter=2,
+            employee_count=1, total_assets_yuan=1800,
+            industry_restricted=False, small_micro_declared=True,
+            verify_status="pending_review")
+        assert _calc(db, "2026-04").qualification_status == "pending_review"
+        assert _calc(db, "2026-04").delta_l2 != 0
+        moves_before = db.query(AccountMove).count()
+        tax_before = {m.id: _move_fingerprint(m) for m in _tax_family_moves(db)}
+        close_before = _count_non_reversal(db, EntityType.PERIOD_CLOSE.value)
+        year_before = _count_non_reversal(db, EntityType.YEAR_CLOSE.value)
+        _close(db, client, "2026-04", force=True,
+               expected_error=ErrorCode.INCOME_TAX_QUALIFICATION_PENDING)
+        db.expire_all()
+        assert db.query(AccountMove).count() == moves_before
+        assert {m.id: _move_fingerprint(m) for m in _tax_family_moves(db)} == tax_before
+        assert _count_non_reversal(db, EntityType.PERIOD_CLOSE.value) == close_before
+        assert _count_non_reversal(db, EntityType.YEAR_CLOSE.value) == year_before
 
 
 class TestRepeatedCorrectionConvergence:
@@ -693,17 +767,17 @@ class TestRepeatedCorrectionConvergence:
     幂等键带「目标:差额:同向次数」后缀后——
     1. 同向二次更正：差额变化出新键入账，累计收敛到目标（修复前被固定键
        静默吞掉，已计提≠目标且无报错）；
-    2. 反向更正：另一方向的键空间独立，正常入账；
+    2. 反向更正：已关期间需先正式反月结再录真实新增业务，另一方向键空间独立；
     3. 重复执行：同状态 delta 归零不进计提分支，凭证集合不再增长。
     """
 
-    def test_same_direction_opposite_and_repeat_corrections(self, db):
+    def test_same_direction_opposite_and_repeat_corrections(self, db, client):
         _make_pending_account(db)
-        _seed_profit(db, datetime(2026, 6, 20), revenue="4000")
+        _seed_profit(db, client, datetime(2026, 6, 20), revenue="4000")
         ref = _calc(db, "2026-06").tax_payable_l2
         _seed_historical_tax_move(db, "2026-06", reverse=False, amount=ref,
                                   tag="seed_v100")
-        assert _close(db, "2026-06", force=False)["status"] == "ok"
+        assert _close(db, client, "2026-06", force=False)["status"] == "ok"
 
         _seed_verified_facts(db)
 
@@ -711,30 +785,32 @@ class TestRepeatedCorrectionConvergence:
         r1 = _calc(db, "2026-06")
         assert r1.delta_l2 < 0
         seq1 = _same_type_move_count(db, "2026-06", reverse=True)
-        assert _close(db, "2026-06", force=True)["status"] == "ok"
+        assert _close(db, client, "2026-06", force=True)["status"] == "ok"
         rev1 = _engine_voucher(db, "2026-06", reverse=True, target=r1.tax_payable_l2,
                                amount=abs(r1.delta_l2), sequence_before=seq1)
         assert rev1 is not None
         assert _calc(db, "2026-06").delta_l2 == 0
 
         # 反向更正（利润升 → 补提方向）：独立键空间，正常入账
-        _seed_profit(db, datetime(2026, 6, 22), revenue="2000")
+        _reopen(db, client, "2026-06", "合成核实漏记的实际服务收入")
+        _seed_profit(db, client, datetime(2026, 6, 22), revenue="2000")
         r2 = _calc(db, "2026-06")
         assert r2.delta_l2 > 0
         seq2 = _same_type_move_count(db, "2026-06", reverse=False)
-        assert _close(db, "2026-06", force=True)["status"] == "ok"
+        assert _close(db, client, "2026-06", force=False)["status"] == "ok"
         accr2 = _engine_voucher(db, "2026-06", reverse=False, target=r2.tax_payable_l2,
                                 amount=r2.delta_l2, sequence_before=seq2)
         assert accr2 is not None
         assert _calc(db, "2026-06").delta_l2 == 0
 
         # 第二次同向更正（利润再降 → 又是冲回方向）：序列号递增出新键，不再被吞
-        _seed_profit(db, datetime(2026, 6, 25), cost="3000")
+        _reopen(db, client, "2026-06", "合成核实漏记的实际管理费用")
+        _seed_profit(db, client, datetime(2026, 6, 25), cost="3000")
         r3 = _calc(db, "2026-06")
         assert r3.delta_l2 < 0
         seq3 = _same_type_move_count(db, "2026-06", reverse=True)
         assert seq3 == seq1 + 1, "第一次更正的冲回凭证计入同向次数"
-        assert _close(db, "2026-06", force=True)["status"] == "ok"
+        assert _close(db, client, "2026-06", force=False)["status"] == "ok"
         rev3 = _engine_voucher(db, "2026-06", reverse=True, target=r3.tax_payable_l2,
                                amount=abs(r3.delta_l2), sequence_before=seq3)
         assert rev3 is not None, "第二次同向更正必须出新差额凭证（G-T4-1 修复点）"
@@ -744,6 +820,6 @@ class TestRepeatedCorrectionConvergence:
 
         # 重复执行（无进一步利润变动）：delta 归零不进计提分支，凭证不再增长
         tax_before = {m.id for m in _tax_family_moves(db)}
-        assert _close(db, "2026-06", force=True)["status"] == "ok"
+        assert _close(db, client, "2026-06", force=True)["status"] == "ok"
         assert _calc(db, "2026-06").delta_l2 == 0
         assert {m.id for m in _tax_family_moves(db)} == tax_before

@@ -1,15 +1,7 @@
-"""AP-29 射程：ORM 写入也算，不许只按 `UPDATE` 字样盘点。
+"""AP-29 射程：ORM 写入也算，不许只按 UPDATE 字样盘点。
 
-背景（实测教训）：#253 盘点时用「脚本里有没有 `UPDATE` 字样」判射程，
-结果把 `scripts/backfill_vat_output_tax.py` 判成「射程外」——
-它确实不写裸 SQL，但走 `migrations.vat_output_tax_backfill.apply_backfill(db, plan)`
-+ `db.commit()` 逐行改写 `output_tax_l1` 金额列，而且当时没有确认关口。
-
-本文件把这条钉成判据：
-1. 该脚本必须有 `--confirm-row` 关口；
-2. 关口必须在备份之前；
-3. 只有真正会写库的行（status == 'diff'）才要求确认；
-4. 用 AST 扫全仓，任何「调 apply_* 迁移函数 + db.commit()」的脚本都要被纳入射程。
+旧 VAT 回填已转为只读核对，仍保留逐行核对、明确拒写；实际 ORM 写脚本
+继续必须逐行确认、确认在备份前，不借退役旧脚本放宽扫描。
 """
 import ast
 
@@ -24,17 +16,16 @@ OUT_OF_SCOPE_REASONS = {
     "seed_knowledge_rules.py": "只 seed 知识规则表，不碰账务数据",
 }
 SCRIPT = REPO_ROOT / "scripts" / "backfill_vat_output_tax.py"
+ACTUAL_ORM_WRITER = REPO_ROOT / "scripts" / "backfill_income_tax_cumulative_actual.py"
 
 
 def test_orm_write_script_has_confirm_gate():
-    """走 ORM 写金额列的脚本，同样必须有逐行确认关口。"""
-    assert SCRIPT.is_file(), "backfill_vat_output_tax.py 不存在"
-    source = SCRIPT.read_text(encoding="utf-8")
-
-    assert "--confirm-row" in source, (
-        "backfill_vat_output_tax.py 逐行写 output_tax_l1 金额列却没有 --confirm-row 关口；"
-        "AP-29 的射程按「会不会改到金额列」判，不按「脚本里有没有 UPDATE 字样」判")
-    assert "unconfirmed" in source, "缺少「缺行即拒」的判定"
+    """真实ORM金额写脚本与旧VAT核对都留逐行确认关口。"""
+    for path in (SCRIPT, ACTUAL_ORM_WRITER):
+        assert path.is_file(), path
+        source = path.read_text(encoding="utf-8")
+        assert "--confirm-row" in source, path
+        assert "unconfirmed" in source, path
 
 
 def test_gate_runs_before_backup():
@@ -43,7 +34,7 @@ def test_gate_runs_before_backup():
     用「拒写分支的 return 位置」与「备份调用位置」比，而不是比关键字首次出现——
     后者会被重复行或注释骗过（变异验证实测：插一行重复的 backup 调用不会红）。
     """
-    source = SCRIPT.read_text(encoding="utf-8")
+    source = ACTUAL_ORM_WRITER.read_text(encoding="utf-8")
     # 拒写分支：判 unconfirmed 之后到 return 2 之间
     gate_block = source.index("unconfirmed = sorted(")
     reject_at = source.index("return 2", gate_block)
@@ -53,17 +44,23 @@ def test_gate_runs_before_backup():
 
 
 def test_only_diff_rows_require_confirmation():
-    """只有 status == 'diff' 的行会被真正写入，其余不需要确认。"""
+    """VAT旧确认仍只列差异，确认后也不能写；真实累计所得税写入确认fill/diff。"""
     source = SCRIPT.read_text(encoding="utf-8")
-    assert 'item.get("status") == "diff"' in source, (
-        "待确认行必须只取 status == diff：unchanged 不动、no_invoices 跳过，"
-        "要求它们也确认会让关口变成无意义的全表确认")
+    assert 'item.get("status") == "diff"' in source
+    writer = ACTUAL_ORM_WRITER.read_text(encoding="utf-8")
+    assert 'item["status"] in ("fill", "diff")' in writer
+    assert 'source.backup(target)' not in source
+    assert 'mode=ro' in source and 'PRAGMA query_only=ON' in source
+    tree = ast.parse(source)
+    calls = {node.func.attr for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
+    assert not calls.intersection({'commit', 'init_db', 'set_maintenance_mode', 'backup'})
 
 
-def _orm_write_scripts() -> list:
+def _orm_write_scripts(scripts_dir: Path = REPO_ROOT / "scripts") -> list:
     """扫全仓：哪些脚本调 apply_* 迁移函数并 commit（ORM 写库通道）。"""
     found = []
-    for path in (REPO_ROOT / "scripts").glob("*.py"):
+    for path in scripts_dir.glob("*.py"):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except SyntaxError:
@@ -116,7 +113,13 @@ def test_orm_write_inventory_is_not_empty_and_guarded():
 
 
 def test_scan_finds_the_known_orm_writer():
-    """正对照：已知的 ORM 写库脚本必须被扫出来，否则判据是空壳。"""
+    """真实ORM写脚本仍必须命中；退役VAT没有提交写入路径。"""
     scripts = _orm_write_scripts()
-    assert "backfill_vat_output_tax.py" in scripts, (
-        f"扫描器没扫出已知的 ORM 写库脚本，实际扫到：{scripts}")
+    assert ACTUAL_ORM_WRITER.name in scripts
+    assert SCRIPT.name not in scripts
+
+
+def test_scan_still_detects_orm_without_literal_update(tmp_path):
+    (tmp_path / "writer.py").write_text("apply_backfill(db, plan)\ndb.commit()\n", encoding="utf-8")
+    (tmp_path / "auditor.py").write_text("apply_backfill(db, plan)\n", encoding="utf-8")
+    assert _orm_write_scripts(tmp_path) == ["writer.py"]

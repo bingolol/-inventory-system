@@ -1,9 +1,13 @@
-"""Canonical source relation for tax-declaration-induced journal moves, not amounts."""
+"""Canonical tax journal source relations and exact original voucher evidence; no tax estimation."""
+from collections import Counter
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from enums import AccountMoveState
 from errors import BusinessError, ErrorCode
-from models_finance import VATDeclaration, SurchargeDeclaration
+from models_finance import VATDeclaration, SurchargeDeclaration, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from utils.period import period_hash
+from utils import _d
 
 # source_type is already the immutable typed relation. Numeric IDs are not a
 # global namespace; the existing source type distinguishes both tables.
@@ -33,7 +37,7 @@ def declaration_day(db, model, row):
 
 
 def require_tax_voucher_source(db, ledger_id, source_type, source_id, declaration_id, actual_date):
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     source = TAX_VOUCHER_SOURCES.get(source_type)
     if source is None or type(declaration_id) is not int or declaration_id <= 0:
         raise _fail('税凭证须明确类型和真实申报版本ID。')
@@ -66,7 +70,7 @@ def _require_verified_accounting_vat_origin(db,revision,original,*,correction_id
         # During final reversal readback the exact original has just been
         # reversed. Its actual single same-source original can still be proved
         # by the unique physical link, never by choosing a recent equal value.
-        links=db.query(AccountMove).filter_by(ledger_id=original.ledger_id,reversed_entry_id=original.id,state='posted',is_reversal=True).all()
+        links=db.query(AccountMove).filter_by(ledger_id=original.ledger_id,reversed_entry_id=original.id,state=AccountMoveState.POSTED,is_reversal=True).all()
         if (correction_id is None or len(links)!=1 or links[0].source_id!=original.source_id
                 or links[0].source_type!=original.source_type or links[0].date_l1!=original.date_l1
                 or links[0].tax_declaration_id!=correction_id):
@@ -118,7 +122,7 @@ def require_tax_original_ancestor(db, revision, original):
 def active_tax_move(db, account_id, source_type, period):
     """Exact active posted source graph; a historic NULL relation remains unknown."""
     from sqlalchemy.orm import aliased
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     from models_finance import AccountMove
     source = TAX_VOUCHER_SOURCES.get(source_type)
     if source is None:
@@ -151,7 +155,7 @@ def require_original_for_current(db, current, original):
 def describe_tax_voucher_reference(db, account_id, move):
     """Read-only exact original relation for reports/browser/MCP; no period-hash guessing."""
     from services.period_voucher_source import PERIOD_POST_SOURCES,require_period_voucher_source
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     if getattr(move,'account_period_id',None) is not None:
         period_result={'account_period_id':move.account_period_id,'accounting_period':None,'period_source_status':'conflict',
                        'tax_declaration_id':None,'tax_declaration_kind':None,'tax_declaration_period':None,'tax_source_status':'conflict'}
@@ -186,3 +190,94 @@ def describe_tax_voucher_reference(db, account_id, move):
         return {'tax_declaration_id':row.id,'tax_declaration_kind':kind,'tax_source_status':'known','tax_declaration_period':row.period}
     except BusinessError:
         return {**missing,'tax_source_status':'conflict'}
+
+
+def active_vat_transfer(db, account_id, period):
+    """Read exact actual posted original and its two accounting sides, not first row/order."""
+    from services.voucher_derivation import find_reversible_original_move
+    from models_finance import AccountMoveLine, LedgerAccount
+    from account_codes import VAT_UNPAID, VAT_UNPAID_TRANSFER
+    original = active_tax_move(db, account_id, EntityType.VAT_TRANSFER_OUT.value, period)
+    if original is None:
+        return None, Decimal(0)
+    source_id = period_hash(period, 'vat_xfer')
+    candidate = find_reversible_original_move(db, original.ledger_id, EntityType.VAT_TRANSFER_OUT.value, source_id, force=True)
+    if candidate is None or candidate.id != original.id:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={'details': 'VAT转出旧凭证冲红来源冲突，不能猜最新编号。'})
+    lines = db.query(AccountMoveLine, LedgerAccount.code).join(LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+        AccountMoveLine.move_id == original.id, LedgerAccount.ledger_id == original.ledger_id).all()
+    amount = _d(original.amount_total_l2)
+    actual = {(code, _d(line.debit_l2), _d(line.credit_l2)) for line, code in lines}
+    if amount <= 0 or len(lines) != 2 or actual != {(VAT_UNPAID_TRANSFER, amount, Decimal(0)), (VAT_UNPAID, Decimal(0), amount)}:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={'details': 'VAT转出原凭证借贷事实不明或冲突，不能按金额猜。'})
+    return original, amount
+
+
+def surcharge_components(row):
+    return (row.urban_construction_tax_l1, row.education_surcharge_l1, row.local_education_surcharge_l1)
+
+
+def _declared_amount(value):
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise _fail('税凭证声明金额事实未明确')
+    if not amount.is_finite() or amount < 0:
+        raise _fail('税凭证声明金额事实未明确')
+    return amount
+
+
+def _surcharge_lines(row):
+    from account_codes import (TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION,
+        TAX_SURCHARGE_LOCAL_EDUCATION, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE,
+        LOCAL_EDUCATION_SURCHARGE_PAYABLE)
+    components = tuple(_declared_amount(value) for value in surcharge_components(row))
+    if sum(components) != _declared_amount(row.total_l1):
+        raise _fail('附加税声明三项金额或合计事实不明确')
+    result = []
+    for expense, liability, amount in zip(
+        (TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION),
+        (CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE),
+        components):
+        if amount > 0:
+            result.extend(((expense, amount, Decimal(0)), (liability, Decimal(0), amount)))
+    return result
+
+
+def verify_declaration_voucher_lines(row, lines, *, reversal=False):
+    """Verify actual layout against persisted tax facts, never total alone.
+
+    For a reversal row is the proven *original* declaration (including the
+    explicit accounting-period VAT case), not the new correction's amount.
+    """
+    if isinstance(row, VATDeclaration):
+        from account_codes import VAT_UNPAID_TRANSFER, VAT_UNPAID
+        amount = _declared_amount(row.vat_payable_l1)
+        if amount <= 0:
+            raise _fail('VAT转出申报未有明确正向应纳金额')
+        expected = [(VAT_UNPAID_TRANSFER, amount, Decimal(0)), (VAT_UNPAID, Decimal(0), amount)]
+    elif isinstance(row, SurchargeDeclaration):
+        expected = _surcharge_lines(row)
+    else:
+        raise _fail('未知实际税声明类型')
+    if reversal:
+        expected = [(code, credit, debit) for code, debit, credit in expected]
+    actual = [(line['account_code'], line['debit'], line['credit']) for line in lines]
+    if not expected or Counter(actual) != Counter(expected):
+        raise _fail('税凭证真实逐项科目与借贷金额和明确申报版本不一致')
+
+
+def surcharge_original(db, account_id, period, existing):
+    original = active_tax_move(db, account_id, EntityType.TAX_SURCHARGE.value, period)
+    if existing is None:
+        if original is not None:
+            raise _fail('已存在附加税凭证但没有当前明确申报原件，待核，不新记第二张。')
+        return None
+    if bool(original) != bool(existing.total_l1 > 0):
+        raise _fail('原附加税分项事实与有效凭证存在缺口，须先独立核对。')
+    if original is not None:
+        lines = db.query(AccountMoveLine, LedgerAccount.code).join(LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+            AccountMoveLine.move_id == original.id, LedgerAccount.ledger_id == original.ledger_id).all()
+        verify_declaration_voucher_lines(existing, [{"account_code": code, "debit": line.debit_l2,
+                                                   "credit": line.credit_l2} for line, code in lines])
+    return original

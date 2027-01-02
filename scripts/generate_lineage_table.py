@@ -329,10 +329,12 @@ def collect_field_lineage() -> dict[str, Any]:
         gap = gaps_by_col.get(fp)
         vs = violations_by_field.get(fp, [])
 
-        if gap:
+        if vs:
+            first = next((v for v in vs if v["severity"] == "ERROR"), vs[0])
+            label = "错误" if first["severity"] == "ERROR" else "告警"
+            status = f"{label}({first['code']})"
+        elif gap:
             status = gap["conclusion"]
-        elif vs:
-            status = f"预期告警({vs[0]['code']})"
         elif ws and rs:
             status = "完整闭环"
         elif ws and not rs:
@@ -531,7 +533,7 @@ def collect_financial_reports() -> dict[str, Any]:
             tables_fields.append("Invoice.tax_amount_l1 + Invoice.certification_status_l3")
             origins.append("销项发票税额 − 已认证进项专票税额")
         elif fname == "TAX_BASE_PROFIT":
-            from crud.finance._profit import (
+            from domain.profit_basis import (
                 REVENUE_CODES, COST_CODES, EXPENSE_CODES,
                 NON_OP_INCOME_CODES, NON_OP_EXPENSE_CODES,
             )
@@ -540,7 +542,7 @@ def collect_financial_reports() -> dict[str, Any]:
             formula_text = f"{formula_cn}（收入-成本-费用+营业外收支，排除月结/年结）"
             tables_fields.append("AccountMoveLine.debit_l2/credit_l2 + AccountMove.source_type")
             origins.append(
-                "月结所得税与利润表共用 compute_cumulative_profit（crud/finance/_profit.py）")
+                "月结所得税与利润表共用 compute_cumulative_profit（domain/profit_basis.py）")
         else:
             formula_text = f"{formula_cn} ({fname})"
 
@@ -874,6 +876,19 @@ def _md_esc(text: str) -> str:
     return (text or "—").replace("|", "\\|").replace("\n", " ").strip() or "—"
 
 
+def lineage_health(violations: list[dict[str, str]]) -> tuple[int, int, int]:
+    """Never describe an arbitrary violation as an acknowledged warning."""
+    errors = sum(v["severity"] == "ERROR" for v in violations)
+    warnings = sum(v["severity"] == "WARNING" for v in violations)
+    return errors, warnings, len(violations) - errors - warnings
+
+
+def violation_disposition(violation: dict[str, str]) -> str:
+    if violation["severity"] == "ERROR":
+        return "阻断，须修复后复验"
+    return "核对门禁登记及具体字段，不自动视为已确认"
+
+
 def render_markdown(data: dict[str, Any]) -> str:
     fl = data["field_lineage"]
     fin = data["financial_reports"]
@@ -906,7 +921,8 @@ def render_markdown(data: dict[str, Any]) -> str:
     lines.append(f"| 字段血缘 | 写入/派生声明（`@writes`/`@derives`） | {fl['total_write_decls']} | 覆盖 {fl['unique_written_fields']} 个唯一写入字段 |")
     lines.append(f"| 字段血缘 | 读取声明（`@reads`） | {fl['total_read_decls']} | 覆盖 {fl['unique_read_fields']} 个唯一读取字段 |")
     lines.append(f"| 字段血缘 | 显式退出项（`coverage_gaps.py`） | {len(fl['gaps'])} | 与不变量门禁同源，无第二套豁免 |")
-    lines.append(f"| 字段血缘 | 不变量告警（TS01–TS05） | {len(fl['violations'])} | 0 ERROR，{len(fl['violations'])} 条已登记预期 WARNING（银行余额 L1→L4 跳层） |")
+    errors, warnings, other = lineage_health(fl["violations"])
+    lines.append(f"| 字段血缘 | 不变量告警（TS01–TS05） | {len(fl['violations'])} | {errors} ERROR，{warnings} WARNING，{other} 其他 |")
     lines.append(f"| 财务报表 | 资产负债表（会小企01表） | {len(fin['balance_sheet'])} 行 | 来自 `reports/cwbb_lines.py` + `definitions/balance_sheet.py` |")
     lines.append(f"| 财务报表 | 利润表（会小企02表） | {len(fin['income_statement'])} 行 | 来自 `reports/cwbb_lines.py` + `definitions/income_statement.py` |")
     lines.append(f"| 财务报表 | 现金流量表（会小企03表） | {len(fin['cash_flow'])} 行 | 来自 `reports/cash_flow_lines.py` + `definitions/cash_flow.py` |")
@@ -923,12 +939,12 @@ def render_markdown(data: dict[str, Any]) -> str:
         "完整闭环": "同时具备写入（`@writes`/`@derives`）与读取（`@reads`）声明",
         "已写未声明读": "已有写入声明；下游多为列表/详情回显或报表通过总账间接取数",
         "已读未声明写": "已有读取声明，写入路径需结合原始建账/迁移或外部录入确认",
-        "预期告警(TS04)": "已在 `test_lineage_registry.py::ACK_TS04_FIELDS` 显式确认的 L1→L4 缓存派生",
         "退出-非真相源": "状态位或主数据文本，不参与数值推导，永久退出血缘",
         "退出-候选退役": "生产代码零引用或遗留形状，待重建评估退役",
     }
     for st, cnt in sorted(fl["status_counts"].items(), key=lambda x: (-x[1], x[0])):
-        lines.append(f"| {_md_esc(st)} | {cnt} | {_md_esc(status_explain.get(st, '—'))} |")
+        explanation = status_explain.get(st, "需查看不变量告警明细" if st.startswith(("错误(", "告警(")) else "—")
+        lines.append(f"| {_md_esc(st)} | {cnt} | {_md_esc(explanation)} |")
     lines.append("")
 
     # ── 二、视角一：全库字段级血缘总表 ──
@@ -1028,7 +1044,7 @@ def render_markdown(data: dict[str, Any]) -> str:
     # ── 五、显式退出清单、结构性缺口与预期告警 ──
     lines.append("---")
     lines.append("")
-    lines.append("## 五、显式退出清单、结构性缺口与预期告警")
+    lines.append("## 五、显式退出清单、结构性缺口与告警")
     lines.append("")
     lines.append("### 5.1 不变量告警（TS01–TS05）")
     lines.append("")
@@ -1038,7 +1054,7 @@ def render_markdown(data: dict[str, Any]) -> str:
         for v in fl["violations"]:
             lines.append(
                 f"| `{v['code']}` | {v['severity']} | `{v['field']}` | {_md_esc(v['message'])} "
-                f"| 已在 `tests/invariants/test_lineage_registry.py::ACK_TS04_FIELDS` 双向锁定为预期形状 |"
+                f"| {violation_disposition(v)} |"
             )
     else:
         lines.append("当前 0 条告警。")
@@ -1066,6 +1082,7 @@ def render_html(data: dict[str, Any]) -> str:
     fl = data["field_lineage"]
     fin = data["financial_reports"]
     tax = data["tax_declarations"]
+    errors, warnings, other = lineage_health(fl["violations"])
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1234,7 +1251,7 @@ def render_html(data: dict[str, Any]) -> str:
       <div class="kpi"><div class="label">数据模型 / 声明模块</div><div class="val">{fl['model_count']} / {fl['declaration_module_count']}</div><div class="hint">SQLAlchemy ORM / loader.py</div></div>
       <div class="kpi"><div class="label">追踪字段总数</div><div class="val">{len(fl['fields'])}</div><div class="hint">已声明写 {fl['unique_written_fields']} · 已声明读 {fl['unique_read_fields']}</div></div>
       <div class="kpi"><div class="label">血缘声明总条数</div><div class="val">{fl['total_write_decls']} 写 / {fl['total_read_decls']} 读</div><div class="hint">@writes / @derives / @reads</div></div>
-      <div class="kpi"><div class="label">不变量告警 (TS01–TS05)</div><div class="val">{len(fl['violations'])}</div><div class="hint">0 ERROR · 2 条已登记 TS04 预期跳层</div></div>
+      <div class="kpi"><div class="label">不变量告警 (TS01–TS05)</div><div class="val">{len(fl['violations'])}</div><div class="hint">{errors} ERROR · {warnings} WARNING · {other} 其他</div></div>
       <div class="kpi"><div class="label">财务报表法定行次</div><div class="val">{len(fin['all_rows'])}</div><div class="hint">资产负债表 {len(fin['balance_sheet'])} · 利润表 {len(fin['income_statement'])} · 现金流 {len(fin['cash_flow'])}</div></div>
       <div class="kpi"><div class="label">税务申报追踪栏次</div><div class="val">{len(tax['all_rows'])}</div><div class="hint">2027 新表 · 2026 旧表 · 附加税 · 所得税 · 折旧 · 业务信息</div></div>
     </div>

@@ -25,7 +25,7 @@ from services.expense_payment_allocations import (
     allocations_by_payment_ids,
 )
 from commands.base import dispatch
-from commands.cash_commands import CreatePayment, ReversePayment
+from commands.payment_commands import CreatePayment, ReversePayment
 
 router = APIRouter()
 

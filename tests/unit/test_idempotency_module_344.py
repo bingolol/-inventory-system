@@ -11,6 +11,7 @@
 清单：新命令声明幂等就自动进集合，改名的命令也不会留下过期名字。
 """
 from test_support import command_session as command_fixtures
+from test_support.command_impact import READ_ONLY_PROBE_IMPACT
 from dataclasses import dataclass
 from datetime import date
 
@@ -63,6 +64,7 @@ def test_dispatch_runs_replay_before_closed_period_gate(db):
         business_date_field = "data.business_date"
         data: object = None
         contract = CommandContract(
+            impact=READ_ONLY_PROBE_IMPACT,
             validation=(ValidationCheck("shape", _noop),),
             idempotency=IdempotencyDecl(key="data.business_date", source="探针"),
             audit=lambda cmd, inner_db, result: (
@@ -88,7 +90,7 @@ def test_dispatch_runs_replay_before_closed_period_gate(db):
             AccountPeriod.ledger_id == ledger.id,
             AccountPeriod.name == "2026-07").first():
         db.add(AccountPeriod(ledger_id=ledger.id, name="2026-07",
-                             date_start=date(2026, 7, 1), date_end=date(2026, 8, 1),
+                             date_start=date(2026, 7, 1), date_end=date(2026, 7, 31),
                              state="closed"))
         db.commit()
     assert is_period_closed(db, 1, probe_period) is True

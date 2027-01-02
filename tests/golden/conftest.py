@@ -19,11 +19,16 @@ if _GOLDEN not in sys.path:
 import pytest
 from test_support.http_client import IsolatedTestClient
 from test_support.auth import test_auth_headers
+from golden_helpers import golden_http_runtime
 from main import app
 
 # ═══ 共享 client fixture ═══
 @pytest.fixture
 def client():
-    with IsolatedTestClient(app, token_provider=test_auth_headers) as c:
-        c.headers.update({"X-Operator": "user"})
-        yield c
+    with golden_http_runtime() as fixture_sessions:
+        def request_headers():
+            return test_auth_headers(session_factory=fixture_sessions)
+
+        with IsolatedTestClient(app, token_provider=request_headers) as c:
+            c.headers.update({"X-Operator": "user"})
+            yield c

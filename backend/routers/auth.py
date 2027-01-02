@@ -15,7 +15,7 @@ from enums import UserRole
 from errors import BusinessError, ErrorCode
 from services import auth_audit
 import models
-from models import Account, UserAccount
+from models import UserAccount
 from schemas.user import (
     LoginRequest, LoginResponse,
     InitialSetupRequest, AutoLoginSetupRequest,
@@ -33,7 +33,7 @@ from services.auth_policy import (
 from services.passwords import generate_salt as _generate_salt
 from services.passwords import generate_temporary_password as _generate_temporary_password
 from services.passwords import hash_password as _hash_password
-from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
+from commands.account_commands import bootstrap_available, bootstrap_first_account
 
 from instance_identity import get_restore_epoch
 from ledger_identity import new_ledger_uid
@@ -176,25 +176,16 @@ def _record_login_failure(db: Session, user: models.User,
     return locked
 
 
-def _admin_exists(db: Session) -> bool:
-    """初始化入口的唯一判据：库里是否已存在管理员账号。
-
-    只看管理员而不是看用户总数：普通成员账号的存在不构成「已初始化」，
-    但只要有管理员，首启建号这条通道就必须永久关闭——它是给空库用的，
-    不是给「忘记密码/账号停用」用的恢复通道（恢复走本机 scripts/auth_admin.py）。
-    判据只此一处，状态接口与建号接口共用，不允许两边各写一套。
-    """
-    return db.query(models.User).filter(
-        models.User.role == UserRole.ADMIN,
-    ).first() is not None
+def _require_empty_bootstrap(db: Session) -> None:
+    """与正式首账初始化共用判据，并先锁定，禁止并发认领已有账本。"""
+    begin_immediate(db)
+    if not bootstrap_available(db):
+        raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
 
 
 @router.get("/api/auth/bootstrap-status", response_model=BootstrapStatusResponse)
 def bootstrap_status(db: Session = Depends(get_db)):
-    """空库引导状态：只有库里没有任何管理员时才允许网页创建首个管理员。
-
-    一旦存在管理员，can_bootstrap 永久为假，网页不再给出任何建号入口。
-    """
+    """只在用户、账本和总账均为空时允许网页首启。已有数据走本机恢复。"""
     total = db.query(models.User).count()
     active_admins = db.query(models.User).filter(
         models.User.role == UserRole.ADMIN,
@@ -203,31 +194,16 @@ def bootstrap_status(db: Session = Depends(get_db)):
     return BootstrapStatusResponse(
         has_users=total > 0,
         has_active_admin=active_admins > 0,
-        can_bootstrap=not _admin_exists(db),
+        can_bootstrap=bootstrap_available(db),
     )
 
 
 @router.post("/api/auth/register", response_model=LoginResponse)
 def register(body: InitialSetupRequest, request: Request,
              db: Session = Depends(get_db)):
-    """首次初始化：仅当库里没有任何管理员时创建首个管理员。
-
-    一旦存在管理员就永久拒绝，不因账号停用、忘记密码或数据异常而重新开放。
-    新增账号只能由管理员在「用户管理」中创建；恢复走本机 scripts/auth_admin.py。
-    """
-    begin_immediate(db)
-    if _admin_exists(db):
-        raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
-
-    validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
-    account = db.query(models.Account).first()
-    if account is None:
-        account = Account(name="默认账本", type="company", code="default",
-                          taxpayer_type_l3=body.taxpayer_type,
-                          urban_tax_rate_tier_l3=body.urban_tax_rate_tier)
-        db.add(account)
-        db.flush()
-    record_initial_history(db, account, account.taxpayer_type_l3)
+    """空工作区创建首账与管理员；已有数据不允许匿名认领，恢复走本机管理工具。"""
+    _require_empty_bootstrap(db)
+    account = bootstrap_first_account(db, body.taxpayer_type, body.urban_tax_rate_tier)
 
     salt = _generate_salt()
     user = models.User(
@@ -288,28 +264,12 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 @router.post("/api/auth/auto-login", response_model=LoginResponse)
 def auto_login(body: AutoLoginSetupRequest, request: Request,
                db: Session = Depends(get_db)):
-    """首次初始化：仅当库里没有任何管理员时可用。
-    自动创建默认账本 + admin 账号，口令取 AUTO_LOGIN_PASSWORD 环境变量；
-    没配该变量即拒绝建号——猜一个口令写进哈希，等于给任何知道这条路径的人留门。
-    纳税人类型与城建税档次由请求显式携带，不落默认值。
-    已存在管理员时与 register 走同一判据，永久拒绝。"""
-    begin_immediate(db)
-    if _admin_exists(db):
-        raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
-
+    """空工作区创建首账与 admin；口令只取 AUTO_LOGIN_PASSWORD，不设默认值。"""
+    _require_empty_bootstrap(db)
     pwd = os.environ.get("AUTO_LOGIN_PASSWORD")
     if not pwd:
         raise BusinessError(code=ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED)
-
-    validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
-    acct = db.query(Account).first()
-    if acct is None:
-        acct = Account(name="默认账本", type="company", code="default",
-                       taxpayer_type_l3=body.taxpayer_type,
-                       urban_tax_rate_tier_l3=body.urban_tax_rate_tier)
-        db.add(acct)
-        db.flush()
-    record_initial_history(db, acct, acct.taxpayer_type_l3)
+    acct = bootstrap_first_account(db, body.taxpayer_type, body.urban_tax_rate_tier)
     salt = _generate_salt()
     user = models.User(
         username="admin",

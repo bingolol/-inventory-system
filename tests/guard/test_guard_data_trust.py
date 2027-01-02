@@ -110,9 +110,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
           "def absent(payment):\n"
           "    return payment.amount_l1 or None\n")],
     ),
-    # 在册特许位只剩 backend/crud/base.py 的 taxpayer_type（建账初始身份，
-    # 无专票承接，键集统一后并入 #241/#242 的修复面）；凭证引擎与 MCP 主数据
-    # 已无特许位，不再拿它们当样例
+    # 原建账身份特许位已经真实撤销；相同历史形态继续作为 G-48 的反向回归样例。
     "G-48": (
         [("backend/crud/base.py",
           "def create_account(ctx):\n"
@@ -225,8 +223,13 @@ def test_g48_uses_the_same_detector_as_g40_without_sanctions():
     """G-48 与 G-40 是同一判据：G-40 豁免位上 G-48 必报，两规则其余命中应一致。"""
     rel, source = SAMPLES["G-48"][0][0]
     g48 = rdt.scan_freeze_source(rel, source, ["G-48"])
-    g40_sanctioned = list(rules._detect_g40(rel, ast.parse(source)))
-    assert g48 and not g40_sanctioned, "特许位上 G-40 应豁免、G-48 应报红"
+    assert g48
+    actual_g40 = list(rules._detect_g40(rel, ast.parse(source)))
+    assert [v.message for v in actual_g40] == [v.message for v in g48]
+    # 只在合成调用中注入该旧形态的特许投影；生产登记仍为空。
+    g40_sanctioned = list(rules._detect_g40(
+        rel, ast.parse(source), sanctions=frozenset({(rel, "taxpayer_type")})))
+    assert g48 and not g40_sanctioned, "合成特许位上 G-40 应豁免、G-48 应报红"
     assert g48[0].message == (
         "缺 taxpayer_type 时猜业务值 'small_scale'，属兜底分支；缺值请显式要求或抛 "
         "BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)")

@@ -26,6 +26,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
+from test_support.period_source import explicit_test_period_id
 from test_support import command_session as command_fixtures
 
 import models
@@ -280,7 +281,7 @@ class TestProjectedPnlCarry:
 
         # 执行真实结转（测试库允许写），凭证行必须与预检 items 一一对应
         from engine_period_close import PeriodCloseEngine
-        result = PeriodCloseEngine(db).execute(1, PERIOD)
+        result = PeriodCloseEngine(db).execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))
         assert result["status"] == "ok"
         executed = self._executed_lines(db, ledger.id)
         executed_normalized = {
@@ -302,7 +303,7 @@ class TestProjectedPnlCarry:
         assert carry["year_end_transfer"] == 10000.0
 
         from engine_period_close import PeriodCloseEngine
-        result = PeriodCloseEngine(db).execute(1, "2026-12")
+        result = PeriodCloseEngine(db).execute(1, "2026-12", account_period_id=explicit_test_period_id(db, 1, "2026-12"))
         assert result["year_close"]["transferred"] == 10000.0
 
     def test_already_closed_period_flagged(self, db, ledger):
@@ -312,7 +313,7 @@ class TestProjectedPnlCarry:
             (MAIN_BUSINESS_INCOME, Decimal("0"), Decimal("800.00")),
         ], datetime(2026, 6, 10))
         db.commit()
-        assert PeriodCloseEngine(db).execute(1, PERIOD)["status"] == "ok"
+        assert PeriodCloseEngine(db).execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))["status"] == "ok"
 
         preview = preview_month_close(db, 1, PERIOD)
         assert preview["projected_pnl_carry"]["already_closed"] is True
@@ -431,7 +432,7 @@ class TestBankReconciliationBlocker:
 
     def test_unreadable_bank_state_is_unavailable_not_confirmed(self, db, ledger, monkeypatch):
         """读取失败 → unavailable + all_confirmed=False，不能填 True 冒充已对账。"""
-        import commands.month_end_preview as preview_mod
+        import commands.month_end_precheck as preview_mod
 
         def boom(db_, account_id, period):
             raise RuntimeError("模拟调节表读取失败")
@@ -548,7 +549,7 @@ class TestClosedStateSeparatedFromPermission:
             (MAIN_BUSINESS_INCOME, Decimal("0"), Decimal("800.00")),
         ], datetime(2026, 6, 10))
         db.commit()
-        assert PeriodCloseEngine(db).execute(1, PERIOD)["status"] == "ok"
+        assert PeriodCloseEngine(db).execute(1, PERIOD, account_period_id=explicit_test_period_id(db, 1, PERIOD))["status"] == "ok"
 
         result = preview_month_close(db, 1, PERIOD)
 
@@ -670,7 +671,7 @@ class TestPendingItemsAggregation:
 
     def test_query_failure_raises_not_empty_list(self, db, ledger, monkeypatch):
         """查询失败整体报错，不能返回空清单冒充"没有待核"。"""
-        import commands.month_end_preview as preview_mod
+        import commands.month_end_precheck as preview_mod
         from errors import BusinessError
 
         def boom(*args, **kwargs):

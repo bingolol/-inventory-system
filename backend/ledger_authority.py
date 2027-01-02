@@ -8,6 +8,7 @@ from datetime import datetime
 import hashlib
 
 from errors import BusinessError, ErrorCode
+from domain.workspace_scope import LedgerScope, WorkspaceScope
 from instance_identity import get_runtime_identity
 from ledger_identity import retirement_absence_sql, valid_ledger_uid
 
@@ -360,3 +361,32 @@ def require_gl_ledger_owner(db, scope: AuthorizedLedger, gl_ledger_id: int) -> N
             or type(gl_ledger_id) is not int or current.gl_ledger_id != gl_ledger_id
             or scope.gl_ledger_id not in (None, gl_ledger_id)):
         raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
+
+
+def normalize_ledger_scope(authorized) -> LedgerScope:
+    return LedgerScope(
+        account_id=authorized.account_id,
+        ledger_uid=str(authorized.ledger_uid) if authorized.ledger_uid is not None else "",
+        workspace_id=str(authorized.workspace_id) if authorized.workspace_id is not None else "",
+        instance_id=str(authorized.instance_id) if authorized.instance_id is not None else "",
+        restore_epoch=str(authorized.restore_epoch) if authorized.restore_epoch is not None else "",
+        authenticated_user_id=str(authorized.authenticated_user_id) if authorized.authenticated_user_id is not None else "",
+        session_uid=str(authorized.session_uid) if authorized.session_uid is not None else "",
+        gl_ledger_id=authorized.gl_ledger_id,
+        lifecycle_revision=authorized.lifecycle_revision,
+        session_kind=authorized.session_kind,
+        membership_generation=authorized.membership_generation,
+        parent_session_uid=authorized.parent_session_uid,
+    )
+
+
+
+def actual_auth_scope(db, account_id, *, write=True) -> LedgerScope:
+    """Only consume the T1 server-authenticated scope, never caller identity."""
+    return normalize_ledger_scope(require_authorized_ledger(db, account_id=account_id, authority=None, write=write))
+
+
+def actual_workspace_scope(db, *, write=True):
+    a = require_authorized_workspace(db, write=write, admin_only=True)
+    return WorkspaceScope(a.workspace_id, a.instance_id, a.restore_epoch,
+                          str(a.authenticated_user_id), a.session_uid, a.role)

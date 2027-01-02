@@ -55,7 +55,7 @@
           </table>
         </div>
         <p v-for="item in impact.inventory_changes" :key="item.product_id">{{ productName(item.product_id) }}：库存变动 {{ item.quantity }}，金额 {{ item.value }} 元</p>
-        <p v-if="record.result">{{ businessNames[record.result.business_type] }} #{{ record.result.business_id }}<span v-if="record.result.invoice_id">；发票 #{{ record.result.invoice_id }}</span><span v-if="record.result.personal_advance_id">；个人垫付单 #{{ record.result.personal_advance_id }}</span></p>
+        <p v-if="record.result">{{ enums.getLabel('source_ref_types', record.result.business_type) }} #{{ record.result.business_id }}<span v-if="record.result.invoice_id">；发票 #{{ record.result.invoice_id }}</span><span v-if="record.result.personal_advance_id">；个人垫付单 #{{ record.result.personal_advance_id }}</span></p>
       </section>
       <el-alert v-if="resultUnknown" type="warning" :closable="false" show-icon role="alert"
                 class="business-result-unknown" data-testid="result-unknown">
@@ -98,19 +98,11 @@ const same=()=>active&&original.verified&&authority.same(original)&&props.intake
 watch(authority.key,()=>{record.value=null;for(const key of Object.keys(form))delete form[key];form.items=[];products.value=[];suppliers.value=[];customers.value=[];banks.value=[];loadError.value='账本或授权已变化，请回收件箱重新选择原件。'},{flush:'sync'})
 onBeforeUnmount(() => { active = false })
 const options = (entries) => entries.map(([value, label]) => ({ value, label }))
-const businessNames = { purchase_order: '采购记录', sale_order: '销售记录', fixed_asset: '固定资产记录', expense: '费用记录' }
-// 用途值集唯一出处 backend/enums.py：purchase 支走 purchase_purpose，其余分支走
-// intake_purpose_by_business_kind（labels 是本分支的界面文案，'resale' 在采购支文案不同）
-const branchPurposeLabels = {
-  sale: { resale: '销售商品', service: '维修等服务' },
-  fixed_asset: { self_use: '公司自用固定资产' },
-  expense: { expense: '已经发生的费用' },
-}
+// Business names and contextual purpose labels come from /api/enums.
 const purposeOptions = computed(() => {
   if (form.business_kind === 'purchase') return enums.purchasePurposeOptions
   const values = enums.getValues('intake_purpose_by_business_kind')[form.business_kind] || []
-  const labels = branchPurposeLabels[form.business_kind] || {}
-  return values.map(value => ({ value, label: labels[value] || value }))
+  return values.map(value => ({ value, label: enums.getLabel(`intake_${form.business_kind}_purpose`, value) }))
 })
 // 收付款方式按业务类型取合法组合（判据在 backend/enums.py，界面不抄规则）：
 // 销售回款不能选个人垫付——个人代收客户货款不产生任何收款事实。
@@ -123,7 +115,7 @@ watch(() => form.business_kind, () => {
 })
 const fields = computed(() => {
   const result = [
-    { key: 'business_kind', options: options([['purchase', '购入材料或商品'], ['sale', '销售商品或服务'], ['fixed_asset', '购入自用设备'], ['expense', '费用支出']]) },
+    { key: 'business_kind', options: enums.getValues('intake_business_kind').map(value => ({ value, label: enums.getLabel('intake_business_kind', value) })) },
     { key: 'purpose', options: purposeOptions.value }, { key: 'actual_date', type: 'date' },
     { key: 'delivery_completed', options: options([[true, '已完成'], [false, '尚未完成']]) },
     { key: 'amount_with_tax' }, { key: 'tax_amount' },
@@ -180,12 +172,26 @@ const impact = computed(() => record.value?.result || record.value?.preview)
 const statusText = computed(() => {
   if (props.intake.status === 'linked') return '已关联已有发票，请核对原业务记录'
   if (!record.value?.revision) return props.intake.status === 'posted' ? '已有入账记录，请核对关联发票' : '尚未确认业务事实'
-  return { draft: '已保存事实，尚未入账', previewed: '预演已就绪，尚未入账', failed: '处理失败，尚未入账', executed: '已执行入账' }[record.value.status]
+  return enums.getLabel('intake_business_status', record.value.status) || '状态待核对'
 })
 const accountNames = { '1002': '银行存款', '1122': '应收账款', '1403': '原材料', '1405': '库存商品', '1601': '固定资产', '2202': '应付账款', '2241': '其他应付款', '222101': '增值税销项税额', '222102': '增值税进项税额', '222103': '应交增值税', '6001': '主营业务收入', '6401': '主营业务成本', '6601': '管理费用', '6602': '销售费用', '6603': '财务费用' }
 function accountName(code) { return `${accountNames[code] || '其他科目'}（${code}）` }
 function productName(id) { return products.value.find(item => item.id === id)?.name || `产品 #${id}` }
+function checkedBusiness(data) {
+  if(!data || data.intake_id!==intakeIdAtOpen || !Number.isSafeInteger(data.revision) || data.revision<0 ||
+    !data.facts || typeof data.facts!=='object' || Array.isArray(data.facts) ||
+    (data.facts.items!=null&&!Array.isArray(data.facts.items)) || !Array.isArray(data.history) ||
+    !Array.isArray(data.missing_fields) || !data.field_labels || typeof data.field_labels!=='object' ||
+    typeof data.status!=='string' || !data.status)
+    throw new Error('收件业务原件、版本或事实不匹配，请重新读取')
+  return data
+}
+async function readIntakeBusiness(id,scope) {
+  const data=await intakeApi.getBusiness(id,scope)
+  return checkedBusiness(data)
+}
 function apply(data) {
+  checkedBusiness(data)
   // 拿到服务器最新记录后业务结论已明确，撤销「结果待核对」警示
   resultUnknown.value = false
   record.value = data
@@ -240,7 +246,7 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [data, ps, ss, cs, bs] = await Promise.all([intakeApi.getBusiness(intakeId,original.api),
+    const [data, ps, ss, cs, bs] = await Promise.all([readIntakeBusiness(intakeId,original.api),
       readAllPages(params=>productApi.getProducts(params,original.api),{},isCurrent),
       readAllPages(params=>partnerApi.getSuppliers(params,original.api),{},isCurrent),
       readAllPages(params=>partnerApi.getCustomers(params,original.api),{},isCurrent), bankApi.getBankAccounts(original.api)])
@@ -262,7 +268,7 @@ async function perform(action, request, { onResultUnknown } = {}) {
     const data = await request()
     if(!same())return
     if(action==='execute'){
-      try{const actual=await intakeApi.getBusiness(intakeIdAtOpen,original.api);if(!same())return;apply(actual);if(actual.status!=='executed')resultUnknown.value=true}catch{if(same())resultUnknown.value=true}
+      try{const actual=await readIntakeBusiness(intakeIdAtOpen,original.api);if(!same())return;apply(actual);if(actual.status!=='executed')resultUnknown.value=true}catch{if(same())resultUnknown.value=true}
     }else apply(data)
     if(same())emit('changed')
     if (data.status === 'failed') ElMessage.error(data.last_error?.message || '未完成，请核对原因')

@@ -76,7 +76,8 @@
             <div class="mcp-impact">{{ item.impact }}</div>
           </li>
         </ul>
-        <div v-else class="mcp-hint">当前没有可识别的待核事项（未列出的资料不等于已核清）</div>
+        <div v-else-if="pendingTotal!==null" class="mcp-hint">当前没有可识别的待核事项（未列出的资料不等于已核清）</div>
+        <div v-else class="mcp-hint">待核事项清单不可读，不能当作没有待核事项。</div>
         <div v-if="pending.amount_unknown_count" class="mcp-hint">
           其中 {{ pending.amount_unknown_count }} 项金额未知，未按 0 计。
         </div>
@@ -98,6 +99,8 @@
 <script setup>
 import { computed,ref,watch,onBeforeUnmount } from 'vue'
 import {createLedgerScope} from '../utils/ledgerScope'
+import {decodeFields,DecodeError} from '../composables/readResource'
+import {needsProjectCloseConfirmation} from '../utils/monthClose'
 import { useRouter } from 'vue-router'
 import financeApi from '../api/finance'
 import { useEnumsStore } from '../stores/enums'
@@ -144,7 +147,7 @@ const closedLabel = computed(() => preview.value?.closed_state?.label || '月结
 const closedNote = computed(() => preview.value?.closed_state?.note || '')
 const closedClass = computed(() => (preview.value?.closed_state?.closed ? 'ok' : 'warn'))
 
-const canCloseLabel = computed(() => (preview.value?.can_close ? '可执行' : '存在阻断'))
+const canCloseLabel = computed(() => (preview.value?.can_close ? '可执行' : needsProjectCloseConfirmation(preview.value)?'待确认项目成本':'存在阻断'))
 
 const bankLabel = computed(() => bankStateLabel(bank.value.state))
 const bankNote = computed(() => bank.value.note || '')
@@ -175,6 +178,40 @@ function go(route) {
   if (route) router.push(route)
 }
 
+// Preview is the server's read-only truth, not a second implementation of close policy.
+function decodePreview(raw,period,accountId){
+  const data=decodeFields(raw,{period:'string',account_id:'number',readonly:'boolean',can_close:'boolean',
+    closed_state:'object',blockers:'array',bank_reconciliation:'object',pending_items:'object',
+    qualification:'object',force_review:'object',reconciliation:'object'},{label:'月结预检'})
+  const state=decodeFields(data.closed_state,{period:'string',label:'string',note:'string'},{label:'月结期间状态'})
+  const force=decodeFields(data.force_review,{period:'string',can_force:'boolean'},{label:'原期间重结事实'})
+  const bank=decodeFields(data.bank_reconciliation,{state:'string',all_confirmed:'boolean',blocking:'boolean',items:'array',note:'string'},{label:'银行对账'})
+  const pending=decodeFields(data.pending_items,{items:'array',coverage_gaps:'array',note:'string'},{label:'待核事项'})
+  const reconciliation=decodeFields(data.reconciliation,{period:'string',read_only:'boolean',checks:'array'},{label:'核对结果'})
+  decodeFields(data.qualification,{note:'string'},{label:'所得税资格'})
+  for(const item of data.blockers)decodeFields(item,{code:'string',message:'string'},{label:'月结阻断'})
+  for(const item of bank.items)decodeFields(item,{bank_account_id:'number',bank_name:'string',account_number:'string',state:'string',confirmed:'boolean'},{label:'银行原账户'})
+  for(const item of pending.items){
+    decodeFields(item,{source_type:'string',subject:'string',impact:'string',route:'string'},{label:'待核事项原件'})
+    if(!('amount' in item)||!(item.amount===null||Number.isFinite(item.amount)))throw new DecodeError('待核事项实际金额字段缺失')
+  }
+  const count=v=>v===null||(Number.isInteger(v)&&v>=0)
+  if(data.period!==period||String(data.account_id)!==accountId||data.readonly!==true||state.period!==period||
+    !('closed' in data.closed_state)||!(data.closed_state.closed===null||typeof data.closed_state.closed==='boolean')||
+    force.period!==period||reconciliation.period!==period||reconciliation.read_only!==true||
+    data.can_close!==(data.blockers.length===0)||(data.closed_state.closed===null&&data.can_close)||
+    !('total' in data.pending_items)||!count(data.pending_items.total)||
+    !('amount_unknown_count' in data.pending_items)||!count(data.pending_items.amount_unknown_count)||
+    (data.pending_items.total!==null&&data.pending_items.total!==pending.items.length)||
+    !pending.coverage_gaps.every(item=>typeof item==='string')||!('unclosed_projects' in raw))
+    throw new DecodeError('月结预检与实际所选账套、属期或必要事实不匹配')
+  if(raw.unclosed_projects!==null){
+    const projects=decodeFields(raw.unclosed_projects,{items:'array'},{label:'未结转项目'})
+    for(const item of projects.items)decodeFields(item,{project_id:'number',project_name:'string',entry_count:'number',unclosed_amount:'number'},{label:'未结转项目原件'})
+  }
+  return raw
+}
+
 async function load() {
   if(!props.period){
     ++requestSeq;preview.value=null;loading.value=false;error.value='';emit('loaded',null)
@@ -187,8 +224,7 @@ async function load() {
   try {
     const data = await financeApi.monthClosePreview(period,scope.api)
     if(seq!==requestSeq||!authority.same(scope)||props.period!==period)return  // 旧请求晚到：丢弃
-    if(!data||data.period!==period||String(data.account_id)!==scope.api._boundAccountId)throw Error('月结预检与实际所选账套或属期不匹配')
-    preview.value=data
+    preview.value=decodePreview(data,period,scope.api._boundAccountId)
     error.value = ''
     emit('loaded',preview.value)
     return preview.value

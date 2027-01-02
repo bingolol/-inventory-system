@@ -494,6 +494,25 @@ class Test声明清单合一:
         assert "TaxpayerTypeHistory.taxpayer_type_l3" in read_fields, "engine_income_tax 的 @reads 未被加载"
         assert REGISTRY.writes, "加载后注册表为空，判据形同失效"
 
+    def test_影响契约实际列声明进入统一注册表(self):
+        """只登记模块名不算通过，真实观察器的每一条列引用必须由加载器注册。"""
+        from lineage import REGISTRY, declaration_module_names, load_declarations
+
+        expected = {
+            ("commands.impact_journal", "observe_journal_posting", "LedgerAccountBalance.balance_l4"),
+            ("commands.impact_journal", "observe_journal_posting", "LedgerAccountBalance.debit_total_l4"),
+            ("commands.impact_journal", "observe_journal_posting", "LedgerAccountBalance.credit_total_l4"),
+            ("commands.orders._invoice_impact", "_read_create", "PersonalAdvance.paid_amount_l4"),
+            ("commands.reconciliation_observations", "read_actual_cache_observations", "Inventory.quantity_l4"),
+            ("commands.reconciliation_observations", "read_actual_cache_observations", "Inventory.average_cost_l4"),
+            ("commands.reconciliation_observations", "read_actual_cache_observations", "Inventory.total_value_l4"),
+            ("commands.reconciliation_observations", "read_actual_cache_observations", "BankAccount.balance_l4"),
+        }
+        assert {module for module, _, _ in expected} <= declaration_module_names()
+        assert not load_declarations()
+        actual = {(r.func_module, r.func_qualname, r.field.path) for r in REGISTRY.reads}
+        assert expected <= actual, expected - actual
+
     def test_清单里没有不存在的模块(self):
         """清单写错名字会静默少加载：逐个确认可导入"""
         from lineage import load_declarations

@@ -1,4 +1,7 @@
 """从业务真相源只读生成待办；查询失败不能返回空清单。"""
+from enums import InvoiceDirection, InvoiceType
+
+from enums import PurchaseInvoiceDiscrepancyStatus
 from services.tax_declaration_versions import active_version
 import hashlib
 import json
@@ -13,7 +16,7 @@ from models_finance import (AccountMove, AccountMoveLine, LedgerAccount, VATDecl
     SurchargeDeclaration, IncomeTaxDeclaration)
 from models_bank import BankStatement, BankStatementLine, BankReconciliation, ReconciliationItem
 from schemas.intake_business import missing_fact_fields, FACT_LABELS
-from commands.intake_commands import missing_posting_fields
+from schemas.intake import missing_posting_fields
 from services.report_versions import version_detail
 from errors import BusinessError, ErrorCode
 from utils import Q2
@@ -52,6 +55,8 @@ ROUTE_QUERY_KEYS = {
     'asset': '固定资产 id',
     'period': '属期（YYYY-MM 或 YYYY-Qn）',
     'line': '银行流水行 id',
+    'bank_account_id': '经当前账套授权的银行账户 id',
+    'statement_id': '银行对账单原件 id',
     'item': '对账差异行 id',
     'invoice_no': '发票号码',
     'direction': '发票方向',
@@ -200,7 +205,7 @@ def _depreciation(db, account_id, as_of):
 
 
 def _settlements(db, account_id, as_of):
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     ledger_id = get_existing_ledger_id(db, account_id)
     tasks = []
     for line, move in db.query(AccountMoveLine, AccountMove).join(AccountMove,
@@ -238,7 +243,7 @@ def _settlements(db, account_id, as_of):
 
 def _invoices(db, account_id, as_of):
     tasks = []
-    for row in db.query(models.Invoice).filter_by(account_id=account_id, direction='in', invoice_type='special', is_reversed=False, is_red_invoice=False):
+    for row in db.query(models.Invoice).filter_by(account_id=account_id, direction=InvoiceDirection.IN, invoice_type=InvoiceType.SPECIAL, is_reversed=False, is_red_invoice=False):
         if row.issue_date_l1.date() > as_of or row.certification_status_l3 == 'certified' or row.tax_amount_l1 <= 0:
             continue
         day = row.issue_date_l1.date()
@@ -351,7 +356,7 @@ def _discrepancies(db, account_id, as_of):
     tasks = []
     rows = db.query(models.PurchaseInvoiceDiscrepancy).filter(
         models.PurchaseInvoiceDiscrepancy.account_id == account_id,
-        models.PurchaseInvoiceDiscrepancy.status == 'pending',
+        models.PurchaseInvoiceDiscrepancy.status == PurchaseInvoiceDiscrepancyStatus.PENDING,
     ).all()
     for row in rows:
         day = row.created_at.date() if row.created_at is not None else None
@@ -483,7 +488,7 @@ def list_business_todos(db, account_id, as_of):
                 'overdue': as_of > date.fromisoformat(deadline['due_on']) if verified else None}
         # 排序读富化后的 status/deadline，键尾带 key 保证同一份数据顺序确定。
         tasks.sort(key=_sort_key)
-        return {'as_of': as_of.isoformat(), 'items': tasks, 'active_count': sum(task['status'] != 'deferred' for task in tasks),
+        return {'account_id': account_id, 'as_of': as_of.isoformat(), 'items': tasks, 'active_count': sum(task['status'] != 'deferred' for task in tasks),
             'note': '仅反映本地已登记业务与证据；未登记不代表外部未办理，完成事项自动消除。'}
     except BusinessError:
         raise

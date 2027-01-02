@@ -6,11 +6,11 @@
    多行红字票（带行明细，不同税率、不同行金额）→ 走 commands/orders/_red_cascade.py，
    逐行取红票行净额/税额/含税，应收应等于 Σ价税合计。
 
-2. test_no_line_red_single_line_after_partial_return_writes_off_red_gross
-   单行蓝票 → 部分退货 → 无行红字更正票（原票只有 1 行，红票自动确认）。
-   这是生产上可真实走通的路径，走 commands/orders/_cascade.py 的 _cascade_sale
-   部分退货分支；该分支把 SaleItem.total_price_l1（不含税行金额）当价税合计贷 1122，
-   且税额分摊分母用含税订单总额，导致应收少冲一个税额。
+2. test_no_line_red_single_line_after_partial_return_requires_explicit_rows
+   单行蓝票 → 部分退货 → 无行红字更正票（原票只有 1 行，红票登记为已确认）。
+   现行正式冲销不从余量猜原票行，明确拒绝；原账务、原单和库存均不改。
+   test_explicit_line_red_after_partial_return_writes_off_red_gross
+   等额真实红票明确原蓝票行和剩余两件后，按实际价税合计 226.00 冲减应收。
 
 3. test_no_line_red_multi_line_original_is_blocked_by_review_gate
    多行蓝票 + 无行红字票：services/red_invoice.prepare_red_invoice 对
@@ -27,10 +27,8 @@ from decimal import Decimal
 
 from sqlalchemy import func
 
-from commands.base import dispatch
-from commands.product_commands import AdjustInventory
 from database import SessionLocal, set_maintenance_mode
-from factories import api_create_product
+from factories import api_create_customer, api_create_product
 from helpers import get_account_id
 from models import Invoice
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
@@ -41,11 +39,8 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
     set_maintenance_mode(True)
     session = SessionLocal()
     try:
-        dispatch(AdjustInventory(
-            account_id=get_account_id(), product_id=product_id,
-            quantity=quantity, adjust_date='2026-01-01',
-            reason='测试初始化库存', unit_cost=float(unit_cost),
-            gain_account_code='6601', operator="user"), session)
+        from tests.factories import seed_resale_purchase
+        seed_resale_purchase(session, get_account_id(), product_id, quantity, unit_cost)
         session.commit()
     finally:
         session.close()
@@ -69,6 +64,7 @@ def _quick_sale_multi_line(client, db, lines, *, invoice_date='2026-06-15',
         total_net += net
         total_tax += tax
     invoice_no = f'S181-BLUE-{uuid.uuid4().hex[:10].upper()}'
+    customer_id, _ = api_create_customer(client, _headers(), name='虚构客户')
     response = client.post('/api/invoices/quick', headers=_headers(), json={
 
         "certification_status": 'n_a',
@@ -79,7 +75,7 @@ def _quick_sale_multi_line(client, db, lines, *, invoice_date='2026-06-15',
         'counterparty_name': '虚构客户', 'seller_name': '本账本',
         'buyer_name': '虚构客户', 'issue_date': invoice_date,
         "business_date": invoice_date,
-        'sale_order_action': 'auto_create',
+        'sale_order_action': 'auto_create', 'partner_id': customer_id,
         'items': items,
     })
     assert response.status_code == 200, response.text
@@ -91,6 +87,7 @@ def _quick_sale_multi_line(client, db, lines, *, invoice_date='2026-06-15',
 def _partial_return(client, order_id, items, *, return_date='2026-06-18'):
     response = client.post(f'/api/sales/{order_id}/return', headers=_headers(), json={
         'return_date': return_date, 'reason': '部分退货（#181 前置）',
+        'idempotency_key': uuid.uuid4().hex,
         'items': [{'product_id': pid, 'quantity': qty} for pid, qty in items]})
     assert response.status_code == 200, response.text
 
@@ -245,8 +242,8 @@ def test_multi_line_red_with_lines_writes_off_red_gross(client, db):
     assert amounts['222101'] == (Decimal('22.30'), Decimal('0')), amounts['222101']
 
 
-def test_no_line_red_single_line_after_partial_return_writes_off_red_gross(client, db):
-    """路径二（生产可达）：单行蓝票部分退货后无行红字更正，应收必须冲价税合计 226。"""
+def test_no_line_red_single_line_after_partial_return_requires_explicit_rows(client, db):
+    """部分退货后无行红票虽然可登记，不可推断原行或剩余数量直接冲销。"""
     _switch_to_general(client)
     product_a, _ = api_create_product(client, _headers())
     _seed_stock(product_a)
@@ -261,6 +258,39 @@ def test_no_line_red_single_line_after_partial_return_writes_off_red_gross(clien
         net=Decimal('200.00'), tax=Decimal('26.00'), gross=Decimal('226.00'))
     assert red.review_status_l1 == 'confirmed', red.review_status_l1
 
+    from tests.integration.test_ledger_identity import _physical_snapshot
+    db.rollback()
+    before = _physical_snapshot(db.get_bind())
+    response = _reverse(client, blue.id, red.id)
+    assert response.status_code == 422, response.text
+    error = response.json()['error']
+    assert error['code'] == 'VALIDATION_ERROR'
+    assert '不能猜原商品/剩余数量或重复冲回' in error['data']['details'], response.text
+    db.rollback()
+    assert _physical_snapshot(db.get_bind()) == before
+    assert db.get(Invoice, red.id).booked_date_l1 is None
+
+
+def test_explicit_line_red_after_partial_return_writes_off_red_gross(client, db):
+    """同一单行蓝票已退一件，再按实际原票行退剩余两件，价税合计冲减226。"""
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    _seed_stock(product_a)
+
+    blue, order_id = _quick_sale_multi_line(client, db, [
+        (product_a, 3, '100.00', '0.13'),   # 300.00 / 39.00 / 339.00
+    ])
+    _partial_return(client, order_id, [(product_a, 1)])
+
+    red = _multi_line_red_with_lines(client, db, blue, [
+        (0, 2, '-200.00', '-26.00', '-226.00'),
+    ], change_type='correction')
+    assert len(red.items) == 1
+    assert red.items[0].original_invoice_item_id == blue.items[0].id
+    assert abs(red.items[0].quantity_l1) == 2
+    assert red.amount_with_tax_l1 == Decimal('-226.00')
+    assert red.review_status_l1 == 'confirmed', red.review_status_l1
+
     before = _max_move_id(db)
     response = _reverse(client, blue.id, red.id)
     assert response.status_code == 200, response.text
@@ -269,7 +299,7 @@ def test_no_line_red_single_line_after_partial_return_writes_off_red_gross(clien
     move = _only_move(db, before)
     amounts = _move_amounts(db, move)
 
-    # 无行红票 + 部分退货分支（_cascade._cascade_sale）同样写红票来源（#337）
+    # 明确红票原行 + 部分退货分支同样写红票来源（#337）
     assert move.source_type == 'invoice', (move.source_type, move.source_id)
     assert move.source_id == red.id, (move.source_type, move.source_id)
     assert move.move_type == 'sale_return'
@@ -278,7 +308,7 @@ def test_no_line_red_single_line_after_partial_return_writes_off_red_gross(clien
     assert amounts['6001'] == (Decimal('200.00'), Decimal('0')), amounts['6001']
     assert amounts['222101'] == (Decimal('26.00'), Decimal('0')), amounts['222101']
     assert move.date_l1 == red.booked_date_l1, (
-        f'无行级联日期应取 booked_date={red.booked_date_l1}，实际 {move.date_l1}')
+        f'红票级联日期应取 booked_date={red.booked_date_l1}，实际 {move.date_l1}')
 
 
 def test_no_line_red_multi_line_original_is_blocked_by_review_gate(client, db):

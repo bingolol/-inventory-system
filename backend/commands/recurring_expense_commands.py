@@ -28,12 +28,13 @@ from typing import Any, Optional
 from sqlalchemy.exc import SQLAlchemyError
 
 import models
-import models_finance
 from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, EntityType
 from lineage import reads, writes
 from errors import BusinessError, ErrorCode
 from utils import Q2
 from utils.price import ROUND_HALF_UP
+from services.general_ledger_identity import get_existing_ledger_id
+from services.posted_voucher_selection import posted_voucher_selection
 
 SOURCE_PLANS = "models.RecurringExpensePlan（用户登记的费用计划）"
 SOURCE_PERIODS = "models.RecurringExpensePlanPeriod（逐月显式判定）"
@@ -297,18 +298,25 @@ def _quantize_amount(value: Any, label: str) -> Decimal:
     return value
 
 
-def _expense_voucher(db: Any, expense_id: Optional[int]) -> Optional[dict]:
-    """费用单 → 生成它的那张凭证（不猜）：source_type='expense' 且非冲红，
-    按 id 升序取第一条。查不到返回 None，不用别的凭证冒充。"""
+def _expense_voucher(db: Any, account_id: int, expense_id: Optional[int]) -> Optional[dict]:
+    """只回显本账真实、唯一、已过账的费用原凭证；无确证则不显示凭证链接。"""
     if expense_id is None:
         return None
-    move = db.query(models_finance.AccountMove).filter(
-        models_finance.AccountMove.source_type == EntityType.EXPENSE.value,
-        models_finance.AccountMove.source_id == expense_id,
-        models_finance.AccountMove.is_reversal == False,
-    ).order_by(models_finance.AccountMove.id).first()
-    if move is None:
+    expense = db.query(models.Expense).filter_by(
+        account_id=account_id, id=expense_id, is_reversed=False,
+    ).one_or_none()
+    if expense is None:
         return None
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return None
+    moves = db.scalars(posted_voucher_selection(ledger_id).filter_by(
+        source_type=EntityType.EXPENSE.value, source_id=expense.id,
+        is_reversal=False,
+    ).limit(2)).all()
+    if len(moves) != 1 or moves[0].move_type != EntityType.EXPENSE.value:
+        return None
+    move = moves[0]
     return {
         "id": move.id,
         "name": move.name,
@@ -741,7 +749,7 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
         }
         if state == STATE_EXPENSE_LINKED:
             entry["link_source"] = link_source
-            entry["voucher"] = _expense_voucher(db, expense_id)
+            entry["voucher"] = _expense_voucher(db, account_id, expense_id)
             if link_source == "explicit":
                 entry["linked_by"] = mark.decided_by
                 entry["linked_at"] = (mark.decided_at.isoformat()

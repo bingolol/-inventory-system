@@ -8,8 +8,8 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 import models
-from crud.base import log_op, update_account
-from enums import (ACCOUNT_KIND_INDIVIDUAL_BUSINESS, INDIVIDUAL_CONFIG_FIELD_LABELS,
+from crud.base import log_op, require_explicit_operator, update_account
+from enums import (AccountMoveState, ACCOUNT_KIND_INDIVIDUAL_BUSINESS, INDIVIDUAL_CONFIG_FIELD_LABELS,
                    INCOME_TAX_METHOD_VALUES, URBAN_TAX_RATE_TIER_VALUES,
                    VAT_FILING_CYCLE_VALUES)
 from errors import BusinessError, ErrorCode
@@ -43,7 +43,7 @@ def _require_cycle_initial_only(db: Session, account, value: str | None) -> None
         return
     from models_finance import (AccountMove, AccountPeriod, VATDeclaration, SurchargeDeclaration, TaxPaymentRegistration)
     from models_tax_evidence import HistoricalTaxEvidence
-    from finance_integration import get_existing_ledger
+    from services.general_ledger_identity import get_existing_ledger
     ledger = get_existing_ledger(db, account.id)
     has_ledger_history = ledger is not None and (
         db.query(AccountMove.id).filter(AccountMove.ledger_id == ledger.id).first()
@@ -65,7 +65,7 @@ def _require_unversioned_tax_config_no_seals(db,account,field,value):
     if value is None or value==getattr(account,column): return
     from models_finance import VATDeclaration,IncomeTaxDeclaration,SurchargeDeclaration,AccountPeriod,AccountMove
     from models_tax_evidence import HistoricalTaxEvidence
-    from finance_integration import get_existing_ledger
+    from services.general_ledger_identity import get_existing_ledger
     from services.accounting_periods import is_period_closed
     from operation_result import EntityType
     has_tax_history=any(db.query(model.id).filter_by(account_id=account.id).first() for model in
@@ -74,7 +74,7 @@ def _require_unversioned_tax_config_no_seals(db,account,field,value):
     dates=set()
     if ledger is not None:
         dates={row[0] for row in db.query(AccountPeriod.date_end).filter_by(ledger_id=ledger.id).all() if row[0] is not None}
-        dates.update(item[0] for item in db.query(AccountMove.date_l1).filter_by(ledger_id=ledger.id,source_type=EntityType.PERIOD_CLOSE.value,state='posted',is_reversal=False).all() if item[0])
+        dates.update(item[0] for item in db.query(AccountMove.date_l1).filter_by(ledger_id=ledger.id,source_type=EntityType.PERIOD_CLOSE.value,state=AccountMoveState.POSTED,is_reversal=False).all() if item[0])
     if has_tax_history or any(is_period_closed(db,account.id,when) for when in dates):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'已有真实税务或关期历史；此配置尚无有效期版本，不能普通改值重算旧期。未来变更须明确主管依据和生效期正式追加。','field':field})
 
@@ -140,13 +140,14 @@ def update_account_profile(db: Session, account_id: int, name: str,
                            income_tax_method: Optional[str] = None,
                            vat_filing_cycle: Optional[str] = None,
                            employee_count: Optional[int] = None,
-                           total_assets=None):
+                           total_assets=None, *, operator: str):
     """更新账本名称、纳税人身份、城建税档次与个体工商户配置；改类型必须提供生效日期和依据。
 
     身份记录由 record_type_change 追加，CRUD 只负责持久化。
     城建税档次是 L3 政策配置，不追溯历史期间，只影响之后读取配置的计算入口。
     经营所得征收方式与增值税申报周期只在个体工商户账本上可写，其他账本传值即拒。
     """
+    require_explicit_operator(operator)
     # Account policy changes and the actual identity history check share the
     # same transaction; a concurrent filing or close must not race the decision.
     from uow import begin_immediate
@@ -169,7 +170,7 @@ def update_account_profile(db: Session, account_id: int, name: str,
         record_type_change(db, account, taxpayer_type,
                            effective_date=effective_date, basis=basis)
         log_op(db, account_id, "update", "account", account_id,
-               f"纳税人类型变更: {old_type} -> {taxpayer_type}")
+               f"纳税人类型变更: {old_type} -> {taxpayer_type}", operator=operator)
     else:
         if effective_date is not None or (basis or "").strip():
             logger.info("账本 %s 纳税人类型未变化，忽略传入的生效日期和依据", account_id)
@@ -178,7 +179,7 @@ def update_account_profile(db: Session, account_id: int, name: str,
         old_tier = account.urban_tax_rate_tier_l3
         account.urban_tax_rate_tier_l3 = urban_tax_rate_tier
         log_op(db, account_id, "update", "account", account_id,
-               f"城建税档次变更: {old_tier} -> {urban_tax_rate_tier}")
+               f"城建税档次变更: {old_tier} -> {urban_tax_rate_tier}", operator=operator)
     for field, value in provided.items():
         column, label, _ = _INDIVIDUAL_CONFIG[field]
         old_value = getattr(account, column)
@@ -186,7 +187,7 @@ def update_account_profile(db: Session, account_id: int, name: str,
             continue
         setattr(account, column, value)
         log_op(db, account_id, "update", "account", account_id,
-               f"{label}变更: {old_value} -> {value}")
+               f"{label}变更: {old_value} -> {value}", operator=operator)
     # GT-D10：小型微利两项法定条件的采集值；只写显式传入的项，缺值保持 NULL
     for column, label, value in (
         ("employee_count_l3", "从业人数", employee_count),
@@ -199,7 +200,7 @@ def update_account_profile(db: Session, account_id: int, name: str,
             continue
         setattr(account, column, value)
         log_op(db, account_id, "update", "account", account_id,
-               f"{label}变更: {old_value} -> {value}")
+               f"{label}变更: {old_value} -> {value}", operator=operator)
     db.flush()
     return account
 

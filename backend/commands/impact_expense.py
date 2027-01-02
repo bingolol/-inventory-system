@@ -2,8 +2,9 @@
 from datetime import datetime
 from decimal import Decimal
 
+from enums import AccountMoveState
 import models
-from commands.impact_bank import _day, _journal_scope_permits, observe_bank_posting
+from commands.impact_journal import journal_day as _day, journal_scope_permits, observe_journal_posting
 from commands.impact_contract import (
     ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation, ObservedWrite, Operation,
     ResultProof, RowRef, WritePermit, WriteRole,
@@ -19,15 +20,16 @@ SOURCE = EntityType.EXPENSE.value
 
 def journal_plan(db, scope, day, move_type, payload, *, source_type, source_slot, partner_slots=None, built_layout=None):
     from commands.impact_runtime import verify_gl_ownership
-    from engine_journal import JournalEngine
+    from services.journal_layout import JournalLayoutBuilder
     verify_gl_ownership(db, scope, scope.gl_ledger_id)
-    engine = JournalEngine(db)
-    lines, journal, _ = built_layout if built_layout is not None else engine._build(move_type, payload)
-    account_ids = [engine._get_leaf_account_id(scope.gl_ledger_id, line["account_code"]) for line in lines]
+    engine = JournalLayoutBuilder(db)
+    lines, journal, _ = built_layout if built_layout is not None else engine.build(move_type, payload)
+    account_ids = [engine.account_id(scope.gl_ledger_id, line["account_code"]) for line in lines]
     layout = tuple((account_id, line.get("partner_id"), line.get("partner_type"))
                    for account_id,line in zip(account_ids,lines))
-    return _journal_scope_permits(db, scope, day, move_type, journal, account_ids,
-        source_type=source_type, source_slot=source_slot, line_layout=layout, line_partner_slots=partner_slots)
+    return journal_scope_permits(db, scope, day, move_type, journal, account_ids,
+        source_type=source_type, source_slot=source_slot, line_layout=layout, line_partner_slots=partner_slots,
+        line_amounts=tuple((line["debit"], line["credit"]) for line in lines))
 
 
 def linked_advance_permits(db, scope, *, source_slot, amount, name, code, link_type):
@@ -48,23 +50,22 @@ def linked_advance_permits(db, scope, *, source_slot, amount, name, code, link_t
 
 
 def _prior(cmd, db, scope):
-    from commands.cash_commands import _already_applied_expense
-    return _already_applied_expense(db,scope.account_id,cmd.expense)
+    from services.expense_entry import find_replayed_expense
+    return find_replayed_expense(db,scope.account_id,cmd.expense)
 
 
 def _original(db,scope,expense):
     from commands.impact_runtime import verify_gl_ownership
     verify_gl_ownership(db,scope,scope.gl_ledger_id)
     rows=db.query(AccountMove).filter_by(ledger_id=scope.gl_ledger_id,source_type=SOURCE,source_id=expense.id,
-        is_reversal=False,state="posted").all()
+        is_reversal=False,state=AccountMoveState.POSTED).all()
     if len(rows)!=1 or expense.expense_date_l1 is None or rows[0].date_l1!=_day(expense.expense_date_l1):
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"费用原单缺少唯一同账同日正式凭证"})
     return rows[0]
 
 
 def _resolve(cmd, db, scope):
-    from commands.cash_commands import expense_journal_source
-    from services.expense_entry import validate_expense_entry
+    from services.expense_entry import expense_journal_source, validate_expense_entry
     from services.personal_advance_link import get_linked_expense_advance, LINKED_EXPENSE_TYPE
     existing = _prior(cmd,db,scope)
     if existing is not None:
@@ -130,7 +131,7 @@ def observe_linked_sources(db, records, scope, *, origin_table, origin_model, so
     """Actual source/linked-advance/audit graph; never infer origin from equal amounts."""
     own={origin_table,ADVANCE,"document_sequences","audit_logs"}
     common=tuple(r for r in records if r.get("table") not in own)
-    writes, failures=observe_bank_posting(db,common,scope,
+    writes, failures=observe_journal_posting(db,common,scope,
         source_models={source_type:(origin_model,origin_table)},audit_targets={source_type:origin_table},
         partner_models={partner_type:(origin_model,origin_table)} if partner_type else None)
     writes,failures=list(writes),list(failures)

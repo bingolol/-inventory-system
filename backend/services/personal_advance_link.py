@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from enums import AccountMoveState, PersonalAdvanceStatus
+
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
@@ -21,6 +23,7 @@ from lineage import reads, writes
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from services.payable_status import recalculate_payment_status
+from services.reversal_status import reversed_ids
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from utils.sequencer import next_advance_no
@@ -63,7 +66,7 @@ def record_linked_advance(db, account_id: int, *, advancer_name: str, amount,
         settled_entity_id=settled_entity_id,
         description=description[:500],
         image_url="",
-        repayment_status="unpaid",
+        repayment_status=PersonalAdvanceStatus.UNPAID,
         paid_amount_l4=Decimal("0"),
         is_reversed=False,
     )
@@ -89,12 +92,25 @@ def create_linked_expense_advance(db, account_id: int, expense, advancer_name: s
     return advance
 
 
-def get_linked_advance(db, account_id: int, payment_id: int):
+def _linked_payment_advance_query(db, account_id: int, payment_id: int):
     return db.query(models.PersonalAdvance).filter(
         models.PersonalAdvance.account_id == account_id,
         models.PersonalAdvance.settled_entity_type == LINKED_ENTITY_TYPE,
         models.PersonalAdvance.settled_entity_id == payment_id,
-    ).first()
+    )
+
+
+def get_linked_advance(db, account_id: int, payment_id: int):
+    return _linked_payment_advance_query(db, account_id, payment_id).first()
+
+
+def get_unique_linked_advance(db, account_id: int, payment_id: int):
+    """Source evidence may not choose an arbitrary historical advance."""
+    rows = _linked_payment_advance_query(db, account_id, payment_id).limit(2).all()
+    if len(rows) > 1:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                            data={"details": "原付款个人垫付明细不唯一，待核"})
+    return rows[0] if rows else None
 
 
 def linked_advances_by_payment_ids(db, account_id: int, payment_ids: list[int]) -> dict:
@@ -138,7 +154,7 @@ def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
 
 def posted_original_move(db, account_id: int, source_type: str, source_id: int):
     """Read only a unique active original in an already existing authorized ledger."""
-    from finance_integration import get_existing_ledger_id
+    from services.general_ledger_identity import get_existing_ledger_id
     ledger_id = get_existing_ledger_id(db, account_id)
     if ledger_id is None:
         return None
@@ -148,7 +164,7 @@ def posted_original_move(db, account_id: int, source_type: str, source_id: int):
         AccountMove.state == "posted",
     ).all()
     active = [move for move in originals if db.query(AccountMove.id).filter_by(
-        ledger_id=ledger_id, reversed_entry_id=move.id, is_reversal=True, state="posted").first() is None]
+        ledger_id=ledger_id, reversed_entry_id=move.id, is_reversal=True, state=AccountMoveState.POSTED).first() is None]
     if len(active) > 1:
         raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
             data={"details":"原业务存在多个有效原凭证，不得猜测最近一张来补建垫付"})
@@ -207,12 +223,7 @@ def prepare_existing_payment(db, account_id: int, payment, *, advancer_name: str
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"付款单 #{payment.id} 不是有效正向付款，不能补建垫付明细"},
         )
-    existing_reversal = db.query(models.Payment).filter(
-        models.Payment.account_id == account_id,
-        models.Payment.amount_l1 < 0,
-        models.Payment.description == f"冲销付款 #{payment.id}",
-    ).first()
-    if existing_reversal:
+    if payment.id in reversed_ids(db, models.Payment, account_id, [payment.id]):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"付款单 #{payment.id} 已冲红，不能补建垫付明细"},
@@ -390,6 +401,90 @@ def link_existing_purchase(db, account_id: int, order, *, advancer_name: str,
     )
 
 
+def _purchase_advance_unverified(order, details: str) -> BusinessError:
+    return BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={
+        "field": "purchase_order_advance", "field_label": "实际原采购及唯一有效个人垫付责任",
+        "purchase_order_id": order.id, "details": details,
+    }, ai_instruction="STOP_RETRYING. 先核对实际原采购、原凭证与垫付人及偿还原次，本次不猜测或补记。")
+
+
+def _purchase_advance_for_reversal(db, account_id: int, order) -> Optional[models.PersonalAdvance]:
+    """Existing posted purchases require exact current liability evidence, not the first linked row."""
+    if order.account_id != account_id:
+        raise _purchase_advance_unverified(order, "原采购不属于当前账本")
+    rows = db.query(models.PersonalAdvance).filter_by(
+        account_id=account_id, settled_entity_type=LINKED_PURCHASE_TYPE, settled_entity_id=order.id,
+    ).all()
+    if order.payment_method not in (PaymentMethod.PRIVATE_ADVANCE, PaymentMethod.COMPANY):
+        raise _purchase_advance_unverified(order, "原采购实际付款方式待核")
+    private = order.payment_method == PaymentMethod.PRIVATE_ADVANCE
+    if len(rows) > 1 or (private and len(rows) != 1):
+        raise _purchase_advance_unverified(order, "原采购的个人垫付明细缺失或不唯一")
+    if not rows:
+        return None
+    advance = rows[0]
+    if advance.is_reversed is not False:
+        if private or advance.is_reversed is not True:
+            raise _purchase_advance_unverified(order, "原采购的个人垫付已冲红或实际状态待核")
+        return None
+    if not (advance.advancer_name or "").strip() or advance.advance_date_l1 is None:
+        raise _purchase_advance_unverified(order, "实际垫付人或发生日期缺失")
+    if private and (advance.amount_l1 is not None or advance.amount_l2 is None
+                    or advance.amount_l2 != order.total_price_l1
+                    or advance.amount_l2 <= 0 or order.purchase_date_l1 is None
+                    or _advance_date_to_datetime(advance.advance_date_l1).date()
+                    < _advance_date_to_datetime(order.purchase_date_l1).date()):
+        raise _purchase_advance_unverified(order, "派生垫付金额、形态或实际发生日期与原采购冲突")
+    return advance
+
+
+@reads(models.PurchaseOrder.total_price_l1)
+@reads(models.PurchaseOrder.purchase_date_l1)
+@reads(models.PersonalAdvance.amount_l2)
+def require_purchase_advance_source(db, account_id: int, order) -> Optional[models.PersonalAdvance]:
+    """Pre-mutation check of the original effective purchase and its named obligation.
+
+    A company purchase may have no advance; its separately posted advance, if
+    present, is still closed only by the existing exact child contract.
+    """
+    advance = _purchase_advance_for_reversal(db, account_id, order)
+    if order.payment_method != PaymentMethod.PRIVATE_ADVANCE:
+        return advance
+    from services.purchase_original_source import resolve_original_purchase_accounts
+
+    liability, _, _, _ = resolve_original_purchase_accounts(db, account_id, order.id)
+    move = posted_original_move(db, account_id, LINKED_PURCHASE_TYPE, order.id)
+    rows = _posted_journal_rows(db, account_id, LINKED_PURCHASE_TYPE, order.id)
+    if move is None or not rows or len(rows) != len(move.line_ids):
+        raise _purchase_advance_unverified(order, "唯一实际有效原采购凭证或分录缺失")
+    credit = sum((cr-dr for code, dr, cr in rows if code.startswith(OTHER_PAYABLES)), Decimal("0"))
+    company_funds = any((dr or cr) for code, dr, cr in rows if code.startswith((CASH_ON_HAND, BANK_DEPOSITS)))
+    own_voucher = db.query(AccountMove.id).filter_by(
+        ledger_id=move.ledger_id, source_type=EntityType.PERSONAL_ADVANCE.value, source_id=advance.id,
+    ).first()
+    if (liability != OTHER_PAYABLES or move.date_l1 != _advance_date_to_datetime(order.purchase_date_l1).date()
+            or credit != advance.amount_l2 or company_funds or own_voucher is not None
+            or _advance_debit_code(rows) != advance.debit_account_code):
+        raise _purchase_advance_unverified(order, "原采购与实际2241责任、发生日期或垫付明细不一致")
+    return advance
+
+
+def require_independent_purchase_return_source(db, account_id: int, order) -> None:
+    """Ordinary returns cannot silently reduce a named personal obligation.
+
+    A missing, ambiguous or reversed private-advance link is not evidence that
+    the actual person has no claim. Reuse the original purchase/advance
+    authority also used by cancellation and red invoice; leave a verified
+    active advance to its formal correction flow, without guessing a refund.
+    """
+    advance = require_purchase_advance_source(db, account_id, order)
+    if advance is not None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "该采购已有个人垫付明细，独立退货不能同步准确冲减按人债务；请核对偿还后正式更正",
+            "purchase_order_id": order.id, "advance_id": advance.id,
+        })
+
+
 def get_active_purchase_advance_repayments(db, account_id: int, advance_id: int) -> int:
     """该垫付单当前挂着的活跃偿还分配明细数（归属真相源=分配明细，#305）"""
     return db.query(models.PersonalAdvanceRepaymentAllocation).filter(
@@ -399,16 +494,18 @@ def get_active_purchase_advance_repayments(db, account_id: int, advance_id: int)
     ).count()
 
 
-def ensure_purchase_advance_can_reverse(db, account_id: int, order) -> None:
+def ensure_purchase_advance_can_reverse(db, account_id: int, order) -> Optional[models.PersonalAdvance]:
     """冲红/取消个人垫付采购前：有未冲红偿还记录时阻止。
 
     2241 口径（快捷采购）防偿还凭证与采购冲红冲突导致 2241 双重借记；
     2202 口径（收件代付）防偿还凭证与其"借 2202 / 贷 2241"凭证红冲冲突。
     两种口径共用同一关联类型（purchase_order），取消/冲红语义保持对称。
     """
-    advance = get_linked_purchase_advance(db, account_id, order.id)
-    if not advance or advance.is_reversed:
-        return
+    # 此检查也在原采购凭证已冲红、正式关账子命令执行前调用。原凭证
+    # 的有效性必须在父计划写入前由 require_purchase_advance_source 核验。
+    advance = _purchase_advance_for_reversal(db, account_id, order)
+    if advance is None:
+        return None
     active_repayments = get_active_purchase_advance_repayments(db, account_id, advance.id)
     if active_repayments > 0:
         raise BusinessError(
@@ -417,6 +514,7 @@ def ensure_purchase_advance_can_reverse(db, account_id: int, order) -> None:
                   "purchase_order_id": order.id, "advance_id": advance.id},
             ai_instruction=f"STOP_RETRYING. 先冲红垫付单 #{advance.id} 的全部偿还记录，再冲红或取消采购单 #{order.id}。",
         )
+    return advance
 
 
 def close_purchase_advance(db, account_id: int, order) -> Optional[models.PersonalAdvance]:

@@ -1,3 +1,3 @@
 import api from './index'
-export const getBusinessTodos = asOf => api.get('/business-todos', { params: { as_of: asOf } })
-export const saveTodoDecision = data => api.post('/business-todos/decision', data)
+export const getBusinessTodos = (asOf,scope) => api.get('/business-todos', { ...scope,params: { as_of: asOf } })
+export const saveTodoDecision = (data,scope) => api.post('/business-todos/decision', data,scope)

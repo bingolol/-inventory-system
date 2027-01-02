@@ -17,7 +17,7 @@ from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.unpaid_return_balance import has_order_settlement, linked_unpaid_return_amounts
 
 from models import PurchaseOrder, SaleOrder, Invoice, Supplier, Customer
-from enums import OrderStatus, InvoiceDirection, PaymentStatus
+from enums import OrderStatus, InvoiceDirection, InvoiceChangeType, PaymentStatus
 from services.payable_status import paid_amount as payable_paid_amount
 from services.receivable_status import received_amount
 from utils import _d, Q2
@@ -158,6 +158,26 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
             doc.ledger_id == lid,
             doc.return_date_l1 < end_exclusive,
         )))
+    # Booked price allowances have no physical return allocation or stock move.
+    # Follow their actual original blue invoice (or explicit order link) so the
+    # same source validator used below also sees noncash reductions.
+    invoice = models.Invoice
+    red_originals = select(invoice.related_original_invoice_id).where(
+        invoice.account_id == account_id, invoice.direction == cfg["inv_dir"],
+        invoice.is_red_invoice.is_(True), invoice.change_type_l1 == InvoiceChangeType.ALLOWANCE,
+        invoice.booked_date_l1.isnot(None), invoice.booked_date_l1 <= through,
+    )
+    refs.append(original.id.in_(select(invoice.related_order_id).where(
+        invoice.account_id == account_id, invoice.direction == cfg["inv_dir"],
+        invoice.is_red_invoice.is_(False), invoice.related_order_type == order_kind,
+        invoice.id.in_(red_originals),
+    )))
+    refs.append(original.id.in_(select(invoice.related_order_id).where(
+        invoice.account_id == account_id, invoice.direction == cfg["inv_dir"],
+        invoice.is_red_invoice.is_(True), invoice.change_type_l1 == InvoiceChangeType.ALLOWANCE,
+        invoice.booked_date_l1.isnot(None), invoice.booked_date_l1 <= through,
+        invoice.related_order_type == order_kind,
+    )))
     order_query = db.query(original).filter(
         original.account_id == account_id, getattr(original, cfg["partner_key"]) == partner_id,
         original.status == OrderStatus.COMPLETED, date_column < end_exclusive,
@@ -204,9 +224,9 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
             else:
                 current_adjustment += amount
                 return_items.append({
-                    "date": day.isoformat(), "description": f"实物退货冲减（原单 {order.order_no}）",
+                    "date": day.isoformat(), "description": f"非现金冲减（原单 {order.order_no}）",
                     "amount": -amount, "payment_status": "noncash_return", "has_invoice": False,
-                    "notes": "仅冲减原单，不是收付或退款",
+                    "notes": "退货或折让冲减原单，不是收付或退款",
                 })
     earlier = [o for o in scoped if getattr(o, cfg["order_date_attr"]) < start_dt]
     within = [o for o in scoped if getattr(o, cfg["order_date_attr"]) >= start_dt]

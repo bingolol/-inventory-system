@@ -30,7 +30,7 @@ class Formula(Enum):
     EXPENSE_CATEGORY    = auto()   # 按费用单类别取数：科目 + Expense.category 归类
     BANK_FINANCIAL      = auto()   # 财务费用里已由银行流水确认的部分（利息）
     OPENING             = auto()   # 期初余额字段
-    TAX_BASE_PROFIT     = auto()   # 税基利润：复用 _profit.compute_cumulative_profit
+    TAX_BASE_PROFIT     = auto()   # 税基利润：复用 domain.profit_basis.compute_cumulative_profit
     POSITIVE_PART       = auto()   # max(value, 0)
     NEGATIVE_PART       = auto()   # max(-value, 0)
     NEGATE              = auto()   # 取反
@@ -208,7 +208,7 @@ def OPENING(key: str) -> Source:
 
 
 def TAX_BASE_PROFIT() -> Source:
-    """利润总额（统一税基口径）：引擎内部复用 _profit.compute_cumulative_profit。"""
+    """利润总额（统一税基口径）：引擎内部复用 domain.profit_basis.compute_cumulative_profit。"""
     return Source(formula=Formula.TAX_BASE_PROFIT, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 

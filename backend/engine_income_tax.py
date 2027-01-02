@@ -11,7 +11,7 @@ from models import Account, TaxpayerTypeHistory
 from models_finance import AccountMoveLine
 from errors import BusinessError, ErrorCode
 from crud.finance._snapshot import LedgerSnapshot
-from crud.finance._profit import (
+from domain.profit_basis import (
     REVENUE_CODES, COST_CODES, EXPENSE_CODES,
     NON_OP_INCOME_CODES, NON_OP_EXPENSE_CODES,
     compute_cumulative_profit,

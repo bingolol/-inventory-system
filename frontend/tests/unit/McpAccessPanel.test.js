@@ -28,7 +28,7 @@ describe('外部助手明确配对与公开配置',()=>{
   const {w}=await page()
   w.vm.openCreate();w.vm.clientName='合成Codex'
   expect(w.vm.access).toBe('read')
-  api.requestPairing.mockResolvedValue({...record,code:'12345678',expires_at:'fixture-time'})
+  api.requestPairing.mockResolvedValue({...record,code:'12345678',expires_at:'2026-06-10T12:05:00'})
   api.listPairings.mockResolvedValue({items:[record]})
   await w.vm.startPairing()
   expect(api.requestPairing).toHaveBeenCalledWith({client_name:'合成Codex',access:'read'},expect.objectContaining({_boundLedgerRevision:1}))
@@ -51,7 +51,7 @@ describe('外部助手明确配对与公开配置',()=>{
   w.vm.openCreate();w.vm.clientName='合成Codex';w.vm.access='read_write'
   expect(w.vm.canRequest).toBe(false)
   w.vm.writeReviewed=true
-  api.requestPairing.mockResolvedValue({...record,access:'read_write',code:'87654321'})
+  api.requestPairing.mockResolvedValue({...record,access:'read_write',code:'87654321',expires_at:'2026-06-10T12:05:00'})
   api.listPairings.mockResolvedValue({items:[{...record,access:'read_write'}]})
   await w.vm.startPairing()
   w.vm.enteredCode='87654321'
@@ -80,5 +80,93 @@ describe('外部助手明确配对与公开配置',()=>{
       {...approved,launch_config:{...launch,env:{...launch.env,INVENTORY_MCP_PAIRING_ID:'2'.repeat(32)}}}]){
     expect(publicMcpConfigs(bad)).toBeNull()
   }
+ })
+})
+
+const receivedPending={...record,code:'12345678',expires_at:'2026-06-10T12:05:00'}
+const without=(row,field)=>Object.fromEntries(Object.entries(row).filter(([key])=>key!==field))
+async function begin(w,receipt=receivedPending,listed=[record]){
+ w.vm.openCreate();w.vm.clientName=record.client_name
+ api.requestPairing.mockResolvedValue(receipt)
+ api.listPairings.mockResolvedValue({items:listed})
+ await w.vm.startPairing()
+}
+describe('配对严格读取原次身份',()=>{
+ it('实际清单缺任一显示或授权字段、错账或重复编号均无法使用',async()=>{
+  const {w}=await page()
+  try{
+   api.listPairings.mockResolvedValue({items:[record]})
+   expect(await w.vm.reload()).toBe(true)
+   expect(w.vm.rows).toEqual([record])
+   for(const field of ['pairing_id','client_name','account_id','ledger_uid','access','status']){
+    api.listPairings.mockResolvedValue({items:[without(record,field)]})
+    expect(await w.vm.reload()).toBe(false)
+    expect(w.vm.status).toBe('error')
+    expect(w.vm.rows).toEqual([])
+    expect(w.vm.canCreate).toBe(false)
+   }
+   for(const items of [[{...record,account_id:99}],[{...record,client_name:''}],[record,{...record,status:'approved'}]]){
+    api.listPairings.mockResolvedValue({items})
+    expect(await w.vm.reload()).toBe(false)
+    expect(w.vm.rows).toEqual([])
+   }
+   api.listPairings.mockResolvedValue({pairs:[record]})
+   expect(await w.vm.reload()).toBe(false)
+   expect(api.approvePairing).not.toHaveBeenCalled()
+  }finally{w.unmount()}
+ })
+ it('配对申请缺字段、错误码或不同用户确认事实均不得开启批准',async()=>{
+  const {w}=await page()
+  try{
+   const bad=[...Object.keys(receivedPending).map(field=>without(receivedPending,field)),
+    {...receivedPending,client_name:'另一助手'}, {...receivedPending,access:'read_write'},
+    {...receivedPending,code:12345678},{...receivedPending,expires_at:'not-a-date'}]
+   for(const receipt of bad){
+    api.listPairings.mockResolvedValue({items:[]})
+    expect(await w.vm.reload()).toBe(true)
+    await begin(w,receipt,[])
+    expect(w.vm.approveVisible).toBe(false)
+    expect(w.vm.pending).toBeNull()
+    expect(w.vm.notice).toContain('待核')
+    expect(api.approvePairing).not.toHaveBeenCalled()
+   }
+  }finally{w.unmount()}
+ })
+ it.each([
+  ['不同编号',[{...record,pairing_id:'2'.repeat(32)}]],
+  ['同ID不同名称',[{...record,client_name:'另一助手'}]],
+  ['过期或非pending',[{...record,status:'expired'}]],
+  ['清单空',[]],
+ ])('申请回执正确但%s的实际读回不得批准',async(_label,listed)=>{
+  const {w}=await page()
+  try{
+   await begin(w,receivedPending,listed)
+   expect(w.vm.pending).toBeNull()
+   expect(w.vm.approveVisible).toBe(false)
+   w.vm.enteredCode=receivedPending.code;await nextTick();await w.vm.approve()
+   expect(api.approvePairing).not.toHaveBeenCalled()
+  }finally{w.unmount()}
+ })
+ it.each([
+  ...Object.keys(record).map(field=>['批准缺字段 '+field,without(approved,field),[approved]]),
+  ['回执另一有效编号',{...approved,pairing_id:'2'.repeat(32)},[approved]],
+  ['回执扩大权限',{...approved,access:'read_write'},[approved]],
+  ['回执另一名称',{...approved,client_name:'另一助手'},[approved]],
+  ['正确回执但列表换名称',approved,[{...approved,client_name:'另一助手'}]],
+  ['正确回执但列表换权限',approved,[{...approved,access:'read_write'}]],
+ ])('%s 不得冒充原次已批准',async(_label,receipt,listed)=>{
+  const {w}=await page()
+  try{
+   await begin(w)
+   expect(w.vm.pending.pairing_id).toBe(record.pairing_id)
+   api.approvePairing.mockResolvedValue(receipt)
+   api.listPairings.mockResolvedValue({items:listed})
+   w.vm.enteredCode=receivedPending.code;await nextTick();await w.vm.approve()
+   expect(api.approvePairing).toHaveBeenCalledTimes(1)
+   expect(api.approvePairing).toHaveBeenCalledWith(record.pairing_id,receivedPending.code,expect.anything())
+   expect(w.vm.notice).toContain('待核')
+   expect(w.vm.noticeType).toBe('warning')
+   expect(w.vm.configVisible).toBe(false)
+  }finally{w.unmount()}
  })
 })

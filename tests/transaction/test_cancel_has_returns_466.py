@@ -1,58 +1,77 @@
 """#466 事务层：已有有效退货的销售/采购单整单取消被拒，失败不留半笔记录。"""
 from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE
 from commands.base import dispatch
-from commands.orders import CancelOrder, CreateOrder, ReturnOrder
+from commands.orders import CancelOrder, CreateInvoice, ReturnOrder
 from errors import BusinessError, ErrorCode
 from models import (
+    Customer,
     Inventory,
     PurchaseOrder,
     ReturnAllocation,
     SaleOrder,
     SaleReturn,
     StockMove,
+    Supplier,
 )
 from models_finance import AccountMove, LedgerAccount
 from tests.factories import make_customer, make_product, make_supplier
 
 
 def _make_purchase(db, product_id, supplier_id, quantity, unit_price="50.00"):
-    return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="user",
-        items=[{"product_id": product_id, "quantity_l1": quantity,
-                "unit_price_l1": unit_price, "tax_rate_l1": 0}],
-        supplier_id=supplier_id,
-        business_date=datetime(2026, 6, 1, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    supplier = db.query(Supplier).filter_by(id=supplier_id, account_id=1).one()
+    total = quantity * Decimal(str(unit_price))
+    day = datetime(2026, 6, 1, 10)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-466-P-{uuid4().hex}",
+        direction="in", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total,
+        tax_amount=Decimal("0"), amount_with_tax=total,
+        counterparty_name=supplier.name, seller_name=supplier.name,
+        buyer_name="合成测试企业", partner_id=supplier.id,
+        issue_date=day, business_date=day,
+        items=[{"product_id": product_id, "quantity": quantity,
+                "unit_price": str(unit_price), "tax_rate": "0"}],
+        purchase_order_action="auto_create", payment_method="company", purpose="resale",
     ), db)
+    return db.query(PurchaseOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id,
+        supplier_id=supplier_id).one()
 
 
 def _make_sale(db, product_id, customer_id, quantity, unit_price="101.00"):
-    return dispatch(CreateOrder(
-        order_type="sale", account_id=1, operator="user",
-        items=[{"product_id": product_id, "quantity_l1": quantity,
-                "unit_price_l1": unit_price, "tax_rate_l1": 0}],
-        customer_id=customer_id,
-        business_date=datetime(2026, 6, 5, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    customer = db.query(Customer).filter_by(id=customer_id, account_id=1).one()
+    total = quantity * Decimal(str(unit_price))
+    day = datetime(2026, 6, 5, 10)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"INV-466-S-{uuid4().hex}",
+        direction="out", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total,
+        tax_amount=Decimal("0"), amount_with_tax=total,
+        counterparty_name=customer.name, seller_name="合成测试企业",
+        buyer_name=customer.name, partner_id=customer.id,
+        issue_date=day, business_date=day,
+        items=[{"product_id": product_id, "quantity": quantity,
+                "unit_price": str(unit_price), "tax_rate": "0"}],
+        sale_order_action="auto_create", payment_method=None,
     ), db)
+    return db.query(SaleOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id,
+        customer_id=customer_id).one()
 
 
 def _return(db, order_type, order_id, product_id, quantity):
     return dispatch(ReturnOrder(
         order_type=order_type, account_id=1, operator="user",
         order_id=order_id, return_date="2026-06-09", reason="虚构部分退货",
+        idempotency_key=f"return-466-{uuid4().hex}",
         items=[{"product_id": product_id, "quantity": quantity}],
     ), db)
 

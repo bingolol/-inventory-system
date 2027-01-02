@@ -9,34 +9,112 @@ from decimal import Decimal
 import models
 import models_finance
 from helpers import get_entity_id, make_headers
-from services.taxpayer_history import record_type_change
+from tests.integration.test_red_invoice_lines import _business_rows
+from tests.factories import api_create_customer, api_create_product
+from workspace import get_test_run_id
+import database
 
 HEADERS = make_headers("user")
 
 
-def _switch_identity(db, effective_date=date(2026, 6, 17)):
-    account = db.query(models.Account).filter(models.Account.id == 1).one()
-    record_type_change(db, account, "general",
-                       effective_date=effective_date, basis="税务事项通知书")
-    db.commit()
-    return account
+def _switch_identity(client, db, effective_date=date(2026, 6, 17)):
+    return _change_identity(client, db, "general", effective_date)
 
 
-def _out_invoice(db, invoice_no, issue_date, revenue, rate):
-    tax = (revenue * rate).quantize(Decimal("0.01"))
-    db.add(models.Invoice(
-        account_id=1, invoice_no=invoice_no, direction="out",
-        invoice_type="ordinary", tax_rate_l1=rate,
-        amount_without_tax_l1=revenue, tax_amount_l1=tax,
-        amount_with_tax_l1=revenue + tax,
-        issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
-        counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
-    certification_status_l3='n_a',
-    change_type_l1='normal',
-    is_red_invoice=False,
-    review_status_l1='not_required',
-    ))
-    db.commit()
+def _change_identity(client, db, taxpayer_type, effective_date):
+    response = client.put("/api/accounts/1", headers=HEADERS, json={
+        "name": "合成税务身份测试账本",
+        "taxpayer_type": taxpayer_type, "effective_date": effective_date.isoformat(),
+        "basis": "合成主管机关身份通知书",
+    })
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    fact = db.query(models.TaxpayerTypeHistory).filter_by(
+        account_id=1, effective_date=effective_date, taxpayer_type_l3=taxpayer_type).one()
+    assert fact.confirmation_status == "confirmed"
+    assert fact.basis == "合成主管机关身份通知书"
+    return db.get(models.Account, 1)
+
+
+def _assert_historical_fixture(client, db):
+    """Only construct explicit synthetic historical facts, never use an app Session."""
+    run_id = get_test_run_id()
+    assert run_id
+    health = client.get("/api/health")
+    assert health.status_code == 200 and health.json()["test_run_id"] == run_id
+    assert not isinstance(db, database.SecureSession)
+    assert db.get_bind().url == database.get_engine().url
+    assert not (db.new or db.dirty or db.deleted)
+
+
+def _declare_initial_income(client, period="2026-Q3", actual="0"):
+    response = client.post("/api/tax/income-tax-declaration", json={
+        "special_business_prepaid": 0, "period": period,
+        "actual_tax_payable": actual, "declared_prepaid_cumulative": 0,
+        "tax_supplement": actual,
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return response
+
+
+def _version_rows(client, tax_type, period):
+    response = client.get("/api/tax/declaration-versions", params={
+        "period": period, "tax_type": tax_type,
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _assert_version_rejected(client, db, path, body, *, params=None):
+    before = _business_rows(db)
+    response = client.post(path, json=body, params=params, headers=HEADERS)
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert error["data"].get("current_declaration_id") is not None
+    assert _business_rows(db) == before
+    return error
+
+
+def _out_invoice(client, db, invoice_no, issue_date, revenue, rate, *,
+                 invoice_type="ordinary", tax=None):
+    actual_tax = (revenue * rate).quantize(Decimal("0.01")) if tax is None else tax
+    # Direct invoice creation here is real HTTP, not a made-up invoice/GL row.
+    customer_name = "合成客户-" + invoice_no
+    customer_id, _ = api_create_customer(client, HEADERS, name=customer_name)
+    product_id, _ = api_create_product(client, HEADERS, track_inventory=False, category="服务")
+    response = client.post("/api/invoices/quick", headers=HEADERS, json={
+        "invoice_no": invoice_no, "direction": "out", "invoice_type": invoice_type,
+        "issue_date": issue_date.isoformat(), "business_date": issue_date.isoformat(),
+        "tax_rate": str(rate), "tax_amount": str(actual_tax),
+        "amount_with_tax": str(revenue + actual_tax),
+        "counterparty_name": customer_name, "seller_name": "测试账本",
+        "buyer_name": customer_name, "partner_id": customer_id,
+        "certification_status": "n_a", "is_red_invoice": False,
+        "sale_order_action": "auto_create",
+        "items": [{"product_id": product_id, "quantity": 1, "unit_price": str(revenue),
+                   "tax_rate": str(rate), "tax_amount": str(actual_tax),
+                   "amount_with_tax": str(revenue + actual_tax)}],
+    })
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    invoice = db.get(models.Invoice, response.json()["data"]["id"])
+    assert invoice.amount_without_tax_l1 == revenue and invoice.tax_amount_l1 == actual_tax
+    assert invoice.amount_with_tax_l1 == revenue + actual_tax
+    return invoice
+
+
+@pytest.fixture
+def calendar_2026(monkeypatch):
+    """The pending-list route is a current-year view, not a historical report."""
+    from routers import tax_declaration
+
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 10, 24)
+
+    monkeypatch.setattr(tax_declaration, "date", FixedDate)
 
 
 class TestNewAccountBaseline:
@@ -68,6 +146,7 @@ class TestNewAccountBaseline:
         assert any(item["period"] == expected for item in pending.json())
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestVATDeclaration:
     """VAT 申报声明"""
 
@@ -127,6 +206,7 @@ class TestVATDeclaration:
         assert "2026-Q2" in periods
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestSurchargeDeclaration:
     """附加税申报声明"""
 
@@ -164,7 +244,7 @@ class TestSurchargeDeclaration:
         # 所以 posted 必须是 new；双接受时「首次过账」与「幂等未变」分不出来
         assert data["data"]["posted"] == "new", data["data"]
 
-    def test_pending_shows_surcharge_declared(self, client):
+    def test_pending_shows_surcharge_declared(self, client, calendar_2026):
         """录入附加税后，待办状态验证（本用例自行补齐前置声明，不依赖用例顺序）"""
         vat = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q2",
@@ -188,13 +268,9 @@ class TestSurchargeDeclaration:
         assert q2["status"] == "surcharge_declared"
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestIncomeTaxDeclaration:
-    """企业所得税预缴申报快照 + 缴款归属状态
-
-    类内用例按序构成场景链：第一条建 2026-Q3 申报，后续用例（重复 409、
-    列表、缴款状态）断言都建立在该申报已存在之上；full 层以 loadscope
-    分发保证类内顺序，单独抽跑某条会因缺前置数据而红。
-    """
+    """企业所得税预缴申报快照 + 缴款归属状态；每例自建真实前置。"""
 
     def test_declare_income_tax_creates_snapshot(self, client):
         # 官方事实显式传 0：0 是金额值不是空值，原样保存
@@ -214,6 +290,7 @@ class TestIncomeTaxDeclaration:
         assert data["official_fact_check"]["formula_verified"] is True
 
     def test_duplicate_income_tax_declaration_fails(self, client):
+        _declare_initial_income(client)
         resp = client.post("/api/tax/income-tax-declaration", json={
             "special_business_prepaid": 0,
             "period": "2026-Q3",
@@ -226,11 +303,13 @@ class TestIncomeTaxDeclaration:
         assert "2026-Q3" in error["message"], error
 
     def test_list_income_tax_declarations(self, client):
+        _declare_initial_income(client)
         resp = client.get("/api/tax/income-tax-declarations", headers=HEADERS)
         assert resp.status_code == 200, resp.text
         assert [row["period"] for row in resp.json()] == ["2026-Q3"]
 
     def test_declaration_status_derived(self, client):
+        _declare_initial_income(client)
         resp = client.get("/api/tax/declaration-status", params={
             "period": "2026-Q3", "tax_type": "income_tax",
         }, headers=HEADERS)
@@ -248,30 +327,47 @@ class TestIncomeTaxDeclaration:
         assert any(item["tax_type"] == "income_tax" for item in payload["declaration_status"])
 
     def test_declaration_status_without_tax_type_returns_all(self, client):
+        _declare_initial_income(client)
         resp = client.get("/api/tax/declaration-status", params={"period": "2026-Q3"}, headers=HEADERS)
         assert resp.status_code == 200, resp.text
         rows = resp.json()
         assert {"vat", "surcharge", "income_tax"} <= {row["tax_type"] for row in rows}
 
-    def test_force_replaces_income_tax_snapshot(self, client):
-        resp = client.post("/api/tax/income-tax-declaration?force=true", json={
-            "special_business_prepaid": 0,
-            "period": "2026-Q3",
-            "declared_prepaid_cumulative": 0,
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
+    def test_force_revises_income_tax_snapshot_without_destroying_prior(self, client, db):
+        old = _declare_initial_income(client).json()["data"]["declaration"]
+        body = {"special_business_prepaid": 0, "period": "2026-Q3", "declared_prepaid_cumulative": 0}
+        # The old force-only client may not replace an already saved official fact.
+        _assert_version_rejected(client, db, "/api/tax/income-tax-declaration", body,
+                                 params={"force": True})
+        revision = {**body, "expected_current_id": old["id"],
+                    "revision_reason": "合成申报资料订正，补退项尚未取得",
+                    "source_evidence": "合成正式更正申报回执"}
+        resp = client.post("/api/tax/income-tax-declaration", params={"force": True},
+                           json=revision, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        current = resp.json()["data"]["declaration"]
         listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
-        assert len([row for row in listed if row["period"] == "2026-Q3"]) == 1
-        # force 重建只传了预缴事实：未录入官方列保持 NULL 缺项待核
-        row = next(r for r in listed if r["period"] == "2026-Q3")
-        assert row["tax_supplement_l1"] is None
-        assert row["fact_source"] == "official"
+        assert len(listed) == 1 and listed[0]["id"] == current["id"]
+        # Missing official entries remain NULL on the new version; the original 0 remains.
+        assert listed[0]["tax_supplement_l1"] is None
+        assert listed[0]["fact_source"] == "official"
+        prior, successor = _version_rows(client, "income_tax", "2026-Q3")
+        assert prior["id"] == old["id"] and Decimal(str(prior["tax_supplement_l1"])) == Decimal("0.00") and not prior["is_current"]
+        assert successor["id"] == current["id"] and successor["supersedes_id"] == old["id"]
+        assert successor["tax_supplement_l1"] is None and successor["is_current"]
+        assert successor["source_evidence"] == revision["source_evidence"]
+        before = _business_rows(db)
+        replay = client.post("/api/tax/income-tax-declaration", params={"force": True},
+                             json=revision, headers=HEADERS)
+        assert replay.status_code == 200 and replay.json()["data"]["id"] == current["id"], replay.text
+        assert replay.json()["data"]["replayed"] and _business_rows(db) == before
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestAnnualIncomeTaxDeclaration:
     """所得税年度属期（汇算清缴）：快照、缴款基准精确匹配、缴款闸门（#221 A 方案）
 
-    用例各自 force 重建所需快照，不依赖类内顺序。
+    用例各自建立所需快照，不依赖类内顺序。
     """
 
     def _declare_annual(self, client, actual="100.00", period="2026"):
@@ -301,17 +397,8 @@ class TestAnnualIncomeTaxDeclaration:
             "date": "2026-01-01",
             "bank_balance": balance,
             "paid_in_capital": balance,
+            "bank_items": [{"bank_account_id": bank_id, "amount": balance}],
         }, headers=HEADERS)
-        if response.status_code == 409:
-            # 同类前序用例已建同日期期初余额，银行余额已就位，直接复用
-            assert response.json()["error"]["code"] in (
-                "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED",
-                "OPENING_BALANCE_REBUILD_BLOCKED",
-            ), response.text
-            # 余额在前序用例建的账户上，回有钱的那个账户
-            funded = [row for row in client.get("/api/bank-accounts", headers=HEADERS).json()["items"]
-                      if row["account_number"] == "6222600000000101"]
-            return max(funded, key=lambda row: Decimal(str(row["balance"])))["id"]
         assert response.status_code == 200, response.text
         return bank_id
 
@@ -352,10 +439,11 @@ class TestAnnualIncomeTaxDeclaration:
         # 未申报属期不串行：季度问不到年度行，反之亦然
         assert declared_amount_for(db, 1, "income_tax", "2026-Q4") == (None, None)
 
-    def test_annual_income_tax_payment_passes_gate(self, client):
+    def test_annual_income_tax_payment_passes_gate(self, client, db):
         """缴款闸扩为季度或年度：tax_period=YYYY 的所得税缴款可过闸并落账。"""
-        resp = self._declare_annual(client)
+        resp = self._declare_annual(client, period="2025")
         assert resp.status_code in (200, 201), resp.text
+        declaration_id = resp.json()["data"]["declaration"]["id"]
         bank_id = self._seed_bank(client)
         payment = client.post("/api/payments", json={
             "payment_method": "company", "withholding_tax_amount": 0,
@@ -363,20 +451,25 @@ class TestAnnualIncomeTaxDeclaration:
             "related_entity_type": "tax_payable",
             "related_entity_id": 0,
             "amount": "100.00",
-            "payment_date": "2026-10-15T00:00:00",
+            "payment_date": "2026-04-15T00:00:00",
             "tax_type": "income_tax",
-            "tax_period": "2026",
+            "tax_period": "2025",
+            "idempotency_key": "annual-income-payment-2025",
             "bank_account_id": bank_id,
             "description": "虚构年度汇算清缴缴款",
         }, headers=HEADERS)
         assert payment.status_code in (200, 201), payment.text
         record = get_entity_id(payment.json())
         assert record is not None
-        assert payment.json()["data"]["tax_period"] == "2026"
+        assert payment.json()["data"]["tax_period"] == "2025"
+        assert db.get(models.Payment, record).tax_declaration_id == declaration_id
+        assert db.get(models.BankAccount, bank_id).balance_l4 == Decimal("100.00")
+        status = _status(client, "2025", "income_tax").json()[0]
+        assert status["status"] == "已缴清" and Decimal(str(status["remaining_amount"])) == 0
 
-    def test_annual_duplicate_payment_blocked(self, client):
+    def test_annual_duplicate_payment_blocked(self, client, db):
         """年度属期与季度同一重复闸：已缴清后再缴按 DUPLICATE_TAX_PAYMENT 拒绝。"""
-        # 类级库里前序用例已缴清 2026 属期；换一个年度，本用例才有自己的首笔缴款
+        # 独立账本内自行建立上一年度已申报事实及真实银行资金。
         resp = self._declare_annual(client, period="2025")
         assert resp.status_code in (200, 201), resp.text
         bank_id = self._seed_bank(client)
@@ -386,7 +479,8 @@ class TestAnnualIncomeTaxDeclaration:
             "related_entity_type": "tax_payable",
             "related_entity_id": 0,
             "amount": "100.00",
-            "payment_date": "2025-10-15T00:00:00",
+            "payment_date": "2026-04-15T00:00:00",
+            "idempotency_key": "annual-income-payment-first",
             "tax_type": "income_tax",
             "tax_period": "2025",
             "bank_account_id": bank_id,
@@ -395,31 +489,40 @@ class TestAnnualIncomeTaxDeclaration:
         assert first.status_code in (200, 201), first.text
         # 换金额避免被付款层自动幂等键按同一内容重放接住（先例
         # test_private_advance_tax_payment.py:1009），让重复缴款闸真正触发
-        duplicate = client.post("/api/payments", json={**payload, "amount": "0.01"},
-                                headers=HEADERS)
+        before = _business_rows(db)
+        duplicate = client.post("/api/payments", json={**payload, "amount": "0.01",
+                                "idempotency_key": "annual-income-payment-distinct"}, headers=HEADERS)
         assert duplicate.status_code == 409, duplicate.text
         assert duplicate.json()["error"]["code"] == "DUPLICATE_TAX_PAYMENT"
+        assert _business_rows(db) == before
 
 
-def _account_without_history(db, code=None):
-    account = models.Account(name="无身份账本", code=code or f"no-identity-{uuid.uuid4().hex[:8]}",
-                             type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
-    db.add(account)
-    db.commit()
-    return account
+def _account_without_history(client, db, code=None):
+    response = client.post("/api/accounts", headers=HEADERS, json={
+        "name": "合成历史无身份账本", "code": code or f"no-identity-{uuid.uuid4().hex[:8]}",
+        "type": "company", "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city",
+    })
+    assert response.status_code == 200, response.text
+    aid = response.json()["id"]
+    db.expire_all()
+    facts = db.query(models.TaxpayerTypeHistory).filter_by(account_id=aid).all()
+    assert len(facts) == 1
+    db.load_history((facts[0], None))
+    assert db.query(models.TaxpayerTypeHistory).filter_by(account_id=aid).count() == 0
+    return db.get(models.Account, aid)
 
 
 class TestSegmentedVATDeclaration:
     """2026-06-17 切换一般纳税人：Q2 小规模与 6 月一般纳税人按身份边界分段。"""
 
     def test_q2_and_june_split_without_overlap_or_gap(self, client, db):
-        _switch_identity(db)
-        _out_invoice(db, "OUT-SEG-BEFORE", date(2026, 3, 31), Decimal("9999"), Decimal("0.01"))
-        _out_invoice(db, "OUT-SEG-Q2-START", date(2026, 4, 1), Decimal("1000"), Decimal("0.01"))
-        _out_invoice(db, "OUT-SEG-Q2-END", date(2026, 6, 16), Decimal("2000"), Decimal("0.01"))
-        _out_invoice(db, "OUT-SEG-JUNE-START", date(2026, 6, 17), Decimal("3000"), Decimal("0.06"))
-        _out_invoice(db, "OUT-SEG-JUNE-END", date(2026, 6, 30), Decimal("4000"), Decimal("0.06"))
-        _out_invoice(db, "OUT-SEG-AFTER", date(2026, 7, 1), Decimal("5000"), Decimal("0.06"))
+        _switch_identity(client, db)
+        _out_invoice(client, db, "OUT-SEG-BEFORE", date(2026, 3, 31), Decimal("9999"), Decimal("0.01"))
+        _out_invoice(client, db, "OUT-SEG-Q2-START", date(2026, 4, 1), Decimal("1000"), Decimal("0.01"))
+        _out_invoice(client, db, "OUT-SEG-Q2-END", date(2026, 6, 16), Decimal("2000"), Decimal("0.01"))
+        _out_invoice(client, db, "OUT-SEG-JUNE-START", date(2026, 6, 17), Decimal("3000"), Decimal("0.06"))
+        _out_invoice(client, db, "OUT-SEG-JUNE-END", date(2026, 6, 30), Decimal("4000"), Decimal("0.06"))
+        _out_invoice(client, db, "OUT-SEG-AFTER", date(2026, 7, 1), Decimal("5000"), Decimal("0.06"))
 
         q2 = client.post("/api/tax/declare", json={"period": "2026-Q2"}, headers=HEADERS)
         assert q2.status_code == 200, q2.text
@@ -442,9 +545,10 @@ class TestCarryForwardAtSwitch:
     """留抵只看到切换前一日，切换当日归新的一般纳税人属期。"""
 
     def test_carry_forward_uses_day_before_switch(self, client, db):
-        _switch_identity(db)
+        _switch_identity(client, db)
+        _assert_historical_fixture(client, db)
         ledger = db.query(models_finance.Ledger).filter(
-            models_finance.Ledger.code == "test").one()
+            models_finance.Ledger.account_uid == db.get(models.Account, 1).ledger_uid).one()
         input_account = db.query(models_finance.LedgerAccount).filter_by(
             ledger_id=ledger.id, code="222102").one()
         for day, amount in ((date(2026, 6, 16), Decimal("100.00")),
@@ -457,6 +561,10 @@ class TestCarryForwardAtSwitch:
             db.add(models_finance.AccountMoveLine(
                 move_id=move.id, ledger_account_id=input_account.id,
                 debit_l2=amount, credit_l2=Decimal("0"), amount_residual_l2=amount))
+            contra = db.query(models_finance.LedgerAccount).filter_by(
+                ledger_id=ledger.id, code="2202").one()
+            db.add(models_finance.AccountMoveLine(move_id=move.id, ledger_account_id=contra.id,
+                debit_l2=Decimal("0"), credit_l2=amount, amount_residual_l2=-amount))
             db.flush()
             move.state = "posted"
         db.commit()
@@ -470,9 +578,10 @@ class TestDraftTaxMoveNotDeclared:
     """draft 税务凭证不进申报数：留抵快照只按已过账凭证计算。"""
 
     def test_draft_input_move_not_in_carry_forward(self, client, db):
-        _switch_identity(db)
+        _switch_identity(client, db)
+        _assert_historical_fixture(client, db)
         ledger = db.query(models_finance.Ledger).filter(
-            models_finance.Ledger.code == "test").one()
+            models_finance.Ledger.account_uid == db.get(models.Account, 1).ledger_uid).one()
         input_account = db.query(models_finance.LedgerAccount).filter_by(
             ledger_id=ledger.id, code="222102").one()
         for day, amount, state in ((date(2026, 6, 16), Decimal("30.00"), "draft"),
@@ -485,6 +594,10 @@ class TestDraftTaxMoveNotDeclared:
             db.add(models_finance.AccountMoveLine(
                 move_id=move.id, ledger_account_id=input_account.id,
                 debit_l2=amount, credit_l2=Decimal("0"), amount_residual_l2=amount))
+            contra = db.query(models_finance.LedgerAccount).filter_by(
+                ledger_id=ledger.id, code="2202").one()
+            db.add(models_finance.AccountMoveLine(move_id=move.id, ledger_account_id=contra.id,
+                debit_l2=Decimal("0"), credit_l2=amount, amount_residual_l2=-amount))
             db.flush()
             if state == "posted":
                 move.state = "posted"
@@ -508,7 +621,7 @@ class TestExplicitTypeConflict:
     """显式类型与身份解析结果冲突时必须报错。"""
 
     def test_explicit_general_type_on_q2_is_rejected(self, client, db):
-        _switch_identity(db)
+        _switch_identity(client, db)
         resp = client.post("/api/tax/declare", json={
             "period": "2026-Q2", "taxpayer_type": "general",
         }, headers=HEADERS)
@@ -520,7 +633,7 @@ class TestQuarterAfterFullSwitch:
     """身份全是一般纳税人的季度不再按格式当小规模申报。"""
 
     def test_quarter_after_full_switch_is_rejected(self, client, db):
-        _switch_identity(db, effective_date=date(2026, 1, 1))
+        _switch_identity(client, db, effective_date=date(2026, 1, 1))
         resp = client.post("/api/tax/declare", json={"period": "2026-Q1"}, headers=HEADERS)
         assert resp.status_code == 422, resp.text
         assert resp.json()["error"]["code"] == "VAT_PERIOD_TYPE_MISMATCH"
@@ -529,8 +642,8 @@ class TestQuarterAfterFullSwitch:
 class TestPendingDeclarationWindow:
     """待申报属期按身份历史生成，区间按边界截断。"""
 
-    def test_pending_periods_follow_identity_boundaries(self, client, db):
-        _switch_identity(db)
+    def test_pending_periods_follow_identity_boundaries(self, client, db, calendar_2026):
+        _switch_identity(client, db)
 
         resp = client.get("/api/tax/pending-declarations", headers=HEADERS)
         assert resp.status_code == 200, resp.text
@@ -551,7 +664,8 @@ class TestLegacyVATDeclaration:
     """已保存快照不改写金额与区间，接口只标旧口径。"""
 
     def test_old_snapshot_is_marked_legacy_and_unchanged(self, client, db):
-        _switch_identity(db)
+        _switch_identity(client, db)
+        _assert_historical_fixture(client, db)
         old = models_finance.VATDeclaration(
                   verification_status='pending',
             account_id=1, period="2026-Q2", taxpayer_type="small_scale",
@@ -590,7 +704,8 @@ class TestLegacyVATDeclaration:
         assert saved.total_revenue_l1 == Decimal("123.45")
 
 
-def _vat_snapshot(db, period, taxpayer_type, start, end, payable):
+def _vat_snapshot(client, db, period, taxpayer_type, start, end, payable):
+    _assert_historical_fixture(client, db)
     row = models_finance.VATDeclaration(
               verification_status='pending',
         account_id=1, period=period, taxpayer_type=taxpayer_type,
@@ -604,7 +719,10 @@ def _vat_snapshot(db, period, taxpayer_type, start, end, payable):
     return row
 
 
-def _tax_payment(db, amount, tax_type, tax_period, day=datetime(2026, 7, 10)):
+def _tax_payment(client, db, amount, tax_type, tax_period, day=datetime(2026, 7, 10)):
+    # Only old unattributed payment samples; never attach an unknown tax payment to a version.
+    assert tax_type is None and tax_period is None
+    _assert_historical_fixture(client, db)
     db.add(models.Payment(
         account_id=1, payment_type="tax", settled_entity_type="tax_payable",
         settled_entity_id=0, amount_l1=amount, payment_date_l1=day,
@@ -626,8 +744,8 @@ class TestStatusHistoricalIdentity:
     """历史月度查询按历史身份归入季度，不读当前类型。"""
 
     def test_historical_month_and_quarter_agree(self, client, db):
-        _switch_identity(db)
-        _vat_snapshot(db, "2026-Q1", "small_scale",
+        _switch_identity(client, db)
+        _vat_snapshot(client, db, "2026-Q1", "small_scale",
                       date(2026, 1, 1), date(2026, 3, 31), Decimal("123.45"))
 
         month = _status(client, "2026-03", "vat")
@@ -649,7 +767,7 @@ class TestStatusSwitchSegments:
     """切换月/切换季返回小规模季度段与一般纳税人月度段。"""
 
     def test_switch_month_and_quarter_return_same_two_segments(self, client, db):
-        _switch_identity(db)
+        _switch_identity(client, db)
 
         for period in ("2026-06", "2026-Q2"):
             resp = _status(client, period)
@@ -682,12 +800,22 @@ class TestStatusSegmentAmounts:
     """两段申报的金额与缴款状态各自独立。"""
 
     def test_segments_keep_their_own_amounts_and_status(self, client, db):
-        _switch_identity(db)
-        _vat_snapshot(db, "2026-Q2", "small_scale",
+        _switch_identity(client, db)
+        _vat_snapshot(client, db, "2026-Q2", "small_scale",
                       date(2026, 4, 1), date(2026, 6, 16), Decimal("30.00"))
-        _vat_snapshot(db, "2026-06", "general",
+        _vat_snapshot(client, db, "2026-06", "general",
                       date(2026, 6, 17), date(2026, 6, 30), Decimal("420.00"))
-        _tax_payment(db, Decimal("30.00"), "vat", "2026-Q2")
+        bank_id = TestAnnualIncomeTaxDeclaration()._seed_bank(client)
+        payment = client.post("/api/payments", headers=HEADERS, json={
+            "payment_type": "tax", "related_entity_type": "tax_payable", "related_entity_id": 0,
+            "payment_method": "company", "withholding_tax_amount": 0, "amount": "30.00",
+            "payment_date": "2026-07-10", "tax_type": "vat", "tax_period": "2026-Q2",
+            "bank_account_id": bank_id, "idempotency_key": "segmented-actual-vat-payment",
+        })
+        assert payment.status_code == 200, payment.text
+        db.expire_all()
+        assert db.get(models.Payment, payment.json()["data"]["id"]).tax_declaration_id == db.query(
+            models_finance.VATDeclaration).filter_by(account_id=1, period="2026-Q2").one().id
 
         resp = _status(client, "2026-06", "vat")
         assert resp.status_code == 200, resp.text
@@ -697,13 +825,24 @@ class TestStatusSegmentAmounts:
         assert by_period["2026-06"]["status"] == "已申报未缴"
         assert Decimal(str(by_period["2026-06"]["declared_amount"])) == Decimal("420.00")
         assert Decimal(str(by_period["2026-06"]["remaining_amount"])) == Decimal("420.00")
+        linked = db.get(models.Payment, payment.json()["data"]["id"])
+        db.load_history((linked, {"tax_declaration_id": None}))
+        before = _business_rows(db)
+        unknown = _status(client, "2026-06", "vat")
+        assert unknown.status_code == 200, unknown.text
+        by_period = {row["period"]: row for row in unknown.json()}
+        assert by_period["2026-Q2"]["status"] == "申报版本待核"
+        assert by_period["2026-Q2"]["remaining_amount"] is None
+        assert Decimal(str(by_period["2026-Q2"]["paid_amount"])) == Decimal("30.00")
+        assert Decimal(str(by_period["2026-06"]["remaining_amount"])) == Decimal("420.00")
+        assert _business_rows(db) == before
 
 
 class TestStatusCadenceAfterSwitch:
     """切换后一般纳税人按月、所得税按季。"""
 
     def test_monthly_vat_and_quarterly_income_tax(self, client, db):
-        _switch_identity(db)
+        _switch_identity(client, db)
 
         vat = _status(client, "2026-07", "vat")
         assert vat.status_code == 200, vat.text
@@ -724,11 +863,8 @@ class TestStatusMultiSwitchRejected:
     """同一属期内身份多次切换，无法给出唯一申报区间。"""
 
     def test_quarter_with_multiple_switches_is_rejected(self, client, db):
-        _switch_identity(db, effective_date=date(2026, 6, 10))
-        account = db.query(models.Account).filter(models.Account.id == 1).one()
-        record_type_change(db, account, "small_scale",
-                           effective_date=date(2026, 6, 20), basis="再次变更")
-        db.commit()
+        _switch_identity(client, db, effective_date=date(2026, 6, 10))
+        _change_identity(client, db, "small_scale", date(2026, 6, 20))
 
         resp = _status(client, "2026-06")
         assert resp.status_code == 422, resp.text
@@ -741,7 +877,7 @@ class TestStatusUnknownIdentity:
     """身份不明时拒绝猜测。"""
 
     def test_unknown_identity_returns_409(self, client, db):
-        account = _account_without_history(db)
+        account = _account_without_history(client, db)
         resp = client.get("/api/tax/declaration-status", params={"period": "2026-06"},
                           headers=make_headers("user", account.id))
         assert resp.status_code == 409, resp.text
@@ -759,9 +895,9 @@ class TestStatusUnattributedOnce:
     """多段返回时未归属缴款行只出现一次。"""
 
     def test_unattributed_row_is_not_repeated_per_segment(self, client, db):
-        _switch_identity(db)
-        _tax_payment(db, Decimal("5.00"), None, None)
-        _tax_payment(db, Decimal("7.00"), None, None)
+        _switch_identity(client, db)
+        _tax_payment(client, db, Decimal("5.00"), None, None)
+        _tax_payment(client, db, Decimal("7.00"), None, None)
 
         resp = _status(client, "2026-06")
         assert resp.status_code == 200, resp.text
@@ -775,7 +911,7 @@ class TestIdentityUnknownBlocks:
     """身份不明时申报与待办给出可读阻断，不 500。"""
 
     def test_declare_returns_readable_block(self, client, db):
-        account = _account_without_history(db)
+        account = _account_without_history(client, db)
         resp = client.post("/api/tax/declare", json={"period": "2026-Q2"},
                            headers=make_headers("user", account.id))
         assert resp.status_code == 409, resp.text
@@ -784,36 +920,20 @@ class TestIdentityUnknownBlocks:
         assert "补录" in error["message"]
 
     def test_pending_returns_readable_block_not_500(self, client, db):
-        account = _account_without_history(db)
+        account = _account_without_history(client, db)
         resp = client.get("/api/tax/pending-declarations",
                           headers=make_headers("user", account.id))
         assert resp.status_code == 409, resp.text
         assert resp.json()["error"]["code"] == "TAXPAYER_IDENTITY_UNCONFIRMED"
 
     def test_business_todos_lists_identity_backfill(self, client, db):
-        account = _account_without_history(db)
+        account = _account_without_history(client, db)
         resp = client.get("/api/business-todos", params={"as_of": "2026-10-24"},
                           headers=make_headers("user", account.id))
         assert resp.status_code == 200, resp.text
         task = next(item for item in resp.json()["items"]
                     if item["kind"] == "taxpayer_identity")
         assert "补录" in task["title"] + task["reason"]
-
-
-def _special_invoice(db, invoice_no, issue_date, revenue, rate, tax):
-    db.add(models.Invoice(
-        account_id=1, invoice_no=invoice_no, direction="out",
-        invoice_type="special", tax_rate_l1=rate,
-        amount_without_tax_l1=revenue, tax_amount_l1=tax,
-        amount_with_tax_l1=revenue + tax,
-        issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
-        counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
-    certification_status_l3='n_a',
-    change_type_l1='normal',
-    is_red_invoice=False,
-    review_status_l1='not_required',
-    ))
-    db.commit()
 
 
 # Golden 案例（#133）：3 张 1% 专票，票面税额合计 71.28；
@@ -825,10 +945,11 @@ GOLDEN_SUGGESTED = Decimal("71.29")
 GOLDEN_DECLARED = Decimal("71.28")
 
 
-def _seed_golden_invoices(db):
+def _seed_golden_invoices(client, db):
     for i in range(3):
-        _special_invoice(db, f"SPEC-GOLDEN-{i}", date(2026, 1, 10),
-                         GOLDEN_INVOICE_REVENUE, Decimal("0.01"), GOLDEN_INVOICE_TAX)
+        _out_invoice(client, db, f"SPEC-GOLDEN-{i}", date(2026, 1, 10),
+                     GOLDEN_INVOICE_REVENUE, Decimal("0.01"),
+                     invoice_type="special", tax=GOLDEN_INVOICE_TAX)
 
 
 class TestVATDeclaredFacts:
@@ -841,7 +962,7 @@ class TestVATDeclaredFacts:
 
     def test_declare_with_actual_amount_keeps_suggestion(self, client, fresh_db):
         """Golden：录入实际申报数 71.28 → 建议 71.29 不被覆盖，两值并列、已核实。"""
-        _seed_golden_invoices(fresh_db)
+        _seed_golden_invoices(client, fresh_db)
         resp = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
             "declared_vat_l1": 71.28,
@@ -867,7 +988,7 @@ class TestVATDeclaredFacts:
 
     def test_declare_without_actual_amount_stays_pending_and_legacy(self, client, fresh_db):
         """缺证：declared_vat_l1 留空 + 待核，建议值照常锁定（现状回归）。"""
-        _seed_golden_invoices(fresh_db)
+        _seed_golden_invoices(client, fresh_db)
         resp = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
         }, headers=HEADERS)
@@ -887,7 +1008,7 @@ class TestVATDeclaredFacts:
 
     def test_declared_at_optional_when_amount_present(self, client, fresh_db):
         """只填实际申报数：核实对象是数（verified），申报日期可空另行补录。"""
-        _seed_golden_invoices(fresh_db)
+        _seed_golden_invoices(client, fresh_db)
         resp = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
             "declared_vat_l1": 71.28,
@@ -901,11 +1022,12 @@ class TestVATDeclaredFacts:
 
     def test_status_row_pairs_suggestion_with_declared(self, client, fresh_db):
         """申报状态并列建议与实际：declared_amount=实际（缴款基准），suggested_amount=建议。"""
-        _seed_golden_invoices(fresh_db)
-        client.post("/api/tax/declare?force=true", json={
+        _seed_golden_invoices(client, fresh_db)
+        vat = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
             "declared_vat_l1": 71.28,
         }, headers=HEADERS)
+        assert vat.status_code == 200, vat.text
         resp = client.get("/api/tax/declaration-status", params={
             "period": "2026-Q1", "tax_type": "vat"}, headers=HEADERS)
         assert resp.status_code == 200, resp.text
@@ -916,11 +1038,11 @@ class TestVATDeclaredFacts:
         assert row["status"] == "已申报未缴"
 
     def test_correction_legacy_q1_row_via_force_redeclare(self, client, fresh_db):
-        """存量订正路径（隔离库镜像真实行 71.29/缺证）：force 重发带实际数 71.28+来源，
-        重建后建议 71.29 与实际 71.28 并列、差异可见、不自动调平。"""
-        _seed_golden_invoices(fresh_db)
-        fresh_db.add(models_finance.VATDeclaration(
-                         verification_status='pending',
+        """存量待核正式更正：保留旧原件，71.29 建议与 71.28 实报双轨。"""
+        _seed_golden_invoices(client, fresh_db)
+        _assert_historical_fixture(client, fresh_db)
+        old = models_finance.VATDeclaration(
+            verification_status="pending",
             account_id=1, period="2026-Q1", taxpayer_type="small_scale",
             total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
             output_tax_semantics="invoice_tax_total",
@@ -928,27 +1050,40 @@ class TestVATDeclaredFacts:
             carry_forward_l1=Decimal("0.00"),
             period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
             snapshot_at=datetime(2026, 4, 7, 9, 0), created_at=datetime(2026, 4, 7, 9, 0),
-        ))
+        )
+        fresh_db.add(old)
         fresh_db.commit()
+        old_id = old.id
 
-        resp = client.post("/api/tax/declare?force=true", json={
+        body = {
             "period": "2026-Q1", "taxpayer_type": "small_scale",
-            "declared_vat_l1": 71.28,
-            "declared_at": "2026-04-15",
-            "source_evidence": "申报及缴款查询页",
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
+            "declared_vat_l1": 71.28, "declared_at": "2026-04-15",
+            "source_evidence": "合成申报及缴款查询页",
+        }
+        _assert_version_rejected(client, fresh_db, "/api/tax/declare", body,
+                                 params={"force": True})
+        body.update(expected_current_id=old_id, revision_reason="合成取得原回执订正")
+        resp = client.post("/api/tax/declare", params={"force": True}, json=body, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
         data = resp.json()["data"]
         assert Decimal(str(data["vat_payable_l1"])) == GOLDEN_SUGGESTED
         assert Decimal(str(data["declared_vat_l1"])) == GOLDEN_DECLARED
         assert data["verification_status"] == "verified"
 
         fresh_db.expire_all()
-        rows = fresh_db.query(models_finance.VATDeclaration).filter_by(
-            account_id=1, period="2026-Q1").all()
-        assert len(rows) == 1, "force 重发替换存量行，不新增"
-        assert rows[0].declared_vat_l1 == GOLDEN_DECLARED
-        assert rows[0].vat_payable_l1 == GOLDEN_SUGGESTED
+        prior, current = fresh_db.query(models_finance.VATDeclaration).filter_by(
+            account_id=1, period="2026-Q1").order_by(models_finance.VATDeclaration.id).all()
+        assert prior.id == old_id and not prior.is_current and prior.declared_vat_l1 is None
+        assert prior.created_at == datetime(2026, 4, 7, 9, 0) and prior.verification_status == "pending"
+        assert current.is_current and current.supersedes_id == prior.id
+        assert current.declared_vat_l1 == GOLDEN_DECLARED
+        assert prior.vat_payable_l1 == current.vat_payable_l1 == GOLDEN_SUGGESTED
+        assert current.source_evidence == body["source_evidence"]
+        assert [row["id"] for row in _version_rows(client, "vat", "2026-Q1")] == [prior.id, current.id]
+        before = _business_rows(fresh_db)
+        replay = client.post("/api/tax/declare", params={"force": True}, json=body, headers=HEADERS)
+        assert replay.status_code == 200 and replay.json()["data"]["id"] == current.id, replay.text
+        assert replay.json()["data"]["replayed"] and _business_rows(fresh_db) == before
 
 
 class TestSurchargeBasePrefersDeclared:
@@ -962,7 +1097,7 @@ class TestSurchargeBasePrefersDeclared:
 
     def test_base_snapshots_declared_when_present(self, client, fresh_db):
         """有实际申报数：基数快照 71.28，不是建议值 71.29。"""
-        _seed_golden_invoices(fresh_db)
+        _seed_golden_invoices(client, fresh_db)
         vat = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
             "declared_vat_l1": 71.28,
@@ -980,7 +1115,7 @@ class TestSurchargeBasePrefersDeclared:
 
     def test_base_falls_back_to_suggestion_without_declared(self, client, fresh_db):
         """缺证：基数回落建议值（现状回归，与缴款基准回落同一规则）。"""
-        _seed_golden_invoices(fresh_db)
+        _seed_golden_invoices(client, fresh_db)
         vat = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
         }, headers=HEADERS)
@@ -992,9 +1127,79 @@ class TestSurchargeBasePrefersDeclared:
         row = _surcharge_rows(client)["2026-Q1"]
         assert Decimal(str(row["vat_payable_l1"])) == GOLDEN_SUGGESTED
 
+    def test_new_surcharge_payment_requires_current_vat_basis(self, client, fresh_db):
+        _seed_golden_invoices(client, fresh_db)
+        period = "2026-Q1"
+        original_vat = client.post("/api/tax/declare", headers=HEADERS, json={
+            "period": period, "taxpayer_type": "small_scale", "declared_vat_l1": 71.28,
+        })
+        assert original_vat.status_code == 200, original_vat.text
+        vat_id = original_vat.json()["data"]["id"]
+        original_surcharge = _declare_surcharge(client, period=period)
+        assert original_surcharge.status_code == 200, original_surcharge.text
+        source = original_surcharge.json()["data"]
+        assert source["vat_declaration_id"] == vat_id
+
+        corrected_vat = client.post("/api/tax/declare?force=true", headers=HEADERS, json={
+            "period": period, "taxpayer_type": "small_scale",
+            "declared_vat_l1": 81.28, "expected_current_id": vat_id,
+            "revision_reason": "合成税局更正回执", "source_evidence": "同属期新的官方VAT回执",
+        })
+        assert corrected_vat.status_code == 200, corrected_vat.text
+        new_vat = corrected_vat.json()["data"]["id"]
+        assert new_vat != vat_id
+        status_response = _status(client, period, "surcharge")
+        assert status_response.status_code == 200, status_response.text
+        status = status_response.json()[0]
+        assert status["basis_review_required"] and status["remaining_amount"] is None
+        assert status["basis_review_reason"] == "vat_declaration_version_changed"
+        assert status["debit_lines"] == []
+
+        payload = {
+            "payment_type": "tax", "related_entity_type": "tax_payable", "related_entity_id": 0,
+            "amount": str(source["total"]), "payment_method": "private_advance",
+            "advancer_name": "合成垫付人", "withholding_tax_amount": 0,
+            "tax_type": "surcharge", "tax_period": period, "payment_date": "2026-07-10T00:00:00",
+            "idempotency_key": "surcharge-verified-basis",
+        }
+        before = _business_rows(fresh_db)
+        rejected = client.post("/api/payments", json=payload, headers=HEADERS)
+        assert rejected.status_code == 422, rejected.text
+        error = rejected.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR"
+        assert error["data"]["basis_review_reason"] == status["basis_review_reason"]
+        assert error["data"]["declaration_id"] == source["id"]
+        assert _business_rows(fresh_db) == before
+
+        # A new explicit surcharge version is a legitimate basis, not an
+        # invented link or a rewrite of the original source.
+        corrected_surcharge = _declare_surcharge(
+            client, period=period, expected_current_id=source["id"],
+            revision_reason="合成核实新VAT依据", source_evidence="合成附加税更正回执",
+            vat_declaration_id=new_vat,
+        )
+        assert corrected_surcharge.status_code == 200, corrected_surcharge.text
+        latest = corrected_surcharge.json()["data"]
+        assert latest["vat_declaration_id"] == new_vat and latest["id"] != source["id"]
+        status = _status(client, period, "surcharge").json()[0]
+        assert not status["basis_review_required"]
+        paid = client.post("/api/payments", json={**payload, "amount": str(latest["total"])}, headers=HEADERS)
+        assert paid.status_code == 200, paid.text
+        fresh_db.expire_all()
+        payment = fresh_db.get(models.Payment, get_entity_id(paid.json()))
+        assert payment.tax_declaration_id == latest["id"]
+        assert payment.amount_l1 == Decimal(str(latest["total"]))
+        assert payment.payment_method == "private_advance" and payment.bank_transaction_id is None
+        assert fresh_db.query(models_finance.AccountMove).filter_by(
+            source_type="payment", source_id=payment.id, state="posted", is_reversal=False,
+        ).count() == 1
+        assert fresh_db.get(models_finance.SurchargeDeclaration, source["id"]).vat_declaration_id == vat_id
+        status = _status(client, period, "surcharge").json()[0]
+        assert not status["basis_review_required"] and status["status"] == "已缴清"
+
     def test_rebuild_refreshes_base_to_declared(self, client, fresh_db):
         """冲红重建重取快照：申报数后补，重建一次基数即随实际数走。"""
-        _seed_golden_invoices(fresh_db)
+        _seed_golden_invoices(client, fresh_db)
         vat = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
         }, headers=HEADERS)
@@ -1004,26 +1209,39 @@ class TestSurchargeBasePrefersDeclared:
         assert first.status_code in (200, 201), first.text
         assert Decimal(str(first.json()["data"]["vat_payable_l1"])) == GOLDEN_SUGGESTED
 
-        # 后补实际申报数：force 重发 VAT 带实际数
+        vat_id, surcharge_id = vat.json()["data"]["id"], first.json()["data"]["id"]
         vat2 = client.post("/api/tax/declare?force=true", json={
             "period": "2026-Q1", "taxpayer_type": "small_scale",
-            "declared_vat_l1": 71.28,
+            "declared_vat_l1": 71.28, "expected_current_id": vat_id,
+            "revision_reason": "合成取得原VAT实际回执",
             "declared_at": "2026-04-15",
             "source_evidence": "申报及缴款查询页",
         }, headers=HEADERS)
         assert vat2.status_code in (200, 201), vat2.text
 
-        second = _declare_surcharge(client, period="2026-Q1",
-                                    urban_construction_tax_l1=16.00)
-        assert second.status_code in (200, 201), second.text
+        body = {"period": "2026-Q1", "urban_construction_tax_l1": 16.00,
+                "education_surcharge_l1": 6.81, "local_education_surcharge_l1": 4.54,
+                "expected_current_id": surcharge_id, "revision_reason": "合成重新核实附加税",
+                "source_evidence": "合成附加税正式更正回执"}
+        before = _business_rows(fresh_db)
+        refused = client.post("/api/tax/surcharge-declaration", json=body, headers=HEADERS)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert refused.json()["error"]["data"]["original_vat_declaration_id"] == vat_id
+        assert _business_rows(fresh_db) == before
+        second = _declare_surcharge(client, **{**body, "vat_declaration_id": vat2.json()["data"]["id"]})
+        assert second.status_code == 200, second.text
         assert second.json()["data"]["posted"] == "reverse_and_rebuild"
 
         from models_finance import SurchargeDeclaration
         fresh_db.expire_all()
-        declared = fresh_db.query(SurchargeDeclaration).filter_by(
-            account_id=1, period="2026-Q1").one()
-        assert declared.vat_payable_l1 == GOLDEN_DECLARED, \
-            "重建应重取快照，基数随实际申报数"
+        prior, declared = fresh_db.query(SurchargeDeclaration).filter_by(
+            account_id=1, period="2026-Q1").order_by(SurchargeDeclaration.id).all()
+        assert not prior.is_current and prior.vat_declaration_id == vat_id
+        assert prior.vat_payable_l1 == GOLDEN_SUGGESTED
+        assert declared.is_current and declared.supersedes_id == prior.id
+        assert declared.vat_declaration_id == vat2.json()["data"]["id"]
+        assert declared.vat_payable_l1 == GOLDEN_DECLARED, "明确新依据才采用实际申报数"
 
 
 def _declare_surcharge(client, period="2026-Q2", **extra):
@@ -1044,40 +1262,9 @@ def _surcharge_rows(client):
 
 
 @pytest.fixture
-def fresh_db():
-    """函数级重置隔离库。
-
-    conftest 的 _reset_db 是 class scope，类内共享数据；本组用例各自构成
-    完整申报场景（同属期会撞唯一约束），需要每条用例独立空库。
-    重置逻辑与 tests/integration/conftest.py 的类级重置一致。
-    """
-    import database
-    from database import Base, get_db, init_db
-    from factories import ensure_default_account
-    from main import app
-
-    Base.metadata.drop_all(bind=database._engine)
-    Base.metadata.create_all(bind=database._engine)
-    init_db()
-    session = database.SessionLocal()
-    try:
-        ensure_default_account(session)
-    except Exception:
-        session.close()
-        raise
-
-    def _get_db():
-        db = database.SessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-    app.dependency_overrides[get_db] = _get_db
-    try:
-        yield session
-    finally:
-        session.close()
-        app.dependency_overrides.clear()
+def fresh_db(fresh_tables, db):
+    """现有隔离 fixture 管理 DDL；真实 HTTP 始终使用正式受保护应用引擎。"""
+    yield db
 
 
 class TestSurchargeDeclaredAtEvidence:
@@ -1159,9 +1346,18 @@ class TestSurchargeDeclaredAtEvidence:
                                    source_evidence="申报查询页")
         assert first.status_code in (200, 201), first.text
 
+        first_id = first.json()["data"]["id"]
+        before = _business_rows(fresh_db)
+        rejected = _declare_surcharge(client, urban_construction_tax_l1=16.00)
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["error"]["data"]["current_declaration_id"] == first_id
+        assert _business_rows(fresh_db) == before
         second = _declare_surcharge(client, urban_construction_tax_l1=16.00,
                                     education_surcharge_l1=6.81,
-                                    local_education_surcharge_l1=4.54)
+                                    local_education_surcharge_l1=4.54,
+                                    expected_current_id=first_id,
+                                    revision_reason="合成金额订正取得凭证，实际申报日期待核",
+                                    source_evidence="合成正式更正凭据")
         assert second.status_code in (200, 201), second.text
         assert second.json()["data"]["posted"] == "reverse_and_rebuild"
         data = second.json()["data"]
@@ -1171,31 +1367,39 @@ class TestSurchargeDeclaredAtEvidence:
         row = _surcharge_rows(client)["2026-Q2"]
         assert row["declared_at"] is None
         assert row["verification_status"] == "pending"
-        assert row["source_evidence"] == ""
+        assert row["source_evidence"] == "合成正式更正凭据"
         assert Decimal(str(row["urban_construction_tax_l1"])) == Decimal("16.00")
 
         from models_finance import AccountMove, SurchargeDeclaration
         fresh_db.expire_all()
-        declared = fresh_db.query(SurchargeDeclaration).filter_by(
-            account_id=1, period="2026-Q2").one()
-        assert declared.declared_at is None
-        assert declared.created_at is not None
+        prior, declared = fresh_db.query(SurchargeDeclaration).filter_by(
+            account_id=1, period="2026-Q2").order_by(SurchargeDeclaration.id).all()
+        assert prior.id == first_id and not prior.is_current
+        assert prior.declared_at == datetime(2026, 1, 7) and prior.source_evidence == "申报查询页"
+        assert declared.is_current and declared.supersedes_id == prior.id
+        assert declared.declared_at is None and declared.created_at is not None
 
         reversals = fresh_db.query(AccountMove).filter(
             AccountMove.source_type == "tax_surcharge",
             AccountMove.is_reversal == True,
         ).all()
-        assert reversals, "金额变更应冲红旧凭证"
+        assert len(reversals) == 1, "金额变更应冲红唯一旧凭证"
+        original = fresh_db.query(AccountMove).filter_by(
+            source_type="tax_surcharge", tax_declaration_id=prior.id, is_reversal=False).one()
+        assert reversals[0].reversed_entry_id == original.id
+        assert reversals[0].tax_declaration_id == declared.id
         latest_live = fresh_db.query(AccountMove).filter(
             AccountMove.source_type == "tax_surcharge",
             AccountMove.is_reversal == False,
         ).order_by(AccountMove.id.desc()).first()
+        assert latest_live.tax_declaration_id == declared.id
         assert Decimal(str(latest_live.amount_total_l2)) == Decimal("27.35"), \
             "重建后的最新正向凭证应等于新申报总额 16.00+6.81+4.54"
 
         logs = fresh_db.query(models.OperationLog).filter(
             models.OperationLog.entity_type == "surcharge_declaration",
-            models.OperationLog.operation == "update",
+            models.OperationLog.operation == "correct",
+            models.OperationLog.entity_id == declared.id,
         ).all()
         assert logs, "冲红+重建应留审计日志"
 
@@ -1215,75 +1419,90 @@ class TestSurchargeDeclaredAtEvidence:
         assert Decimal(str(row["declared_amount"])) == Decimal("27.24")
 
     def test_backfill_legacy_rows_via_rebuild_entry(self, client, fresh_db):
-        """存量 4 行订正（镜像真实库 declared_at==created_at 伪值）走重建入口，不直改库。
-
-        2025-Q4 带申报日+来源（金额不变 → no_change 但证据更新）；
-        其余 3 期不带申报日 → 清掉伪值 + 待核；created_at 原值保留。
-        """
+        """四期真实税源/凭证，历史录入日期伪值只追加明确更正，不删除原件。"""
+        _switch_identity(client, fresh_db)
         legacy_rows = [
-            ("2025-Q4", date(2025, 12, 31), Decimal("15.89"), Decimal("6.81"),
+            ("2025-Q4", "small_scale", Decimal("15.89"), Decimal("6.81"),
              Decimal("4.54"), datetime(2026, 1, 8, 10, 30)),
-            ("2026-Q1", date(2026, 3, 31), Decimal("0.00"), Decimal("0.00"),
+            ("2026-Q1", "small_scale", Decimal("0.00"), Decimal("0.00"),
              Decimal("0.00"), datetime(2026, 4, 7, 9, 0)),
-            ("2026-Q2", date(2026, 6, 16), Decimal("15.89"), Decimal("6.81"),
+            ("2026-Q2", "small_scale", Decimal("15.89"), Decimal("6.81"),
              Decimal("4.54"), datetime(2026, 7, 6, 9, 0)),
-            ("2026-06", date(2026, 6, 30), Decimal("3.20"), Decimal("1.40"),
+            ("2026-06", "general", Decimal("3.20"), Decimal("1.40"),
              Decimal("0.90"), datetime(2026, 7, 6, 9, 30)),
         ]
-        for period, period_end, urban, edu, local, fake_time in legacy_rows:
-            fresh_db.add(models_finance.VATDeclaration(
-                             verification_status='pending',
-                account_id=1, period=period, taxpayer_type="small_scale",
-                total_revenue_l1=Decimal("1000.00"), output_tax_l1=Decimal("10.00"),
-                input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("0.00"),
-                carry_forward_l1=Decimal("0.00"),
-                period_start=period_end.replace(day=1), period_end=period_end,
-                snapshot_at=fake_time,
-            ))
-            fresh_db.add(models_finance.SurchargeDeclaration(
-                             verification_status='pending',
-                account_id=1, period=period, vat_declaration_id=0,
-                vat_payable_l1=Decimal("0.00"),
-                urban_construction_tax_l1=urban, education_surcharge_l1=edu,
-                local_education_surcharge_l1=local,
-                total_l1=urban + edu + local,
-                declared_at=fake_time, created_at=fake_time,
-                notes=f"城建税 {urban}", status="posted",
-            ))
-        fresh_db.commit()
+        changes = []
+        declarations = {}
+        for period, taxpayer, urban, edu, local, fake_time in legacy_rows:
+            vat = client.post("/api/tax/declare", headers=HEADERS, json={
+                "period": period, "taxpayer_type": taxpayer})
+            assert vat.status_code == 200, vat.text
+            first = _declare_surcharge(client, period=period, urban_construction_tax_l1=str(urban),
+                education_surcharge_l1=str(edu), local_education_surcharge_l1=str(local))
+            assert first.status_code == 200, first.text
+            row = fresh_db.get(models_finance.SurchargeDeclaration, first.json()["data"]["id"])
+            assert row.vat_declaration_id == vat.json()["data"]["id"]
+            declarations[period] = (row.id, row.vat_declaration_id)
+            changes.append((row, {"declared_at": fake_time, "created_at": fake_time}))
+        # Reproduce historical fake date in a new isolated, schema-verified history copy.
+        fresh_db.load_history(*changes)
+        vouchers_before = dict(_business_rows(fresh_db))["account_moves"]
+        lines_before = dict(_business_rows(fresh_db))["account_move_lines"]
 
-        # 2025-Q4：带申报日+来源，金额与存量一致 → no_change 分支也要更新证据
-        resp = _declare_surcharge(client, period="2025-Q4", declared_at="2026-01-07",
-                                  source_evidence="申报查询页，状态=已核实")
-        assert resp.status_code in (200, 201), resp.text
-        assert resp.json()["data"]["posted"] == "no_change"
+        # No automatic overwrite, even for an amount-identical correction.
+        for period, _, urban, edu, local, fake_time in legacy_rows:
+            prior_id, vat_id = declarations[period]
+            before = _business_rows(fresh_db)
+            bad = _declare_surcharge(client, period=period, urban_construction_tax_l1=str(urban),
+                education_surcharge_l1=str(edu), local_education_surcharge_l1=str(local),
+                expected_current_id=prior_id)
+            assert bad.status_code == 422, bad.text
+            assert bad.json()["error"]["code"] == "VALIDATION_ERROR"
+            assert _business_rows(fresh_db) == before
 
-        # 其余 3 期：不带申报日 → 清伪值 + 待核
-        for period in ("2026-Q1", "2026-Q2", "2026-06"):
-            resp = _declare_surcharge(client, period=period)
-            assert resp.status_code in (200, 201), resp.text
-
-        fresh_db.expire_all()
-        rows = {r.period: r for r in fresh_db.query(models_finance.SurchargeDeclaration).filter_by(
-            account_id=1).all()}
-        assert set(rows) == {"2025-Q4", "2026-Q1", "2026-Q2", "2026-06"}
-
-        q4 = rows["2025-Q4"]
-        assert q4.declared_at == datetime(2026, 1, 7)
-        assert q4.source_evidence == "申报查询页，状态=已核实"
-        assert q4.verification_status == "verified"
-        assert q4.created_at == datetime(2026, 1, 8, 10, 30), "订正只改申报事实，不动录入时间"
-
-        for period, fake_time in (("2026-Q1", datetime(2026, 4, 7, 9, 0)),
-                                  ("2026-Q2", datetime(2026, 7, 6, 9, 0)),
-                                  ("2026-06", datetime(2026, 7, 6, 9, 30))):
-            row = rows[period]
-            assert row.declared_at is None, f"{period} 应清掉录入时间伪值"
-            assert row.verification_status == "pending"
-            assert row.created_at == fake_time
-
-        # 查询输出同样可区分申报日与录入时间
+            evidence = "合成原申报查询页，状态=已核实" if period == "2025-Q4" else "合成核对资料，原实际申报日期仍未知"
+            corrected = _declare_surcharge(client, period=period, urban_construction_tax_l1=str(urban),
+                education_surcharge_l1=str(edu), local_education_surcharge_l1=str(local),
+                expected_current_id=prior_id, vat_declaration_id=vat_id,
+                revision_reason="合成识别历史录入时间并非申报日期", source_evidence=evidence,
+                **({"declared_at": "2026-01-07"} if period == "2025-Q4" else {}))
+            assert corrected.status_code == 200, corrected.text
+            assert corrected.json()["data"]["posted"] == "no_change"
+            fresh_db.expire_all()
+            prior = fresh_db.get(models_finance.SurchargeDeclaration, prior_id)
+            current = fresh_db.get(models_finance.SurchargeDeclaration, corrected.json()["data"]["id"])
+            assert not prior.is_current and prior.declared_at == prior.created_at == fake_time
+            assert current.is_current and current.supersedes_id == prior.id
+            assert prior.vat_declaration_id == current.vat_declaration_id == vat_id
+            assert current.total_l1 == prior.total_l1 == urban + edu + local
+            assert current.source_evidence == evidence
+            assert current.created_at != fake_time
+            assert current.declared_at == (datetime(2026, 1, 7) if period == "2025-Q4" else None)
+            assert current.verification_status == ("verified" if period == "2025-Q4" else "pending")
+            history = _version_rows(client, "surcharge", period)
+            assert [item["id"] for item in history] == [prior_id, current.id]
+        after = dict(_business_rows(fresh_db))
+        assert after["account_moves"] == vouchers_before and after["account_move_lines"] == lines_before
         api_rows = _surcharge_rows(client)
+        assert set(api_rows) == {row[0] for row in legacy_rows}
         assert api_rows["2025-Q4"]["declared_at"] == "2026-01-07T00:00:00"
         assert api_rows["2026-Q1"]["declared_at"] is None
         assert api_rows["2026-Q1"]["verification_status"] == "pending"
+
+    def test_historical_surcharge_without_vat_source_cannot_guess_new_basis(self, client, fresh_db):
+        """原测试历史 VAT ID=0 不是合法自动更正依据，不可仅凭属期猜关联。"""
+        vat = client.post("/api/tax/declare", headers=HEADERS,
+                          json={"period": "2026-Q2", "taxpayer_type": "small_scale"})
+        assert vat.status_code == 200, vat.text
+        first = _declare_surcharge(client)
+        assert first.status_code == 200, first.text
+        row = fresh_db.get(models_finance.SurchargeDeclaration, first.json()["data"]["id"])
+        prior_id = row.id
+        fresh_db.load_history((row, {"vat_declaration_id": 0}))
+        before = _business_rows(fresh_db)
+        result = _declare_surcharge(client, expected_current_id=prior_id,
+            revision_reason="合成历史待核", source_evidence="合成原附加税申请")
+        assert result.status_code == 422, result.text
+        assert result.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert result.json()["error"]["data"]["original_vat_declaration_id"] == 0
+        assert _business_rows(fresh_db) == before

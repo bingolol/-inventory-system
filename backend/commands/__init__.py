@@ -15,7 +15,7 @@ from . import month_end  # noqa: F401
 from . import bank_reconcile  # noqa: F401
 from . import cash_commands  # noqa: F401
 from . import personal_advance_commands  # noqa: F401
-from . import bank_commands  # noqa: F401
+from . import bank_master_commands, bank_transaction_commands, bank_classification_commands  # noqa: F401
 from . import fixed_asset_commands  # noqa: F401
 from . import taxpayer_commands  # noqa: F401
 from . import qualification_commands  # noqa: F401
@@ -54,16 +54,9 @@ from .bank_reconcile import (
     ConfirmBankReconciliation,
     ConfirmReconciliationFee,
 )
-from .cash_commands import (
-    CreateExpense,
-    UpdateExpense,
-    ReverseExpense,
-    DeleteExpense,
-    CreatePayment,
-    ReversePayment,
-    CreateReceipt,
-    ReverseReceipt,
-)
+from .expense_commands import CreateExpense, UpdateExpense, ReverseExpense, DeleteExpense
+from .payment_commands import CreatePayment, ReversePayment
+from .receipt_commands import CreateReceipt, ReverseReceipt
 from . import receivable_reconciliation_commands  # noqa: F401
 from .receivable_reconciliation_commands import (
     ApplyReceiptReconciliation,
@@ -77,13 +70,8 @@ from .personal_advance_commands import (
     ReversePersonalAdvanceRepayment,
     ReverseRepaymentAllocation,
 )
-from .bank_commands import (
-    CreateBankAccount,
-    UpdateBankAccount,
-    DeleteBankAccount,
-    CreateBankTransaction,
-    CreateBankEntry,
-)
+from .bank_master_commands import CreateBankAccount, UpdateBankAccount, DeleteBankAccount
+from .bank_transaction_commands import CreateBankTransaction, CreateBankEntry
 from .fixed_asset_commands import (
     DepreciateFixedAsset,
     BatchDepreciateFixedAssets,

@@ -54,6 +54,28 @@ def test_normal_close_replay_force_and_public_reopen_share_actual_originals(clie
     assert original.account_period_id == identity
     assert original.date_l1 == date(2026, 6, 30)
 
+    from hashlib import sha256
+    import json
+    from commands.confirmation import confirmation_target_stamp
+    from commands.month_end import MonthEndClose, ReopenPeriod
+    from services.accounting_periods import prepare_reopen_targets
+
+    def legacy_digest(include_monthly_exemption):
+        ledger, actual_row, moves = prepare_reopen_targets(
+            db, get_account_id(), "2026-06", include_monthly_exemption=include_monthly_exemption)
+        actual = {"ledger_id": ledger.id, "period": "2026-06",
+                  "period_id": actual_row.id, "period_state": actual_row.state,
+                  "cost_closed": actual_row.cost_closed, "profit_closed": actual_row.profit_closed,
+                  "source_vouchers": sorted((m.id, m.date_l1.isoformat(), m.source_type, m.source_id) for m in moves)}
+        return sha256(json.dumps(actual, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+    force_cmd = MonthEndClose(account_id=get_account_id(), operator="user", period="2026-06", force=True)
+    reopen_cmd = ReopenPeriod(account_id=get_account_id(), operator="user", period="2026-06")
+    original_force = confirmation_target_stamp(db, force_cmd)
+    original_reopen = confirmation_target_stamp(db, reopen_cmd)
+    assert original_force == legacy_digest(False)
+    assert original_reopen == legacy_digest(True)
+
     before = _fingerprint(db)
     replay = _post_close(client)
     assert replay.status_code == 200, replay.text
@@ -75,6 +97,8 @@ def test_normal_close_replay_force_and_public_reopen_share_actual_originals(clie
     row = _period(db, "2026-06")
     (replacement,) = _active(db, row)
     replacement_id = replacement.id
+    assert confirmation_target_stamp(db, force_cmd) == legacy_digest(False) != original_force
+    assert confirmation_target_stamp(db, reopen_cmd) == legacy_digest(True) != original_reopen
     assert replacement_id != original_id
     assert replacement.account_period_id == identity
     reversal = db.query(AccountMove).filter_by(reversed_entry_id=original_id,

@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 import models, schemas
-from ..base import log_op
+from ..base import log_op, require_explicit_operator
 from utils import get_or_404
 from lineage import writes
 from operation_result import EntityType
@@ -16,8 +16,9 @@ from models import FixedAsset
 # 原值是折旧基数真相源，启用日期定折旧起始期间
 @writes(FixedAsset.original_value_l1)
 @writes(FixedAsset.start_date_l1)
-def create_fixed_asset(db: Session, account_id: int, data: schemas.FixedAssetCreate, operator: str = "user", *, record_audit: bool = True):
+def create_fixed_asset(db: Session, account_id: int, data: schemas.FixedAssetCreate, *, operator: str, record_audit: bool = True):
     """创建固定资产"""
+    require_explicit_operator(operator)
     asset = models.FixedAsset(
         account_id=account_id,
         asset_code=data.asset_code,
@@ -49,7 +50,8 @@ def list_fixed_assets(db: Session, account_id: int, status: str = None):
     return query.order_by(models.FixedAsset.created_at.desc()).all()
 
 
-def delete_fixed_asset(db: Session, account_id: int, asset_id: int, operator: str = "user"):
+def delete_fixed_asset(db: Session, account_id: int, asset_id: int, *, operator: str):
+    require_explicit_operator(operator)
     asset = get_fixed_asset(db, account_id, asset_id)
     if not asset:
         return False

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, Field, ConfigDict, computed_field, field_validator
-from typing import Optional, List
+from typing import Annotated, Optional, List
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -68,6 +68,11 @@ class OpeningBalanceCreate(OpeningBalanceBase):
     # 账套已有未冲红期初或已过账业务凭证时，必须显式确认后才落库；
     # 旧期初已影响后续业务时直接拒绝自动替换，force 不能绕过
     force: bool
+    expected_current_ids: Optional[List[Annotated[int, Field(strict=True, gt=0)]]] = Field(
+        None, description="真实更正预演返回的完整活动期初ID集合；替换原记录必填，不得猜测")
+    expected_preview_fingerprint: Optional[str] = Field(
+        None, pattern=r"^auto:opening-preview:[0-9a-f]{64}$",
+        description="真实更正预演返回的原件与本次目标指纹；替换原记录必填")
     # 期初存货明细：给了明细就与 inventory_value 配对校验，合不上直接拒
     items: Optional[List[OpeningInventoryItem]] = None
     bank_items: Optional[List[OpeningBankItem]] = None

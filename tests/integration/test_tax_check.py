@@ -6,6 +6,7 @@ from decimal import Decimal
 from test_support.ledger_binding import discovered_test_selection
 from helpers import add_order_action, make_headers, get_account_id, get_entity_id
 from tests.helpers import headers
+from tests.integration.test_cash_entry_parity import authenticated_cash_mcp  # noqa: F401
 import pytest
 
 import models
@@ -50,7 +51,7 @@ def test_invalid_amount_period_or_misspelled_field_is_actionable(client, params)
     assert response.json()['error']['code'] == 'TAX_CHECK_PARAMETERS_INVALID'
 
 
-def test_assistant_and_software_return_identical_readonly_results(client):
+def test_assistant_and_software_return_identical_readonly_results(client, authenticated_cash_mcp):
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
@@ -64,13 +65,21 @@ def test_assistant_and_software_return_identical_readonly_results(client):
     assert any(tool['name'] == 'check_tax' for tool in tools.TOOL_TEMPLATES)
 
 
-def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_account(client, db):
+def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_account(
+        client, db, authenticated_cash_mcp):
     from mcp_server import tools
     from errors import BusinessError
     from models import TaxpayerTypeHistory
-    other = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构未初始化账本', 'code': 'TAX-CHECK-OTHER'}, headers=headers())
-    assert other.status_code == 200, other.text
-    other_id = other.json()['id']
+    # The current account-creation API always initializes a ledger. Model
+    # the historical account-without-GL case explicitly in the isolated DB.
+    from test_support.auth import ensure_test_admin
+    other = models.Account(name='虚构未初始化账本', code='TAX-CHECK-OTHER',
+                           type='company', taxpayer_type_l3='small_scale',
+                           urban_tax_rate_tier_l3='city')
+    db.add(other)
+    db.commit()
+    other_id = other.id
+    ensure_test_admin(db, account_id=other_id)
     db.add(TaxpayerTypeHistory(
         account_id=other_id, taxpayer_type_l3="small_scale",
         effective_period="2020-01", effective_date=date(2020, 1, 1),
@@ -188,6 +197,7 @@ def _vat_snapshot(db, period, taxpayer_type, start, end, revenue):
     db.commit()
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestSwitchMonthInvoiceRanges:
     """切换月核对按申报身份段拆窗，一次返回两段（与 #82 declaration-status 对齐）。"""
 
@@ -255,13 +265,8 @@ def test_invoice_lines_list_output_and_certified_input_only(client):
     for no, direction, itype, day in (('OUT-1', 'out', 'special', '2026-09-05'),
                                       ('OUT-2', 'out', 'ordinary', '2026-09-15'),
                                       ('IN-1', 'in', 'special', '2026-09-20')):
-        response = client.post('/api/invoices', json=add_order_action({
-            "certification_status": 'n_a', "is_red_invoice": False,
-            'invoice_no': no, 'direction': direction, 'invoice_type': itype,
-            'tax_rate': '0.01', 'amount_without_tax': '100.00', 'tax_amount': '1.00',
-            'amount_with_tax': '101.00', 'counterparty_name': '虚构核对对方',
-            'issue_date': f'{day}T00:00:00'}), headers=headers())
-        assert response.status_code == 200, response.text
+        _post_invoice(client, no, itype, '100.00', '1.00',
+                      issue_date=day, direction=direction)
     response = client.get('/api/tax/check', params={'period': '2026-09'}, headers=headers())
     assert response.status_code == 200, response.text
     lines = response.json()['invoice_lines']
@@ -502,14 +507,23 @@ def test_month_end_close_rejects_removed_taxpayer_type_argument():
 # ── #329 销项税核对按纳税人资格分流 ──
 
 def _post_invoice(client, invoice_no, invoice_type, amount, tax, rate='0.01',
-                  issue_date='2026-09-05'):
-    response = client.post('/api/invoices', json=add_order_action({
+                  issue_date='2026-09-05', direction='out'):
+    from factories import api_create_customer, api_create_product, api_create_supplier
+    product_id, _ = api_create_product(client, headers(), track_inventory=False)
+    partner_id, _ = (api_create_customer if direction == 'out' else api_create_supplier)(
+        client, headers(), name='虚构核对对方')
+    payload = {
         "certification_status": 'n_a', "is_red_invoice": False,
-        'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': invoice_type,
+        'invoice_no': invoice_no, 'direction': direction, 'invoice_type': invoice_type,
         'tax_rate': rate, 'amount_without_tax': amount, 'tax_amount': tax,
         'amount_with_tax': str(Decimal(amount) + Decimal(tax)),
-        'counterparty_name': '虚构核对对方',
-        'issue_date': f'{issue_date}T00:00:00'}), headers=headers())
+        'counterparty_name': '虚构核对对方', 'partner_id': partner_id,
+        'business_date': issue_date, 'payment_method': 'company',
+        'issue_date': f'{issue_date}T00:00:00'}
+    if direction == 'in':
+        payload['purpose'] = 'resale'
+    response = client.post('/api/invoices', json=add_order_action(payload, product_id=product_id),
+                           headers=headers())
     assert response.status_code == 200, response.text
 
 
@@ -910,7 +924,8 @@ class TestIndividualFilingCycle:
         assert db.get(models.Account, aid).vat_filing_cycle_l3 == "quarterly"
         assert db.get(models.Account, aid).name == "合成空账"
 
-    def test_monthly_cycle_q2_is_sum_not_quarter_exemption_and_mcp(self, client, db):
+    def test_monthly_cycle_q2_is_sum_not_quarter_exemption_and_mcp(
+            self, client, db, authenticated_cash_mcp):
         from mcp_server import resources, tools
         aid, _ = self._account(client, "monthly", "quarter-sum")
         self._sale(client, aid, "121200.00", 4)

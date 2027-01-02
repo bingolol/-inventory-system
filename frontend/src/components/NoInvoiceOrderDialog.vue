@@ -8,9 +8,9 @@
   >
     <el-alert v-if="checking" title="正在查询原次登记…" type="info" :closable="false" show-icon />
     <el-alert v-else-if="lookupError" :title="lookupError" type="error" :closable="false" show-icon />
-    <el-alert v-else-if="pendingAttempt?.state === 'reserved' && pendingAttempt.review && ['current','session_changed','lifecycle_changed'].includes(pendingAttempt.scope_state)" type="warning" :closable="false" show-icon data-testid="no-invoice-recovery">
-      <template #title>{{ pendingAttempt.scope_state==='lifecycle_changed'?'账套停启前的原次不能继续执行':'这笔无票单还没有明确结果，请先核对原次' }}</template>
-      <p>原业务日期：{{ pendingAttempt.review.business_date }}。<span v-if="pendingAttempt.scope_state==='lifecycle_changed'">系统已核对未入账，明确放弃后才可另记新单。</span><span v-else>账本可能已经生成原单及凭证；不要另录同一笔。</span></p>
+    <el-alert v-else-if="pendingAttempt?.state === 'reserved' && pendingAttempt.review && knownAttemptScope(pendingAttempt)" type="warning" :closable="false" show-icon data-testid="no-invoice-recovery">
+      <template #title>{{ isResolutionOnlyAttempt(pendingAttempt)?(pendingAttempt.scope_state==='lifecycle_changed'?'账套停启前的原次不能继续执行':resolutionOnlyMessage(pendingAttempt)):'这笔无票单还没有明确结果，请先核对原次' }}</template>
+      <p>原业务日期：{{ pendingAttempt.review.business_date }}。<span v-if="isResolutionOnlyAttempt(pendingAttempt)">系统已核对未入账，明确放弃后才可另记新单。</span><span v-else>账本可能已经生成原单及凭证；不要另录同一笔。</span></p>
       <details>
         <summary>查看原次单据</summary>
         <p>{{ partnerLabel }}：{{ pendingPartnerName }}</p>
@@ -18,18 +18,18 @@
         <p v-for="line in pendingAdvanceLines" :key="line">{{ line }}</p>
         <p v-if="orderType === 'purchase'">采购用途：{{ optionLabel(enumsStore.purchasePurposeOptions, pendingAttempt.review.purpose) }}；支付方式：{{ optionLabel(enumsStore.paymentMethodOptions, pendingAttempt.review.payment_method) }}</p>
         <p v-if="orderType === 'sale'">税率：{{ pendingAttempt.review.tax_rate == null ? '由系统按账套身份确定' : optionLabel(TAX_RATE_OPTIONS, Number(pendingAttempt.review.tax_rate)) }}</p>
-        <p v-if="pendingAttempt.review.has_notes || pendingAttempt.review.has_evidence">原次还包含{{ pendingAttempt.review.has_notes ? '备注' : '' }}{{ pendingAttempt.review.has_evidence && pendingAttempt.review.has_notes ? '、' : '' }}{{ pendingAttempt.review.has_evidence ? '凭据说明' : '' }}<span v-if="pendingAttempt.scope_state!=='lifecycle_changed'">，将按原内容登记</span>。</p>
+        <p v-if="pendingAttempt.review.has_notes || pendingAttempt.review.has_evidence">原次还包含{{ pendingAttempt.review.has_notes ? '备注' : '' }}{{ pendingAttempt.review.has_evidence && pendingAttempt.review.has_notes ? '、' : '' }}{{ pendingAttempt.review.has_evidence ? '凭据说明' : '' }}<span v-if="!isResolutionOnlyAttempt(pendingAttempt)">，将按原内容登记</span>。</p>
         <ul>
           <li v-for="(row, index) in pendingAttempt.review.items" :key="index">
             {{ pendingProductName(row.product_id) }}，数量 {{ row.quantity }}，原单价 {{ row.gross_unit_price ?? row.unit_price }}
           </li>
         </ul>
       </details>
-      <p v-if="pendingAttempt.scope_state==='lifecycle_changed'">只允许重新核对后明确放弃未登记原次并留痕，不会恢复旧批准、执行旧单或删除已登记的真实原单。</p>
+      <p v-if="isResolutionOnlyAttempt(pendingAttempt)">只允许重新核对后明确放弃未登记原次并留痕，不会恢复旧批准、执行旧单或删除已登记的真实原单。</p>
       <p v-else>核对沿用原来填写的单据与凭据。若已登记，返回原单；若没有成功提交，会按原内容登记一次。</p>
     </el-alert>
 
-    <el-alert v-if="pendingAttempt && !resultSummary && (!['current','session_changed','lifecycle_changed'].includes(pendingAttempt.scope_state)||pendingAttempt.state==='needs_review'||!pendingAttempt.review)" title="原次状态待核，不能另记或自动重试；请重新读取原次" type="warning" :closable="false"/>
+    <el-alert v-if="pendingAttempt && !resultSummary && (!knownAttemptScope(pendingAttempt)||pendingAttempt.state==='needs_review'||!pendingAttempt.review)" title="原次状态待核，不能另记或自动重试；请重新读取原次" type="warning" :closable="false"/>
     <el-alert v-if="!resultSummary && !pendingAttempt && !checking && !lookupError" type="info" :closable="false" show-icon style="margin-bottom:12px">
       <template #title>
         <span v-if="orderType === 'sale'">无票销售不开发票：单价填<b>含税成交单价</b>（顾客实付），不含税收入与销项税由系统按身份征收率分离。先保存销售单；已实际收款的，请关联该销售单另行登记收款，并明确选择收款账户。</span>
@@ -170,7 +170,7 @@
         <el-popconfirm title="只放弃确认未入账的原次。若已入账，系统会保留原单与回执。" @confirm="release('discard_not_recorded')">
           <template #reference><el-button :disabled="submitting||!scope?.writable||!canResolveAttempt(pendingAttempt,'discard_not_recorded')">放弃未入账原次</el-button></template>
         </el-popconfirm>
-        <el-button v-if="pendingAttempt.scope_state!=='lifecycle_changed'" type="primary" :disabled="!scope?.writable||!['current','session_changed'].includes(pendingAttempt?.scope_state)||!pendingAttempt?.review" :loading="submitting" @click="retryOriginal">核对原次或重试原单</el-button>
+        <el-button v-if="!isResolutionOnlyAttempt(pendingAttempt)" type="primary" :disabled="!scope?.writable||!['current','session_changed'].includes(pendingAttempt?.scope_state)||!pendingAttempt?.review" :loading="submitting" @click="retryOriginal">核对原次或重试原单</el-button>
       </template>
       <el-button v-else-if="!checking && !pendingAttempt" type="primary" :disabled="!scope?.writable" :loading="submitting" @click="submit">提交</el-button>
       <el-button v-if="pendingAttempt && (!['current','session_changed'].includes(pendingAttempt.scope_state)||pendingAttempt.state==='needs_review')" :loading="checking" @click="retryLookup">重新读取原次</el-button>
@@ -185,7 +185,7 @@ import { useEnumsStore } from '../stores/enums'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import {createLedgerScope} from '../utils/ledgerScope'
-import {attemptReviewParameters,canResolveAttempt} from '../utils/attemptReview'
+import {attemptReviewParameters,canResolveAttempt,isResolutionOnlyAttempt,knownAttemptScope,resolutionOnlyMessage} from '../utils/attemptReview'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 import { formatMoney } from '../utils/format'
 import NumberInput from './NumberInput.vue'
@@ -325,7 +325,7 @@ function sameScope(binding) {
 function showAttempt(attempt, binding, replay = true) {
   if (!sameScope(binding)) return
   pendingAttempt.value = attempt
-  resultSummary.value = attempt?.state === 'committed'&&['current','session_changed','lifecycle_changed'].includes(attempt.scope_state)&&attempt.receipt
+  resultSummary.value = attempt?.state === 'committed'&&knownAttemptScope(attempt)&&attempt.receipt
     ? summarizeNoInvoiceResult({
       orderType: binding.orderType,
       response: { data: { ...attempt.receipt, idempotent_replay: replay } },
@@ -437,7 +437,7 @@ async function retryOriginal() {
   const request = viewRequest
   if (!binding?.writable || submitting.value || checking.value || lookupError.value || pendingAttempt.value?.state !== 'reserved') return
   const attempt=pendingAttempt.value, review=attempt.review
-  if(!review||attempt.scope_state==='lifecycle_changed')return
+  if(!review||isResolutionOnlyAttempt(attempt))return
   if(binding.orderType==='purchase'&&review.payment_method==='private_advance'&&(!review.advancer_name||!review.advance_date||review.payment_status!=='paid')){lookupError.value='旧原次实际垫付事实未核实，只能查原单，不能另记或替补人/日期。';return}
   const params=await attemptReviewParameters(attempt,()=>request===viewRequest&&sameScope(binding)&&pendingAttempt.value===attempt,
     ['原业务日期：'+review.business_date,partnerLabel.value+'：'+pendingPartnerName.value,

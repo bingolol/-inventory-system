@@ -71,6 +71,40 @@ def _prepared_no_invoice_sale(spec, monkeypatch):
     return arguments, spec.prepare(arguments)
 
 
+def _opening_actual_preview_case(db, monkeypatch, spec):
+    from tests.integration.test_ledger_identity import _mcp_auth, _physical_snapshot
+    from tests.integration.test_opening_correction_478 import _opening_payload
+
+    context = _mcp_auth(db, monkeypatch)
+    own, = [row for row in context["accounts"] if row["id"] == get_account_id()]
+    selected = tools.set_current_account({
+        "account_id": own["id"], "instance_id": context["identity"]["instance_id"],
+        "ledger_uid": own["ledger_uid"],
+    })
+    assert selected["current_account"]["ledger_uid"] == own["ledger_uid"]
+    args = {**_opening_payload("2026-01-01", paid="100"), "accounts_receivable": "100", "force": False}
+    db.rollback()
+    before = _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens"))
+    preview = spec.preview(spec.prepare(args))
+    assert preview.extra["request"] == args
+    assert preview.extra["preview_scope"] == "opening_correction"
+    assert preview.extra["preview"]["can_apply"] is True
+    assert preview.extra["preview"]["review"] is None
+    assert preview.accounting_hint == spec.hint
+    db.rollback()
+    assert _physical_snapshot(db.get_bind(), omit=("auth_audit_logs", "user_tokens")) == before
+    return preview
+
+
+def test_opening_actual_preview_contract(client, fresh_tables, db, monkeypatch):
+    preview = _opening_actual_preview_case(db, monkeypatch, _write_specs()["create_opening_balance"])
+    actual = preview.extra["preview"]
+    assert actual["action"] == "create"
+    assert actual["has_existing"] is False and actual["requires_confirm"] is False
+    assert actual["existing_openings"] == []
+    assert actual["date"] == actual["after"]["date"] == "2026-01-01"
+
+
 def test_every_batch_tool_preview_states_accounting_impact(client, fresh_tables, db, monkeypatch):
     """预演除了回显参数，还要有一句本次的会计影响。
 
@@ -107,6 +141,8 @@ def test_every_batch_tool_preview_states_accounting_impact(client, fresh_tables,
             receipt = tools.create_no_invoice_sale(arguments)
             assert receipt["ok"] is True
             assert receipt["accounting_hint"] == preview.accounting_hint
+        elif operation == "create_opening_balance":
+            preview = _opening_actual_preview_case(db, monkeypatch, spec)
         elif operation in ("save_report_version", "confirm_explanation_draft"):
             # 这两项必须凭已选账本及真实指纹/草稿核对，不能用空参数预演。
             # 具体 request 与会计提示在 test_mcp_first_report_preview 通过真实 MCP 核验。

@@ -102,7 +102,7 @@
           <p v-if="editingExisting">原活动附加税版本 #{{ editForm.expected_current_id }}；原记录和原依据不删除。</p>
           <FormField label="实际VAT依据版本" label-width="100px"><el-select v-model="editForm.vat_declaration_id" placeholder="明确选择此附加税实际依据的VAT原版本" style="width:100%">
             <el-option v-for="version in vatBasisVersions" :key="version.id" :value="version.id"
-              :label="'#'+version.id+' · '+(version.is_current?'当前':'历史')+' · 实际 '+surchargeMoney(version.declared_vat_l1)" />
+              :label="'#'+version.id+' · '+(version.is_current?'当前':'历史')+' · 实际 '+surchargeMoney(version.vat_declared)" />
           </el-select></FormField>
           <p v-if="oldSurcharge?.vat_declaration_id">原附加版本基于 VAT #{{ oldSurcharge.vat_declaration_id }}，不能默认换到最新版本。</p>
           <FormField v-if="editingExisting" label="更正原因" label-width="100px"><el-input v-model="editForm.revision_reason" placeholder="按实际更正事实说明原因" type="textarea" /></FormField>
@@ -196,11 +196,11 @@
 
 <script setup>
 import FlowGuidance from '../components/FlowGuidance.vue'
-import { ref, computed,watch } from 'vue'
+import { ref, shallowRef, computed,watch } from 'vue'
 import { ElMessage,ElMessageBox } from 'element-plus'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
-import { useTaxVersionScope,sameTaxMoney,taxDay,taxFactText } from '../composables/useTaxVersionScope'
+import { useTaxVersionScope,sameTaxMoney,taxDay,taxFactText,findSavedDeclarationVersion } from '../composables/useTaxVersionScope'
 import TaxVersionHistory from '../components/TaxVersionHistory.vue'
 import {
   getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT, fromVatDeclarationRows,
@@ -217,7 +217,10 @@ const taxScope=useTaxVersionScope()
 const factsReady=ref(false),opening=ref(false)
 const historyVisible=ref(false),historyReady=ref(false),historyKind=ref('vat'),historyRows=ref([]),historyTitle=ref('')
 const oldVat=ref(null),oldSurcharge=ref(null),vatBasisVersions=ref([])
-let vatScope=null,surchargeScope=null,readGeneration=0
+// The dialogs keep their rendered slots after closing. A null plain variable
+// would short-circuit the computed save gate and lose all reactive dependencies.
+const vatScope=shallowRef(null),surchargeScope=shallowRef(null)
+let readGeneration=0
 const loading = ref(false)
 const pending = ref([])
 const declared = ref([])
@@ -293,9 +296,9 @@ const tableData = computed(() => {
 
 const editingExisting=ref(false),vatDialogVisible=ref(false),savingVat=ref(false)
 const vatForm=ref({period:'',vat_declared:null,declared_at:null,source_evidence:'',force:false,form_2027:null,revision_reason:'',expected_current_id:null})
-const canSaveVat=computed(()=>taxScope.same(vatScope)&&taxScope.account.currentLedgerWritable&&!savingVat.value&&
+const canSaveVat=computed(()=>taxScope.same(vatScope.value)&&taxScope.account.currentLedgerWritable&&!savingVat.value&&
   (!vatForm.value.force||(vatForm.value.expected_current_id!=null&&vatForm.value.revision_reason.trim()&&vatForm.value.source_evidence.trim())))
-const canSaveSurcharge=computed(()=>taxScope.same(surchargeScope)&&taxScope.account.currentLedgerWritable&&!saving.value&&
+const canSaveSurcharge=computed(()=>taxScope.same(surchargeScope.value)&&taxScope.account.currentLedgerWritable&&!saving.value&&
   vatBasisVersions.value.some(row=>row.id===editForm.value.vat_declaration_id)&&
   [editForm.value.urban_construction_tax,editForm.value.education_surcharge,editForm.value.local_education_surcharge].every(value=>value!=null&&Number.isFinite(value)&&value>=0)&&
   (!editingExisting.value||(editForm.value.expected_current_id!=null&&editForm.value.source_evidence.trim()&&editForm.value.revision_reason.trim())))
@@ -313,8 +316,8 @@ async function openVatDeclare(row){
     const actual=await taxScope.versions('vat',row.period,scope)
     if(!taxScope.same(scope))return
     if((actual.current?.id??null)!==row.vat_id){ElMessage.warning('原活动申报版本已变化，请重新读取后开始操作');await refresh();return}
-    oldVat.value=actual.current;vatScope=scope
-    vatForm.value={period:row.period,vat_declared:actual.current?.declared_vat_l1==null?null:Number(actual.current.declared_vat_l1),
+    oldVat.value=actual.current;vatScope.value=scope
+    vatForm.value={period:row.period,vat_declared:actual.current?.vat_declared==null?null:Number(actual.current.vat_declared),
       declared_at:null,source_evidence:'',revision_reason:'',expected_current_id:actual.current?.id??null,
       force:Boolean(actual.current),form_2027:row.form_2027?fromVatForm2027(row.form_2027):null}
     vatDialogVisible.value=true
@@ -325,15 +328,15 @@ async function openEdit(row){
   if(opening.value||!factsReady.value||!taxScope.account.currentLedgerWritable)return
   const scope=taxScope.capture();opening.value=true
   try{
-    const [vat,actual]=await Promise.all([taxScope.versions('vat',row.period,scope),taxScope.versions('surcharge',row.period,scope)])
+    const {basis:vat,original:actual}=await taxScope.surchargeVersions(row.period,scope)
     if(!taxScope.same(scope))return
     if((actual.current?.id??null)!==row.surcharge_id){ElMessage.warning('附加税原活动版本已变化，请重新读取');await refresh();return}
     if(!vat.rows.length){ElMessage.warning('尚未核实对应增值税申报原版本，不能录入附加税');return}
-    vatBasisVersions.value=vat.rows;oldSurcharge.value=actual.current;editingExisting.value=Boolean(actual.current);surchargeScope=scope
+    vatBasisVersions.value=vat.rows;oldSurcharge.value=actual.current;editingExisting.value=Boolean(actual.current);surchargeScope.value=scope
     const current=actual.current,numberOrNull=value=>value==null?null:Number(value)
     editForm.value={period:row.period,vat_declaration_id:null,expected_current_id:current?.id??null,revision_reason:'',
-      urban_construction_tax:numberOrNull(current?.urban_construction_tax_l1),education_surcharge:numberOrNull(current?.education_surcharge_l1),
-      local_education_surcharge:numberOrNull(current?.local_education_surcharge_l1),
+      urban_construction_tax:numberOrNull(current?.urban_construction_tax),education_surcharge:numberOrNull(current?.education_surcharge),
+      local_education_surcharge:numberOrNull(current?.local_education_surcharge),
       notes:current?.notes||'',declared_at:null,source_evidence:''}
     dialogVisible.value=true
   }catch(e){if(taxScope.same(scope))handleError(e,{defaultMsg:'附加税及VAT原版本待核'})}
@@ -342,7 +345,7 @@ async function openEdit(row){
 async function checkVersion(kind,scope,result,payload,verify){
   const read=await taxScope.versions(kind,payload.period,scope)
   if(!taxScope.same(scope))return
-  const saved=read.rows.find(row=>row.id===result?.id)
+  const saved=findSavedDeclarationVersion(read.rows,result)
   if(saved&&verify(saved)){
     if(saved.is_current&&(saved.supersedes_id??null)===(payload.expected_current_id??null))
       ElMessage.success('已重新读取并核实本地申报事实版本 #'+saved.id+'，没有向税务平台提交或付款。')
@@ -351,10 +354,10 @@ async function checkVersion(kind,scope,result,payload,verify){
   await refresh()
 }
 async function handleVatSave(){
-  const scope=vatScope,f={...vatForm.value}
+  const scope=vatScope.value,f={...vatForm.value}
   if(!canSaveVat.value||!taxScope.same(scope)||savingVat.value)return
   try{
-    await ElMessageBox.confirm([f.period+' 增值税',f.force?'原活动事实 #'+f.expected_current_id+'：'+taxFactText(oldVat.value?.declared_vat_l1):'首次登记',
+    await ElMessageBox.confirm([f.period+' 增值税',f.force?'原活动事实 #'+f.expected_current_id+'：'+taxFactText(oldVat.value?.vat_declared):'首次登记',
       '本次实际申报额 '+taxFactText(f.vat_declared),'实际日期 '+taxFactText(f.declared_at),'依据 '+taxFactText(f.source_evidence),
       ...(f.force?['更正原因 '+f.revision_reason,'原申报及原附加税关联保留；须核实附加税依据。']:[])].join('\n'),
       '确认账本中的实际申报事实',{confirmButtonText:'确认保存事实',cancelButtonText:'取消',type:'warning'})
@@ -365,13 +368,13 @@ async function handleVatSave(){
     const result=await declareVAT(f.period,f,f.force,scope.headers)
     if(!taxScope.same(scope))return
     vatDialogVisible.value=false
-    await checkVersion('vat',scope,result,f,row=>sameTaxMoney(row.declared_vat_l1,f.vat_declared)&&taxDay(row.declared_at)===taxDay(f.declared_at)
+    await checkVersion('vat',scope,result,f,row=>sameTaxMoney(row.vat_declared,f.vat_declared)&&taxDay(row.declared_at)===taxDay(f.declared_at)
       &&(row.source_evidence||'')===(f.source_evidence||'')&&(!f.force||row.revision_reason===f.revision_reason))
   }catch(e){if(taxScope.same(scope)){vatDialogVisible.value=false;handleError(e,{defaultMsg:'申报结果待核，请读取原次版本避免重复提交'});await refresh()}}
   finally{savingVat.value=false}
 }
 async function handleSave(){
-  const scope=surchargeScope,f={...editForm.value}
+  const scope=surchargeScope.value,f={...editForm.value}
   if(!canSaveSurcharge.value||!taxScope.same(scope)||saving.value)return
   try{
     await ElMessageBox.confirm([f.period+' 附加税',editingExisting.value?'原活动版本 #'+f.expected_current_id+'，VAT #'+taxFactText(oldSurcharge.value?.vat_declaration_id):'首次登记',
@@ -386,8 +389,8 @@ async function handleSave(){
     if(!taxScope.same(scope))return
     dialogVisible.value=false
     await checkVersion('surcharge',scope,result,f,row=>row.vat_declaration_id===f.vat_declaration_id&&taxDay(row.declared_at)===taxDay(f.declared_at)
-      &&sameTaxMoney(row.urban_construction_tax_l1,f.urban_construction_tax)&&sameTaxMoney(row.education_surcharge_l1,f.education_surcharge)
-      &&sameTaxMoney(row.local_education_surcharge_l1,f.local_education_surcharge)&&(row.source_evidence||'')===(f.source_evidence||'')
+      &&sameTaxMoney(row.urban_construction_tax,f.urban_construction_tax)&&sameTaxMoney(row.education_surcharge,f.education_surcharge)
+      &&sameTaxMoney(row.local_education_surcharge,f.local_education_surcharge)&&(row.source_evidence||'')===(f.source_evidence||'')
       &&(!editingExisting.value||row.revision_reason===f.revision_reason))
   }catch(e){if(taxScope.same(scope)){dialogVisible.value=false;handleError(e,{defaultMsg:'附加税结果待核，请读取原次版本避免重复提交'});await refresh()}}
   finally{saving.value=false}
@@ -406,7 +409,7 @@ const fetchData=async()=>{
 const refresh=()=>fetchData()
 watch(taxScope.key,()=>{
   dialogVisible.value=false;vatDialogVisible.value=false;historyVisible.value=false
-  vatScope=null;surchargeScope=null;vatBasisVersions.value=[];oldVat.value=null;oldSurcharge.value=null
+  vatScope.value=null;surchargeScope.value=null;vatBasisVersions.value=[];oldVat.value=null;oldSurcharge.value=null
   fetchData()
 },{immediate:true})
 

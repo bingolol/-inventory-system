@@ -8,37 +8,43 @@ update_sale_items 的整单作废形态（items=[]）对已完成单走 canonica
 import pytest
 from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 
-pytestmark = pytest.mark.usefixtures("bootstrap_db")
+pytestmark = pytest.mark.usefixtures("signed_transaction_ledger")
 
 from commands.base import dispatch
-from commands.orders import CreateOrder, UpdateOrderItems
-from models import Inventory, SaleOrder, StockMove
+from commands.orders import CreateInvoice, UpdateOrderItems
+from models import Customer, Inventory, SaleOrder, StockMove
 from models_finance import AccountMove
 from tests.factories import make_customer, make_product, make_supplier
-
-
-def _make_purchase(db, items, supplier_id):
-    return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="user",
-        items=items, supplier_id=supplier_id,
-        business_date=datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
-    ), db)
+from tests.transaction.test_double_reversal_evidence_r2b import _make_purchase
 
 
 def _make_sale(db, items, customer_id):
-    return dispatch(CreateOrder(
-        order_type="sale", account_id=1, operator="user",
-        items=items, customer_id=customer_id,
-        business_date=datetime(2026, 6, 18, 10, 0, 0),
-        auto_generated_from="INV-FIXTURE",
-        deduct_inventory=True, has_invoice=True,
-        payment_method="company", payment_status="unpaid",
+    """保留有票销售、原税率及金额；由真实蓝票自动创建原单。"""
+    customer = db.get(Customer, customer_id)
+    assert customer is not None and customer.account_id == 1
+    lines = [{"product_id": item["product_id"], "quantity": item["quantity_l1"],
+              "unit_price": str(item["unit_price_l1"]), "tax_rate": str(item["tax_rate_l1"])}
+             for item in items]
+    total = sum((Decimal(line["unit_price"]) * line["quantity"] for line in lines), Decimal("0"))
+    assert all(Decimal(line["tax_rate"]) == 0 for line in lines)
+    day = datetime(2026, 6, 18, 10, 0, 0)
+    invoice = dispatch(CreateInvoice(
+        account_id=1, operator="user", invoice_no=f"R2D-SALE-{uuid4().hex}",
+        direction="out", invoice_type="ordinary", certification_status="n_a",
+        tax_rate=Decimal("0"), amount_without_tax=total, tax_amount=Decimal("0"),
+        amount_with_tax=total, counterparty_name=customer.name,
+        seller_name="合成测试企业", buyer_name=customer.name, partner_id=customer.id,
+        issue_date=day, business_date=day, items=lines,
+        sale_order_action="auto_create", payment_method="company",
     ), db)
+    order = db.query(SaleOrder).filter_by(
+        account_id=1, id=invoice.related_order_id, source_invoice_id=invoice.id).one()
+    assert order.customer_id == customer_id and order.has_invoice_l1 is True
+    assert order.status == "completed" and order.payment_status == "unpaid"
+    assert order.total_price_l1 == total and order.tax_amount_l1 == 0
+    return order
 
 
 def _pool(db, product_id):

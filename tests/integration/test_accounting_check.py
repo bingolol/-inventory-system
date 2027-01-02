@@ -298,32 +298,24 @@ GOLDEN_DECLARED = Decimal("71.28")
 
 
 def _seed_golden_vat_row(db, declared_vat_l1):
-    """隔离库镜像真实 2026-Q1 增值税快照行（declared_vat_l1=None 表示缺证）。
-
-    行已存在时**覆盖** declared_vat_l1 与 verification_status，而不是沿用旧行：
-    参数化用例在同一 fixture 上连续跑两档，沿用旧行会让第二档读到第一档的数据。
-    """
-    row = db.query(models_finance.VATDeclaration).filter_by(
-        account_id=1, period="2026-Q1").one_or_none()
-    if row is None:
-        row = models_finance.VATDeclaration(
-            account_id=1, period="2026-Q1", taxpayer_type="small_scale",
-            total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
-            # #329 小规模销项核对基数是专票票面税额；3 张种子全是 1% 专票，合计同为 71.28。
-            # 存量行该列为 NULL 时 output_vat 项按显式缺口 no_data，不再回落总数。
-            output_tax_special_l1=Decimal("71.28"),
-            input_tax_l1=Decimal("0"), vat_payable_l1=GOLDEN_SUGGESTED,
-            declared_vat_l1=declared_vat_l1,
-            carry_forward_l1=Decimal("0"),
-            period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
-            verification_status="verified" if declared_vat_l1 is not None else "pending",
-            snapshot_at=datetime(2026, 4, 7, 9, 0), created_at=datetime(2026, 4, 7, 9, 0),
-        )
-        db.add(row)
-    else:
-        row.declared_vat_l1 = declared_vat_l1
-        row.verification_status = (
-            "verified" if declared_vat_l1 is not None else "pending")
+    """每例独立历史合成快照。只插入首次事实，绝不重写已锁定申报。"""
+    assert db.query(models_finance.VATDeclaration).filter_by(
+        account_id=1, period="2026-Q1").count() == 0
+    row = models_finance.VATDeclaration(
+        account_id=1, period="2026-Q1", taxpayer_type="small_scale",
+        total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
+        # 3张1%专票合计71.28；不拿其他票据或总数替代。
+        output_tax_special_l1=Decimal("71.28"),
+        input_tax_l1=Decimal("0"), vat_payable_l1=GOLDEN_SUGGESTED,
+        declared_vat_l1=declared_vat_l1,
+        carry_forward_l1=Decimal("0"),
+        period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
+        verification_status="verified" if declared_vat_l1 is not None else "pending",
+        declared_at=datetime(2026, 4, 7, 9, 0) if declared_vat_l1 is not None else None,
+        source_evidence="合成历史申报表实际申报应缴71.28" if declared_vat_l1 is not None else "",
+        snapshot_at=datetime(2026, 4, 7, 9, 0), created_at=datetime(2026, 4, 7, 9, 0),
+    )
+    db.add(row)
     db.commit()
     return row
 
@@ -371,6 +363,7 @@ def _check(result, key):
     return next(c for c in result["checks"] if c["key"] == key)
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestVatCheckBaselinePrefersDeclared:
     """#157：核对装载 vat 双轨——有实际申报数取实际数，缺证回落建议值。
 
@@ -404,6 +397,21 @@ class TestVatCheckBaselinePrefersDeclared:
 
         assert loaded == basis == expected, track
 
+    def test_confirmed_declaration_cannot_be_rewritten_as_missing_evidence(self, db):
+        from sqlalchemy.exc import IntegrityError
+        row = _seed_golden_vat_row(db, GOLDEN_DECLARED)
+        identity = row.id
+        # Same physical guard that rejected the old shared-fixture UPDATE.
+        row.declared_vat_l1 = None
+        row.verification_status = "pending"
+        with pytest.raises(IntegrityError, match="已确认单据禁止改写或物理删除"):
+            db.commit()
+        db.rollback()
+        saved = db.get(models_finance.VATDeclaration, identity)
+        assert saved.declared_vat_l1 == GOLDEN_DECLARED
+        assert saved.verification_status == "verified"
+        assert load_declared_values(db, 1, "2026-03")["vat_payable_l1"] == GOLDEN_DECLARED
+
     def test_check_uses_actual_declared_amount(self, db):
         """2026-Q1 场景：快照镜像真实行，账面按实际数 71.28 转出未交增值税
         → snapshot 核对装载 71.28、增值税两项 diff=0 通过（外部填 71.28 核对通过）。"""
@@ -428,13 +436,13 @@ class TestVatCheckBaselinePrefersDeclared:
 
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestVatCheckBaselineAtHttpLayer:
     """#157 第三条：对照基准的取数要在公开入口（GET /api/tax/check）钉住。
 
     引擎直调用例只证明函数行为；软件与助手走的是这个端点，端点一旦绕过
     load_declared_values 自己拼基准，引擎用例照样绿、界面却报错数。
-    缺证回落侧的端点用例未补：同库既有 2026-Q1 快照与发票 seed 会撞唯一键，
-    属 #171 顺序耦合同族，登记在该票，不在这里造第二套假绿。
+    每例用独立合成历史快照，缺证回落也走实际端点，不覆盖已锁定的申报。
     """
 
     def _checks(self, client, period="2026-03"):
@@ -442,15 +450,22 @@ class TestVatCheckBaselineAtHttpLayer:
         assert response.status_code == 200, response.text
         return {row["key"]: row for row in response.json()["checks"]}
 
-    def test_http_check_uses_declared_evidence_when_verified(self, client, db):
-        _seed_golden_vat_row(db, GOLDEN_DECLARED)
+    @pytest.mark.parametrize("declared_vat,expected", [
+        pytest.param(GOLDEN_DECLARED, GOLDEN_DECLARED, id="actual"),
+        pytest.param(None, GOLDEN_SUGGESTED, id="fallback"),
+    ])
+    def test_http_check_uses_declared_evidence_when_verified(self, client, db, declared_vat, expected):
+        row = _seed_golden_vat_row(db, declared_vat)
         _seed_golden_invoices(db)
-        _ledger_line(db, "222107", date(2026, 3, 15), credit=GOLDEN_DECLARED)
-        _ledger_line(db, "222106", date(2026, 3, 15), debit=GOLDEN_DECLARED)
+        _ledger_line(db, "222107", date(2026, 3, 15), credit=expected)
+        _ledger_line(db, "222106", date(2026, 3, 15), debit=expected)
 
         checks = self._checks(client)
 
         for key in ("unpaid_vat", "vat_payable_l1"):
-            assert checks[key]["declared_exact"] == "71.28", key
+            assert checks[key]["declared_exact"] == str(expected), key
             assert checks[key]["diff_exact"] == "0.00", key
             assert checks[key]["passed"] is True, key
+        db.expire_all()
+        assert row.declared_vat_l1 == declared_vat
+        assert row.vat_payable_l1 == GOLDEN_SUGGESTED

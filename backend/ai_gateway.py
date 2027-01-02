@@ -159,7 +159,7 @@ AI_CAPABILITIES: list[Capability] = [
                            "用工性质待核只许 personal_advance_id 形态（不新开付款、代扣必须 0），确认前禁结转,"
                            "hardware_no_invoice 必填 personal_advance_id 且 notes 写明「暂称/日期暂估/明细及票据待核」,idempotency_key?", replaces=[]),
     Capability("POST",   "/api/projects/cost-entries/{entry_id}/confirm-labor",
-               "确认待核人工行的最终用工性质：只写业务事实与解锁结转，不改任何凭证；同值重复确认返回原结果，已确认性质改判走业务事实更正入口",
+               "确认待核人工行的最终用工性质：只写业务事实与解锁结转，不改任何凭证；同一已确认性质及原依据重试返回原结果，已确认性质或依据的改动走业务事实更正入口",
                canonical=True,
                params_hint="labor_engagement(一次性劳务/长期雇佣),labor_evidence_source(user_statement/screenshot/system_query/file_recognition),"
                            "labor_evidence_detail(必填，写明谁、何时、如何确认)", replaces=[]),

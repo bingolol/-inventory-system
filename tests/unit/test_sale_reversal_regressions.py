@@ -309,7 +309,7 @@ class TestRegression11ReturnCostUsesOriginalUnitCost:
         db.commit()
 
         unit_cost_1 = eng.outbound(
-            account_id=1, product_id=1, quantity=10,
+            operator="fixture-stock", account_id=1, product_id=1, quantity=10,
             source_type="sale_order", source_id=1,
             move_date=datetime(2026, 6, 10),
         )
@@ -320,7 +320,7 @@ class TestRegression11ReturnCostUsesOriginalUnitCost:
 
         # T2: 采购 50 件单价 150，average_cost 变化
         eng.inbound(
-            account_id=1, product_id=1, quantity=50,
+            operator="fixture-stock", account_id=1, product_id=1, quantity=50,
             unit_price=Decimal("150"),
             source_type="purchase_order", source_id=2,
             move_date=datetime(2026, 6, 12),
@@ -336,7 +336,7 @@ class TestRegression11ReturnCostUsesOriginalUnitCost:
         # T3: 退货 3 件 — 应用原始 unit_cost
         return_id = next(_RETURN_SEQ)
         eng.reverse(
-            account_id=1, product_id=1, quantity=3,
+            operator="fixture-stock", account_id=1, product_id=1, quantity=3,
             unit_cost=Decimal("0"),  # 自动从原 StockMove 取
             source_type="sale_order", source_id=1,
             source_id_override=return_id,

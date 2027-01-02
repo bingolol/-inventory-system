@@ -3,6 +3,7 @@
 
 from .account import (
     AccountOut, AccountUpdate, AccountCreate, TaxpayerIdentityCorrectionCreate, TaxpayerIdentityConfirmCreate,
+    TaxpayerIdentityHistoryOut,
 )
 
 from .common import (
@@ -30,7 +31,7 @@ from .order import (
 
 from .invoice import (
     InvoiceBase, InvoiceCreate, InvoiceUpdate, InvoiceItemOut, InvoiceOut,
-    InvoiceQuickCreate, InvoiceList, InvoiceWithFixedAssetCreate,
+    InvoiceQuickCreate, InvoiceList, InvoiceWithFixedAssetCreate, InvoicePdfUploadResponse,
     FixedAssetBlock, InvoiceListSummary, InvoiceListResponse,
     DeriveAmountsLineInput, DeriveAmountsRequest,
     DeriveAmountsLineResult, DeriveAmountsResponse,
@@ -85,7 +86,7 @@ from .qualification import (
 __all__ = [
     # account
     "AccountOut", "AccountUpdate", "AccountCreate",
-    "TaxpayerIdentityCorrectionCreate", "TaxpayerIdentityConfirmCreate",
+    "TaxpayerIdentityCorrectionCreate", "TaxpayerIdentityConfirmCreate", "TaxpayerIdentityHistoryOut",
     # common
     "ReportOverview", "PaginatedResponse", "PersonalSummary", "OperationResultOut",
     # product
@@ -105,7 +106,7 @@ __all__ = [
     "OrderListSummary", "SaleOrderListResponse", "PurchaseOrderListResponse",
     # invoice
     "InvoiceBase", "InvoiceCreate", "InvoiceUpdate", "InvoiceItemOut", "InvoiceOut",
-    "InvoiceQuickCreate", "InvoiceList", "InvoiceWithFixedAssetCreate",
+    "InvoiceQuickCreate", "InvoiceList", "InvoiceWithFixedAssetCreate", "InvoicePdfUploadResponse",
     "InvoiceListSummary", "InvoiceListResponse",
     "DeriveAmountsLineInput", "DeriveAmountsRequest",
     "DeriveAmountsLineResult", "DeriveAmountsResponse",

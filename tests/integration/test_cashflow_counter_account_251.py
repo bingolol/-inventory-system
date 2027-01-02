@@ -12,6 +12,18 @@ import pytest
 from enums import FlowCategory, derive_flow_category, flow_business_kind_for_counter_account
 
 
+def test_cashflow_schema_requires_explicit_counter_account():
+    from pydantic import ValidationError
+    from schemas.finance import CashFlowTransactionCreate
+
+    payload = {"type": "inflow", "amount": "100.00", "transaction_date": "2026-07-10"}
+    with pytest.raises(ValidationError) as missing:
+        CashFlowTransactionCreate(**payload)
+    assert any(error["loc"] == ("counter_account_code",)
+               and error["type"] == "missing" for error in missing.value.errors())
+    explicit = CashFlowTransactionCreate(**payload, counter_account_code="6601")
+    assert explicit.counter_account_code == "6601"
+
 
 def _create(client, payload):
     from tests.factories import headers
